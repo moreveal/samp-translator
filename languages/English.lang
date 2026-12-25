@@ -1,6 +1,4 @@
 {NO_CONNECTION, "Connection with the translator is not established"},
-{AU_STATUS, "Auto-update"},
-{H_AUINFO, "The script will check for updates at startup"},
 {TRANSLATE_MES_IN, "Translation of messages from the server"},
 {H_TMI, "The script will translate messages from the server (Server -> Desired)"},
 {TRANSLATE_MES_OUT, "Translation of messages sent to the server"},

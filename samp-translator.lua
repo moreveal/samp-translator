@@ -20,16 +20,8 @@ local new, str, sizeof = imgui.new, ffi.string, ffi.sizeof
 local threads, textlabels, chatbubbles = {}, {}, {}
 local phrases = {}
 local langs_association = {"en", "ru", "uk", "be", "it", "bg", "es", "kk", "de", "pl", "sr", "fr", "ro", "pt", "ko"}
-local langs_version = 2
 local main_dir = getWorkingDirectory().."\\config\\samp-translator\\" -- directory of files for correct operation of the script
 local sizeX, sizeY = getScreenResolution()
-local update_url = "https://github.com/moreveal/samp-translator/raw/main/samp-translator.lua"
-local langs_url = {
-    "https://raw.githubusercontent.com/moreveal/samp-translator/main/languages/version", -- get actual version of the langs
-    "https://github.com/moreveal/samp-translator/raw/main/languages/English.lang",
-    "https://github.com/moreveal/samp-translator/raw/main/languages/Russian.lang",
-    "https://github.com/moreveal/samp-translator/raw/main/languages/Ukranian.lang"
-}
 ------------
 
 if not doesDirectoryExist(main_dir.."languages") then createDirectory(main_dir.."languages") end
@@ -46,7 +38,6 @@ local defaultIni = {
     },
     options = {
         scriptlang = "English", -- script language
-        autoupdate = false, -- status of autoupdate
         t_chat = true, -- chat translation
         t_dialogs = true, -- dialogs translation
         t_chatbubbles = true, -- chatbubbles translation
@@ -64,7 +55,6 @@ local cb_chat = new.bool(inifile.options.t_chat)
 local cb_dialogs = new.bool(inifile.options.t_dialogs)
 local cb_chatbubbles = new.bool(inifile.options.t_chatbubbles)
 local cb_textlabels = new.bool(inifile.options.t_textlabels)
-local cb_autoupdate = new.bool(inifile.options.autoupdate)
 
 local combo_scriptlangs_index = new.int(0)
 local combo_scriptlangs_text = {}
@@ -95,30 +85,6 @@ function main()
     sampRegisterChatCommand("translate", function() renderMainWindow[0] = not renderMainWindow[0] end)
     updateScriptLang()
     
-    -- auto-update
-    if inifile.options.autoupdate then
-        local tempname_script = os.tmpname()
-        downloadUrlToFile(update_url, tempname_script, function(id, status)
-            if status == 6 then
-                lua_thread.create(function()
-                    wait(100)
-                    local f = io.open(tempname_script, "r")
-                    local content = f:read("*a")
-                    wait(100)
-                    f:close()
-                    if tonumber(content:match("script_version_number%((%d+)%)")) > thisScript().version_num then
-                        f = io.open(thisScript().path, "w+")
-                        f:write(content)
-                        f:close()
-                        thisScript():reload()
-                    end
-                    wait(50)
-                    os.remove(tempname_script)
-                end)
-            end
-        end)
-    else updated = true end
-    while not updated do wait(0) end
     local headers = {
         ['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/101.0.4951.54 Safari/537.36',
         ['Content-Type'] = 'application/x-www-form-urlencoded',
@@ -473,35 +439,6 @@ end
 -- loading lang-file
 function updateScriptLang()
     lua_thread.create(function()
-        local update_langs = false
-        if inifile.options.autoupdate then
-            local function updateLangs()
-                for i = 2, #langs_url do
-                    downloadUrlToFile(langs_url[i], main_dir.."languages\\"..langs_url[i]:match(".+/(.+%.lang)"), function(id, status)
-                        if status == 6 then
-                            if i == #langs_url then update_langs = true end
-                        end
-                    end)
-                end
-            end
-            local tempname_lang = os.tmpname()
-            downloadUrlToFile(langs_url[1], tempname_lang, function(id, status)
-                if status == 6 then
-                    lua_thread.create(function()
-                        wait(100)
-                        local f = io.open(tempname_lang, "r")
-                        local content = f:read("*a")
-                        wait(100)
-                        f:close()
-                        if tonumber(content) > langs_version then updateLangs() else update_langs = true end
-                        wait(50)
-                        os.remove(tempname_lang)
-                    end)
-                end
-            end)
-        else update_langs = true end
-        while not update_langs do wait(0) end
-        wait(400)
         local f = io.open(main_dir.."languages\\"..inifile.options.scriptlang..".lang", "r")
         assert(f, "The language file was not found")
         combo_langs_text = {}
@@ -585,12 +522,6 @@ imguiFrame[1] = imgui.OnFrame(
         imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
         imgui.SetNextWindowSize(imgui.ImVec2(380, 240), imgui.Cond.FirstUseEver)
         imgui.Begin("SAMP Translator", renderMainWindow, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize)
-        if imgui.Checkbox(u8(phrases.AU_STATUS), cb_autoupdate) then
-            inifile.options.autoupdate = not inifile.options.autoupdate
-            inicfg.save(inifile, cpath)
-        end
-        imguiHint(phrases.H_AUINFO)
-        imgui.SameLine(280)
         imgui.PushItemWidth(95)
         if imgui.Combo("##ScriptLang", combo_scriptlangs_index, combo_scriptlangs, #combo_scriptlangs_text) then
             inifile.options.scriptlang = combo_scriptlangs_text[combo_scriptlangs_index[0] + 1]
