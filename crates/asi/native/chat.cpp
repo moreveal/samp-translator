@@ -636,27 +636,22 @@ static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RE
 #include "dxut.inl"
 #include "gta.inl"
 
-extern "C" void world_event(unsigned);
-extern "C" int world_kind(const char *, unsigned);
 static void __fastcall drawLittle(void *self, void *, void *sprite, const char *text, RECT rect, int format,
                                   unsigned color, int shadow) {
-    if (text && *text) {
+    if (surface && text && *text) {
         size_t length = strnlen_s(text, 4097);
         if (length && length <= 4096) {
-            const int kind = surface ? surface : world_kind(text, unsigned(length));
             char output[8192];
             auto frame = current();
             unsigned n =
-                frame && kind ? surface_text(frame->page, kind, text, unsigned(length), output, sizeof(output), color)
+                frame ? surface_text(frame->page, surface, text, unsigned(length), output, sizeof(output), color)
                       : 0;
             if (n & 0x80000000u) {
                 if (wideLittle(self, sprite, output, int(n & 0x7fffffffu), rect, format, color, shadow)) {
-                    if (!surface) world_event(32);
                     return;
                 }
             } else if (n) {
                 little(self, sprite, output, rect, format, color, shadow);
-                if (!surface) world_event(32);
                 return;
             }
         }

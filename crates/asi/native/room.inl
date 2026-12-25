@@ -2,7 +2,6 @@
 #include <cstdint>
 #include <psapi.h>
 #pragma comment(lib, "psapi.lib")
-extern "C" void world_room_probe(const char *, unsigned);
 extern "C" unsigned chat_presentation(const char *, unsigned, char *, unsigned, unsigned);
 
 extern "C" void room_original(const char *, unsigned, unsigned);
@@ -123,7 +122,6 @@ static void __fastcall present(Plain *row, void *, float *position) {
     if (!presenting && row && row->type && row->type[1] == drawEntry && row->type[2] == measureEntry &&
         row->begin == row->end && position && row->text.valid() && row->text.length) {
         chat_event(1u << 27);
-        world_room_probe(row->text.data(), row->text.length);
         char buffer[8193];
         unsigned count = chat_presentation(row->text.data(), row->text.length, buffer, sizeof buffer,
                                            row->color & 0xffffff);

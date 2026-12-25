@@ -1,7 +1,6 @@
 #include <intrin.h>
 #include <cmath>
 
-extern "C" void world_event(unsigned);
 extern "C" unsigned world_text_utf8(unsigned, const char *, unsigned, char *, unsigned, unsigned);
 
 namespace world_text {
@@ -50,7 +49,6 @@ int __fastcall paintText(void *font, void *, const float *position, unsigned col
     const auto caller = _ReturnAddress();
     const unsigned kind = caller == labelReturn ? 8 : insideBubble && caller == centerReturn ? 4 : 0;
     if (kind && font && position && text && length > 0 && length <= 4096 && tags == 1) {
-        world_event(kind == 8 ? 1u << 10 : 1u << 11);
         char replacement[8192];
         const unsigned count = world_text_utf8(kind, text, unsigned(length), replacement,
                                                 sizeof(replacement), color & 0xffffff);
@@ -62,7 +60,6 @@ int __fastcall paintText(void *font, void *, const float *position, unsigned col
                 before[0] > 0 && after[0] > 0 && after[0] < 4096) {
                 const float adjusted[] = {position[0] + std::floor(before[0] * .5f) -
                                           std::floor(after[0] * .5f), position[1]};
-                world_event(kind == 8 ? 1u << 12 : 1u << 13);
                 return paint(font, adjusted, color, replacement, int(count), tags, shadow, size);
             }
         }

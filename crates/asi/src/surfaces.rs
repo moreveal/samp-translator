@@ -20,17 +20,45 @@ enum Surface {
     Dialog = 2,
     Bubble = 4,
     Label = 8,
+    Utf8Bubble,
+    Utf8Label,
 }
 
 impl Surface {
+    fn settings_bit(self) -> u8 {
+        match self {
+            Self::Utf8Bubble => Self::Bubble as u8,
+            Self::Utf8Label => Self::Label as u8,
+            _ => self as u8,
+        }
+    }
+
+    fn document(self, raw: &[u8], server: Page) -> Result<Document, samp_text::Error> {
+        if matches!(self, Self::Utf8Bubble | Self::Utf8Label) {
+            // The font bridge can display supplementary symbols and private-use glyphs.
+            return Document::renderer_utf8(raw, |c| {
+                matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10fffd}')
+                    || (c > '\u{ffff}' && !c.is_alphanumeric())
+            });
+        }
+        Document::new(raw, self.encoding(server), &[])
+    }
+
+    fn encoding(self, server: Page) -> Page {
+        match self {
+            Self::Chat | Self::Utf8Bubble | Self::Utf8Label => Page::Utf8,
+            _ => server,
+        }
+    }
+
     // Feature bits do not define scheduling order. A long visible history
     // must not evict an active dialog from the foreground queue.
     fn priority(self) -> u8 {
         match self {
             Self::Dialog => 0,
-            Self::Bubble => 1,
+            Self::Bubble | Self::Utf8Bubble => 1,
             Self::Chat => 2,
-            Self::Label => 3,
+            Self::Label | Self::Utf8Label => 3,
         }
     }
 }
@@ -58,7 +86,6 @@ enum Ready {
 struct Queue {
     flags: u32,
     labels: labels::Labels,
-    world: World,
     page: u32,
     revision: u32,
     ready: HashMap<Surface, HashMap<Arc<[u8]>, Ready>>,
@@ -144,7 +171,7 @@ impl Queue {
         if self.pending.len() >= 32 {
             // A slow worker can age the entire queue. Still admit a new window
             // or speaker by evicting the newest lowest-priority request.
-            let urgent = matches!(kind, Surface::Dialog | Surface::Bubble);
+            let urgent = matches!(kind, Surface::Dialog | Surface::Bubble | Surface::Utf8Bubble);
             let Some((i, _)) = self.pending.iter().enumerate()
                 .filter(|(_, j)| {
                     j.kind.priority() > kind.priority()
@@ -226,7 +253,7 @@ impl Queue {
         self.ready.get(&kind)?.get(raw)
     }
     fn presentation(&mut self, kind: Surface, bytes: &[u8], base: u32) -> Option<String> {
-        if self.flags & kind as u32 == 0 {
+        if self.flags & u32::from(kind.settings_bit()) == 0 {
             return None;
         }
         match self.result(kind, bytes) {
@@ -307,168 +334,11 @@ extern "C" fn sample_labels(pool: usize) {
         && epoch == translation_epoch()
     {
         for (id, raw, position) in batch {
-            if raw.is_some() && WORLD_MASK.load(Ordering::Relaxed) & 8 != 0 {
-                crate::native::world_event(1 << 1);
-            }
             q.sample(id, raw.as_deref());
             q.labels.rank(id, position);
         }
         q.labels.advance(BATCH);
     }
-}
-
-// In the absence of a draw scope, accept only an exact live SDK subscription.
-static WORLD_BASE: AtomicU32 = AtomicU32::new(0);
-static WORLD_MASK: AtomicU32 = AtomicU32::new(0);
-
-pub fn world_path(base: usize, mask: u32) {
-    WORLD_BASE.store(base as u32, Ordering::Release);
-    WORLD_MASK.store(mask & 12, Ordering::Release);
-}
-
-#[derive(Default)]
-struct World {
-    pool: usize,
-    bubbles: usize,
-    next: usize,
-    active: HashMap<usize, (Vec<u8>, u32, u32)>,
-}
-
-impl World {
-    fn membership(&self, labels: &labels::Labels, bytes: &[u8], now: u32) -> (bool, bool) {
-        let label = self.pool != 0 && labels.ticket(bytes).is_some();
-        let bubble = self.active.values().any(|(s, start, duration)| {
-            now.wrapping_sub(*start) < *duration && s == bytes
-        });
-        (label, bubble)
-    }
-}
-
-fn world_source(labels: bool, bubbles: bool) -> i32 {
-    match (labels, bubbles) {
-        (true, false) => 8,
-        (false, true) => 4,
-        _ => 0,
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn world_room_probe(text: *const u8, len: u32) {
-    if WORLD_MASK.load(Ordering::Relaxed) == 0 || text.is_null() || !(1..=4096).contains(&len) {
-        return;
-    }
-    let Ok(q) = QUEUE.try_lock() else { return };
-    let bytes = unsafe { std::slice::from_raw_parts(text, len as usize) };
-    let (label, bubble) = q.world.membership(&q.labels, bytes, unsafe { GetTickCount() });
-    if label { crate::native::world_event(1 << 7); }
-    if bubble { crate::native::world_event(1 << 8); }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn world_kind(text: *const u8, len: u32) -> i32 {
-    let mask = WORLD_MASK.load(Ordering::Acquire);
-    if mask == 0 || text.is_null() || !(1..=4096).contains(&len) {
-        return 0;
-    }
-    crate::native::world_event(1 << 0);
-    let Ok(q) = QUEUE.try_lock() else { return 0 };
-    let bytes = unsafe { std::slice::from_raw_parts(text, len as usize) };
-    let (label, bubble) = q.world.membership(&q.labels, bytes, unsafe { GetTickCount() });
-    let kind = world_source(label, bubble) & (mask & q.flags) as i32;
-    match kind {
-        8 => crate::native::world_event(1 << 3),
-        4 => crate::native::world_event(1 << 4),
-        _ => {}
-    }
-    kind
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetTickCount() -> u32;
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn sample_world() {
-    use crate::client::copy;
-    let mask = WORLD_MASK.load(Ordering::Acquire);
-    if mask == 0 { return; }
-    crate::native::world_event(1 << 6);
-    let base = WORLD_BASE.load(Ordering::Acquire) as usize;
-    let (flags, cursor, epoch) = {
-        let Ok(q) = QUEUE.try_lock() else { return };
-        (q.flags & mask, q.world.next, translation_epoch())
-    };
-    if flags == 0 { return; }
-    let ptr = |at: usize| copy::<4>(at).map(u32::from_le_bytes).map(|p| p as usize).filter(|p| *p >= 65536);
-    // Packed R3-1 CNetGame::Pools and CChatBubble::Player from SAMP-API.
-    let pool = (|| {
-        let net = ptr(base.checked_add(0x26e8dc)?)?;
-        let pools = ptr(net.checked_add(990)?)?;
-        ptr(pools.checked_add(28)?)
-    })().unwrap_or_default();
-    let bubbles = ptr(base + 0x26e8c0).unwrap_or_default();
-    const STEP: usize = 32;
-    const STRIDE: usize = 280;
-    let mut batch = Vec::new();
-    if flags & 4 != 0 && bubbles != 0 {
-        let end = (cursor + STEP).min(1004);
-        for id in cursor..end {
-            let at = bubbles + id * STRIDE;
-            if copy::<4>(at) != Some(1u32.to_le_bytes()) { continue; }
-            let Some(data) = copy::<STRIDE>(at) else { continue };
-            if data[..4] != 1u32.to_le_bytes() { continue; }
-            let Some(n) = data[4..260].iter().position(|&b| b == 0) else { continue };
-            let start = u32::from_le_bytes(data[260..264].try_into().unwrap());
-            let life = u32::from_le_bytes(data[264..268].try_into().unwrap());
-            if n > 0 && life <= i32::MAX as u32 && unsafe { GetTickCount() }.wrapping_sub(start) < life {
-                batch.push((id, (data[4..4+n].to_vec(), start, life)));
-            }
-        }
-    }
-    {
-        let Ok(mut q) = QUEUE.try_lock() else { return };
-        if translation_epoch() != epoch { return; }
-        if q.world.pool != pool {
-            q.labels = Default::default();
-            q.world.pool = pool;
-        }
-        if q.world.bubbles != bubbles {
-            q.world.active.clear();
-            q.world.bubbles = bubbles;
-        }
-        q.world.active.retain(|id, _| !(cursor..cursor+STEP).contains(id));
-        if !batch.is_empty() { crate::native::world_event(1 << 2); }
-        q.world.active.extend(batch);
-        q.world.next = if cursor + STEP >= 1004 { 0 } else { cursor + STEP };
-    }
-    if pool != 0 && flags & 8 != 0 {
-        sample_labels(pool);
-    }
-}
-
-#[test]
-fn world_font_requires_unique_membership() {
-    assert_eq!(world_source(false, false), 0);
-    assert_eq!(world_source(true, true), 0);
-    assert_eq!(world_source(true, false), 8);
-    assert_eq!(world_source(false, true), 4);
-}
-
-#[test]
-fn world_font_tracks_expiry_replacement_and_clock_wrap() {
-    let mut world = World { pool: 1, ..Default::default() };
-    let mut labels = labels::Labels::default();
-    labels.update(0, Some(b"Taxi rental"));
-    world.active.insert(7, (b"Hello".to_vec(), u32::MAX - 4, 10));
-    assert_eq!(world.membership(&labels, b"Hello", 4), (false, true));
-    assert_eq!(world.membership(&labels, b"Hello", 5), (false, false));
-    assert_eq!(world.membership(&labels, b"Taxi", 4), (false, false));
-    assert_eq!(world.membership(&labels, b"Taxi rental", 4), (true, false));
-    labels.update(0, Some(b"Hello"));
-    assert_eq!(world.membership(&labels, b"Taxi rental", 4), (false, false));
-    assert_eq!(world.membership(&labels, b"Hello", 4), (true, true));
-    assert_eq!(world.membership(&labels, b"Hello", 5), (true, false));
 }
 
 pub fn configure(flags: u32, page: u32) {
@@ -546,17 +416,14 @@ unsafe extern "C" fn world_text_utf8(
         return 0;
     }
     let kind = match kind {
-        4 => Surface::Bubble,
-        8 => Surface::Label,
+        4 => Surface::Utf8Bubble,
+        8 => Surface::Utf8Label,
         _ => return 0,
     };
     let bytes = unsafe { std::slice::from_raw_parts(text, len as usize) };
     let Ok(source) = std::str::from_utf8(bytes) else { return 0 };
     let Ok(mut q) = QUEUE.try_lock() else { return 0 };
-    if q.flags & kind as u32 == 0 { return 0; }
-    let Some(&(page, _)) = crate::view::PAGES.get(q.page as usize) else { return 0 };
-    let Ok(raw) = page.encode_display(source, 4096) else { return 0 };
-    let Some(result) = q.presentation(kind, &raw, color) else { return 0 };
+    let Some(result) = q.presentation(kind, bytes, color) else { return 0 };
     if result == source || result.contains(['\n', '\r', '\t']) { return 0; }
     unsafe { write_display(result.as_bytes(), out, cap) }
 }
@@ -798,17 +665,12 @@ pub fn tick(
     }
     if let Some(task) = task {
         let surface = task.kind;
-        let codec = if surface == Surface::Chat {
-            Page::Utf8
-        } else {
-            page
-        };
-        if matches!(surface, Surface::Chat | Surface::Bubble)
-            && let Ok(doc) = Document::new(&task.raw, codec, &[])
+        if matches!(surface, Surface::Chat | Surface::Bubble | Surface::Utf8Bubble)
+            && let Ok(doc) = surface.document(&task.raw, page)
         {
             use crate::language::Route;
             let output = match router.route_for(root, mode, &doc, svc) {
-                Route::Translate(worker) => render(&doc, worker, surface as u8, false),
+                Route::Translate(worker) => render(&doc, worker, surface.settings_bit(), false),
                 Route::Original => Output::Failed,
                 Route::RetryAt(deadline) => {
                     if let Ok(mut q) = QUEUE.lock()
@@ -821,7 +683,7 @@ pub fn tick(
             };
             publish(output, task);
         } else {
-            run_surface(codec, svc, task)
+            run_surface(page, svc, task)
         }
     }
 }
@@ -888,12 +750,12 @@ fn background(page: Page, svc: &mut Service, reserved: bool) {
     run_surface(page, svc, Work { raw: key, kind: Surface::Label, epoch, pooled: true });
 }
 fn run_surface(page: Page, svc: &mut Service, task: Work) {
-    let result = match Document::new(&task.raw, page, &[]) {
+    let result = match task.kind.document(&task.raw, page) {
         Ok(doc) if task.kind == Surface::Label => {
             render_label(&doc, svc, task);
             return;
         }
-        Ok(doc) => render(&doc, svc, task.kind as u8, false),
+        Ok(doc) => render(&doc, svc, task.kind.settings_bit(), false),
         Err(_) => Output::Failed,
     };
     publish(result, task);
@@ -990,6 +852,26 @@ pub(crate) mod tests {
                 out.len() as u32,
                 base,
             ) as usize
+        }
+    }
+
+    #[test]
+    fn world_price_glyph_survives_with_a_legacy_server_code_page() {
+        use crate::pipeline::{Answer, Engine};
+        struct Translate;
+        impl Engine for Translate {
+            fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+                assert_eq!(text, "Стоимость:");
+                Answer::Final("Cost:")
+            }
+        }
+        let source = "Стоимость: {90EE90}{90EE90}\u{1fc22}1.000";
+        assert!(Page::Cp1251.encode_display(source, 4096).is_err());
+        for kind in [Surface::Utf8Label, Surface::Utf8Bubble] {
+            let doc = kind.document(source.as_bytes(), Page::Cp1251).unwrap();
+            let shown = render(&doc, &mut Translate, kind.settings_bit(), false)
+                .tagged(0xffffff).unwrap();
+            assert_eq!(shown, "Cost: {90EE90}{90EE90}\u{1fc22}1.000");
         }
     }
 

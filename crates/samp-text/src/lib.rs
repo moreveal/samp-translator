@@ -137,6 +137,13 @@ impl Document {
             spans,
         })
     }
+    /// Parse a UTF-8 renderer buffer with its own literal glyphs.
+    pub fn renderer_utf8(raw: &[u8], is_glyph: impl Fn(char) -> bool) -> Result<Self, Error> {
+        let page = Page::Utf8;
+        let text = page.decode(raw)?;
+        let spans = parse_with_literals(&text, &[], is_glyph);
+        Ok(Self { raw: raw.to_vec(), page, text, spans })
+    }
     pub fn raw(&self) -> &[u8] {
         &self.raw
     }
@@ -263,11 +270,21 @@ fn token(s: &str, boundary: bool, names: &[&str]) -> Option<(Kind, usize)> {
 }
 
 fn parse(text: &str, names: &[&str]) -> Vec<Span> {
+    parse_with_literals(text, names, |_| false)
+}
+
+fn parse_with_literals(text: &str, names: &[&str], is_glyph: impl Fn(char) -> bool) -> Vec<Span> {
     let mut out = Vec::new();
     let (mut start, mut pos) = (0, 0);
     while pos < text.len() {
         let rest = &text[pos..];
-        if let Some((kind, len)) = token(rest, !text[..pos].ends_with(word), names) {
+        let first = rest.chars().next().unwrap();
+        let kind_and_len = if is_glyph(first) {
+            Some((Kind::Literal, first.len_utf8()))
+        } else {
+            token(rest, !text[..pos].ends_with(word), names)
+        };
+        if let Some((kind, len)) = kind_and_len {
             if start < pos {
                 out.push(Span {
                     kind: Kind::Text,

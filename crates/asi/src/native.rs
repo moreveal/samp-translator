@@ -151,13 +151,6 @@ impl DisplayEvent {
 extern "C" fn chat_event(bit: u32) {
     CHAT_EVENTS.fetch_or(bit, Ordering::Relaxed);
 }
-static WORLD_EVENTS: AtomicU32 = AtomicU32::new(0);
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn world_event(bit: u32) {
-    WORLD_EVENTS.fetch_or(bit, Ordering::Relaxed);
-}
-
 static FRAME_SEEN: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
 extern "C" fn translator_frame(width: u32, height: u32) {
@@ -350,14 +343,6 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
                     *log += "DXUT text or font layout mismatch\n";
                 }
             }
-            if profile.id == "R3" && enabled[6] {
-                let missing = (!flags) & 12;
-                crate::surfaces::world_path(module as usize, missing);
-                if missing != 0 {
-                    flags |= missing;
-                    *log += &format!("World font observer enabled for {missing:#x}\n");
-                }
-            }
             Ok(flags)
         })();
         if result.is_err() {
@@ -460,7 +445,6 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
     let available = AVAILABLE.load(Ordering::Acquire) | if demo { SCREEN_TEXT_OFF } else { 0 };
     let mut last_size = 0;
     let mut recorded = 0;
-    let mut recorded_world = 0u32;
     let mut recorded_display = 0;
     let mut gpu = crate::accelerator::Manager::new(&root, demo);
     let mut gpu_active = false;
@@ -557,33 +541,6 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                 }
             }
             recorded = events;
-        }
-        let world = WORLD_EVENTS.swap(0, Ordering::Relaxed);
-        if world != 0 && let Ok(mut log) = std::fs::OpenOptions::new()
-            .append(true).open(root.join("startup.log"))
-        {
-            use std::io::Write;
-            for (i, label) in [
-                    "world font observed",
-                    "label snapshot populated",
-                    "bubble snapshot populated",
-                    "label font matched",
-                    "bubble font matched",
-                    "world translation drawn",
-                    "DX9 sampling active",
-                    "room renderer matched label",
-                    "room renderer matched bubble",
-                    "reserved",
-                    "adapter observed label",
-                    "adapter observed bubble",
-                    "adapter drew translated label",
-                    "adapter drew translated bubble",
-            ].iter().enumerate() {
-                if world & !recorded_world & (1 << i) != 0 {
-                    let _ = writeln!(log, "world: {label}");
-                }
-            }
-            recorded_world |= world;
         }
         let size = FRAME_SEEN.load(Ordering::Relaxed);
         if !demo && size != 0 && size != last_size {

@@ -974,7 +974,6 @@ extern "C" void st_publish(unsigned profile, int page, int mode, int status, uns
 Snapshot current() { return std::atomic_load(&latest); }
 // Only copy transforms while the device belongs to the current render call.
 // The label scheduler never holds a device reference or alters its state.
-extern "C" void sample_world();
 extern "C" void label_view(const float *, const float *);
 void lostUi() {
     label_view(nullptr, nullptr);
@@ -986,8 +985,6 @@ void lostUi() {
 }
 bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, bool demo, int check) {
     using namespace ImGui;
-    if (!demo && d && f.mode && (f.flags & 12) && !(f.flags & 16))
-        sample_world();
     if (!demo && d && f.mode && (f.flags & 8) && !(f.flags & 16)) {
         D3DMATRIX view{}, projection{};
         if (SUCCEEDED(d->GetTransform(D3DTS_PROJECTION, &projection)) &&
