@@ -13,10 +13,59 @@ use std::{
 struct Queue {
     flags: u32,
     ready: HashMap<Vec<u8>, Vec<u8>>,
-    pending: VecDeque<Vec<u8>>,
+    pending: VecDeque<Job>,
+    ready_order: VecDeque<Vec<u8>>,
     outgoing: Option<String>,
     reply: Option<String>,
     preview: Option<String>,
+}
+#[derive(Clone)]
+struct Job {
+    raw: Vec<u8>,
+    kind: i32,
+    seen: Instant,
+}
+impl Queue {
+    fn observe(&mut self, kind: i32, raw: &[u8], now: Instant) {
+        if let Some(job) = self
+            .pending
+            .iter_mut()
+            .find(|j| j.raw == raw && j.kind == kind)
+        {
+            job.seen = now;
+            return;
+        }
+        if self.pending.len() >= 32 {
+            let Some(i) = self.pending.iter().rposition(|j| j.kind > kind) else {
+                return;
+            };
+            self.pending.remove(i);
+        }
+        let i = self.pending.partition_point(|j| j.kind <= kind);
+        self.pending.insert(
+            i,
+            Job {
+                raw: raw.to_vec(),
+                kind,
+                seen: now,
+            },
+        );
+    }
+    fn next(&mut self, now: Instant) -> Option<Vec<u8>> {
+        self.pending
+            .retain(|j| now.duration_since(j.seen) < Duration::from_millis(750));
+        self.pending.front().map(|j| j.raw.clone())
+    }
+    fn complete(&mut self, raw: Vec<u8>, value: Vec<u8>) {
+        self.pending.retain(|j| j.raw != raw);
+        if self.ready.len() >= 256
+            && let Some(old) = self.ready_order.pop_front()
+        {
+            self.ready.remove(&old);
+        }
+        self.ready_order.push_back(raw.clone());
+        self.ready.insert(raw, value);
+    }
 }
 static QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(Default::default);
 
@@ -57,13 +106,15 @@ unsafe extern "C" fn surface_text(
         }
         return text.len() as u32;
     }
-    if q.pending.len() < 32 && !q.pending.iter().any(|b| b == bytes) {
-        q.pending.push_back(bytes.to_vec());
-    }
+    q.observe(kind, bytes, Instant::now());
     0
 }
 
-fn translate(doc: &Document, svc: &mut Service, preview: Option<&mut String>) -> Option<String> {
+pub(crate) fn translate(
+    doc: &Document,
+    svc: &mut Service,
+    preview: Option<&mut String>,
+) -> Option<String> {
     if doc.text().trim_start().starts_with('/') {
         return Some(doc.text().into());
     }
@@ -150,6 +201,8 @@ pub struct Reverse {
 pub fn invalidate_translations() {
     if let Ok(mut q) = QUEUE.lock() {
         q.ready.clear();
+        q.ready_order.clear();
+        q.pending.clear();
         q.preview = None;
     }
 }
@@ -200,10 +253,10 @@ pub fn tick(
         *reverse = None;
     }
     let (draft, task) = {
-        let Ok(q) = QUEUE.lock() else {
+        let Ok(mut q) = QUEUE.lock() else {
             return;
         };
-        (q.outgoing.clone(), q.pending.front().cloned())
+        (q.outgoing.clone(), q.next(Instant::now()))
     };
     if draft.is_none() && reverse.as_mut().is_some_and(|r| !r.service.poll()) {
         *reverse = None;
@@ -265,11 +318,7 @@ pub fn tick(
         Vec::new()
     };
     if let Ok(mut q) = QUEUE.lock() {
-        q.pending.pop_front();
-        if q.ready.len() >= 256 {
-            q.ready.clear();
-        }
-        q.ready.insert(task, result);
+        q.complete(task, result);
     }
 }
 
@@ -330,6 +379,30 @@ unsafe extern "C" fn encode_draft(
 mod tests {
     use super::*;
     #[test]
+    fn visible_work_and_eviction() {
+        let mut q = Queue::default();
+        let now = Instant::now();
+        for n in 0..32 {
+            q.observe(8, &[n], now);
+        }
+        q.observe(4, b"speech", now);
+        let later = now + Duration::from_millis(500);
+        q.observe(2, b"dialog", later);
+        q.observe(4, b"speech", later);
+        assert_eq!(q.pending.len(), 32);
+        assert_eq!(q.next(later).unwrap(), b"dialog");
+        q.complete(b"speech".to_vec(), vec![]);
+        assert_eq!(q.next(later).unwrap(), b"dialog");
+        q.complete(b"dialog".to_vec(), vec![]);
+        assert!(q.next(now + Duration::from_secs(1)).is_none());
+        for i in 0u32..256 {
+            q.complete(i.to_le_bytes().to_vec(), vec![1]);
+        }
+        assert_eq!(q.ready.len(), 256);
+        assert!(!q.ready.contains_key(b"speech".as_slice()));
+        assert!(q.ready.contains_key(0u32.to_le_bytes().as_slice()));
+    }
+    #[test]
     fn opt_in_and_input_validation() {
         configure(4);
         let v = b"taxi";
@@ -349,7 +422,16 @@ mod tests {
             assert_eq!(outgoing_result(out.as_mut_ptr(), 32), 2);
             assert!(outgoing(b"New".as_ptr(), 3));
             assert_eq!(outgoing_result(out.as_mut_ptr(), 32), 0);
-            assert!(!outgoing(b" /pay".as_ptr(), 5));
+            for cmd in [
+                " /pay",
+                "/me открывает дверь",
+                "/do Закрыто",
+                "/sms 152 Привет",
+                "/sms Привет 152",
+                "/login test",
+            ] {
+                assert!(!outgoing(cmd.as_ptr(), cmd.len() as u32));
+            }
             assert!(!outgoing(b"a\nb".as_ptr(), 3));
         }
     }

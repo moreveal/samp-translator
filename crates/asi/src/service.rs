@@ -101,6 +101,8 @@ pub struct Service {
     pub ready: bool,
     pub failed: std::collections::HashSet<String>,
     pub cache: std::collections::HashMap<String, String>,
+    pub revision: u64,
+    order: std::collections::VecDeque<String>,
     pending: Option<String>,
     started: Instant,
 }
@@ -247,6 +249,8 @@ impl Service {
             ready: reverse,
             failed: Default::default(),
             cache: Default::default(),
+            revision: 0,
+            order: Default::default(),
             pending: None,
             started: Instant::now(),
         };
@@ -269,15 +273,19 @@ impl Service {
             }
             Ok(value) => {
                 if let Some(key) = self.pending.take() {
-                    if self.cache.len() >= 256 {
-                        self.cache.clear();
-                        self.failed.clear();
+                    if self.cache.len() >= 1024
+                        && let Some(old) = self.order.pop_front()
+                    {
+                        self.cache.remove(&old);
+                        self.failed.remove(&old);
                     }
                     let ok = valid_translation(&value);
                     if !ok {
                         self.failed.insert(key.clone());
                     }
                     let result = if ok { value } else { key.clone() };
+                    self.order.push_back(key.clone());
+                    self.revision = self.revision.wrapping_add(1);
                     self.cache.insert(key, result);
                 }
             }
@@ -328,6 +336,9 @@ mod tests {
             assert!(valid_translation(value));
         }
         for value in [
+            "",
+            "  ",
+            "broken\nresponse",
             "12월 500",
             "500$",
             "pay 100",
@@ -344,6 +355,8 @@ mod tests {
         let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
         for (pair, text) in [
             ("en-ru", "Where is the airport?"),
+            ("ro-en", "Unde este aeroportul?"),
+            ("en-ro", "Where is the airport?"),
             ("ru-en", "Где можно арендовать машину?"),
             ("en-ko", "Where is the airport?"),
             ("ru-ko", "Где аэропорт?"),
@@ -365,6 +378,8 @@ mod tests {
             println!("{pair} {out}");
             assert_ne!(out, text);
             assert!(out.to_lowercase().contains(match pair {
+                "ro-en" => "airport",
+                "en-ro" => "aeroport",
                 "ru-en" => "car",
                 "en-ko" | "ru-ko" => "공항",
                 "uk-ru" => "аренд",
@@ -372,6 +387,51 @@ mod tests {
                 "ko-en" => "airport",
                 _ => "аэропорт",
             }));
+            if pair == "ru-en" {
+                use crate::{client::Row, surfaces::translate, view::line};
+                use samp_text::{Document, Page};
+                let render = |text: &str, s: &mut Service| {
+                    let doc = Document::new(text.as_bytes(), Page::Utf8, &[]).unwrap();
+                    for _ in 0..500 {
+                        assert!(s.poll());
+                        if let Some(result) = translate(&doc, s, None) {
+                            return result;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    panic!("timeout");
+                };
+                let first = render("{FF0000}До старта 00:45\t$125\nСчёт 1:1", &mut s);
+                let before = s.revision;
+                let second = render("{FF0000}До старта 00:44\t$9999\nСчёт 1:2", &mut s);
+                assert!(first.contains("00:45\t$125\n"));
+                assert!(
+                    second.starts_with("{FF0000}")
+                        && second.contains("00:44\t$9999\n")
+                        && second.ends_with("1:2")
+                );
+                assert_eq!(before, s.revision);
+                let rp = "[Радио] Капитан John_Smith[152]: Всем собраться у участка!";
+                let result = render(rp, &mut s);
+                assert!(result.contains("John_Smith[152]"));
+                let row = Row {
+                    body: rp.as_bytes().to_vec(),
+                    prefix: vec![],
+                    color: 0xffffff,
+                    stamp: 0,
+                    prefix_color: 0,
+                    slot: 0,
+                };
+                let before = s.revision;
+                let chat: String = line(&row, Page::Utf8, &[], Some(&mut s))
+                    .0
+                    .into_iter()
+                    .map(|(_, x)| x)
+                    .collect();
+                assert_eq!(chat, result);
+                assert!(s.pending.is_none());
+                assert_eq!(before, s.revision);
+            }
             if pair == "ru-ko" {
                 use crate::{client::Row, view::line};
                 let row=Row{body:samp_text::Page::Cp1251.encode_display("{00BFFF}Привет, {FFFFFF}Desire_Messier! Сегодня {FFAA00}25 декабря 2026",255).unwrap(),prefix:vec![],color:0xffffff,stamp:0,prefix_color:0,slot:0};

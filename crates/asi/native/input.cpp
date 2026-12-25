@@ -311,6 +311,8 @@ LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR
             return 0;
         }
     }
+    if (msg == WM_SETFOCUS || (msg == WM_ACTIVATEAPP && key))
+        restoreMenuCursor();
     if (msg == WM_KILLFOCUS) {
         altHandled = false;
         draft.enterUntil = 0;

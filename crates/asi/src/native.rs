@@ -91,7 +91,9 @@ fn plan(mut ok: [bool; 11]) -> Result<([bool; 11], u32), &'static str> {
     if !ok[1] && !ok[10] {
         return Err("no frame callback");
     }
-    // Avoid a second frame callback. The font observer needs a matching end of pass.
+    // Keep chat entry and draw intact for late-loading row observers.
+    ok[0] = false;
+    ok[1] &= !ok[10];
     ok[10] = !ok[1];
     // Either frame callback can now arm the font observer independently.
     let mut features = 1 | 32;
@@ -417,12 +419,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         };
         let codec = if demo { Page::Utf8 } else { PAGES[page].0 };
         crate::surfaces::tick(codec, mode, svc.as_deref_mut(), &root, reverse);
-        let state = (
-            page,
-            mode,
-            status,
-            svc.as_ref().map_or(0, |s| s.cache.len()),
-        );
+        let state = (page, mode, status, svc.as_ref().map_or(0, |s| s.revision));
         let rows = source.rows(mode).unwrap_or_default();
         if last != Some(state) || previous != rows {
             let names: Vec<_> = rows
@@ -569,6 +566,8 @@ mod tests {
                 assert_eq!(features & 33, 33);
                 assert!(used.iter().zip(available).all(|(&u, a)| !u || a));
                 assert_ne!(used[1], used[10]);
+                assert!(!used[0]);
+                assert_eq!(used[10], available[10]);
                 assert_eq!(features & 256 != 0, available[8]);
                 assert_eq!(features & 512 != 0, available[8]);
                 assert_eq!(features & 2 != 0, available[5] && available[6]);

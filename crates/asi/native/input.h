@@ -26,3 +26,5 @@ inline RECT editButton{};
 bool testEditClick(HWND);
 
 void updateWheel(bool visible);
+
+void restoreMenuCursor();

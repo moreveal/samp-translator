@@ -28,7 +28,7 @@ void modelPanel() {
     float width = compactPanel() ? std::min(size.x - 12, 348.f) : sideWidth();
     float cx = compactPanel() ? size.x * .5f : size.x * .5f + (448.f + sideGap) * .5f;
     SetNextWindowPos({cx, size.y * .5f}, ImGuiCond_Always, {.5f, .5f});
-    SetNextWindowSize({width, 416});
+    SetNextWindowSize({width, modelData[0] == 4 ? 298.f : 370.f});
     PushStyleVar(ImGuiStyleVar_WindowPadding, {15, 15});
     Begin("###models", nullptr,
           ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -117,11 +117,21 @@ void modelPanel() {
     label(28, 243, measured ? tr("На вашем ПК", "On your PC", "На вашому ПК") : "RTX 5070", soft);
     label(col, 243, tr("Видеопамять", "VRAM", "Відеопам’ять"), soft);
     SetCursorPos({15, 142});
-    InvisibleButton("##gpu", {w, 141});
-    if (IsItemHovered())
-        SetTooltip("MADLAD-400 3B · CTranslate2 4.9.5\nINT8 / FP16 · CUDA 12.8\n%s",
-                   tr("Одна модель для обоих направлений", "One model for both directions",
-                      "Одна модель для обох напрямків"));
+    bool selectable = enabled && !running && !busy;
+    if (InvisibleButton("##gpu", {w, 141}) && selectable)
+        model_action(1);
+    if (IsItemHovered()) {
+        if (selectable) {
+            SetMouseCursor(ImGuiMouseCursor_Hand);
+            draw->AddRect(at(15, 142), at(width - 15, 283), green, 10, 0, 1.5f);
+        }
+        SetTooltip("MADLAD-400 3B · CTranslate2 4.9.5\nINT8 / FP16 · CUDA 12.8");
+    }
+    if (running) {
+        End();
+        PopStyleVar();
+        return;
+    }
     SetCursorPos({16, 298});
     PushTextWrapPos(width - 15);
     if (phase == 2) {
@@ -140,14 +150,10 @@ void modelPanel() {
             message = tr("Проверяем файлы и запускаем модель…", "Checking files and starting the model…",
                          "Перевіряємо файли й запускаємо модель…");
             break;
-        case 4:
-            message = tr("MADLAD переводит в обе стороны.", "MADLAD translates both ways.",
-                         "MADLAD перекладає в обидва боки.");
-            break;
         case 5:
-            message = tr("Загрузка приостановлена. Перевод работает на процессоре.",
-                         "Paused. Translation continues on CPU.",
-                         "Завантаження на паузі. Переклад працює на процесорі.");
+            message = tr("Загрузка на паузе.",
+                         "Paused.",
+                         "Завантаження на паузі.");
             break;
         case 6:
             message = tr("Нужна совместимая NVIDIA с драйвером и 4 ГБ памяти.",
@@ -176,42 +182,24 @@ void modelPanel() {
             message = !enabled ? tr("Сначала включите перевод.", "Enable translation first.",
                                     "Спочатку ввімкніть переклад.")
                       : modelData[5]
-                          ? tr("Модель и библиотеки загрузятся в фоне. Можно продолжать играть.",
+                          ? tr("Загрузка продолжится в фоне.",
                                "Downloads in the background while you play.",
-                               "Модель та бібліотеки завантажаться у фоні. Можна грати.")
+                               "Завантаження триватиме у фоні.")
                           : tr("Файлы на компьютере. Интернет не нужен.", "Installed. Works offline.",
                                "Файли на комп’ютері. Інтернет не потрібен.");
         }
         TextColored(muted, "%s", message);
     }
     PopTextWrapPos();
-    SetCursorPos({15, 363});
-    PushStyleColor(ImGuiCol_Button, ImVec4(.43f, .245f, .81f, 1));
-    PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(.53f, .34f, .93f, 1));
-    PushStyleColor(ImGuiCol_ButtonActive, accent);
-    if (busy || phase == 5) {
-        if (Button(phase == 5 ? tr("Продолжить", "Resume", "Продовжити") : tr("Пауза", "Pause", "Пауза"),
-                   {(w - 8) / 2, 37}))
-            model_action(phase == 5 ? 1 : 2);
-        SameLine();
-        if (Button(tr("Отменить", "Cancel", "Скасувати"), {(w - 8) / 2, 37}))
-            model_action(3);
-    } else {
-        if (running)
-            snprintf(temp, sizeof temp, "%s",
-                     tr("Включить быстрый режим", "Switch to CPU", "Перейти на процесор"));
-        else if (modelData[5])
-            snprintf(temp, sizeof temp,
-                     tr("Скачать и включить · %.2f ГБ", "Download & use · %.2f GB", "Завантажити · %.2f ГБ"),
-                     modelData[5] / 1e9);
-        else
-            snprintf(temp, sizeof temp, "%s", tr("Включить MADLAD", "Enable MADLAD", "Увімкнути MADLAD"));
-        BeginDisabled(!enabled);
-        if (Button(temp, {w, 37}))
-            model_action(running ? 3 : 1);
-        EndDisabled();
+    if (enabled && !phase && modelData[5]) {
+        SetCursorPos({16, 343});
+        TextColored(muted, tr("Скачать %.2f ГБ", "Download %.2f GB", "Завантажити %.2f ГБ"), modelData[5] / 1e9);
     }
-    PopStyleColor(3);
+    if (phase == 2 || phase == 5) {
+        SetCursorPos({width - 100, 330});
+        if (Button(phase == 5 ? tr("Продолжить", "Resume", "Продовжити") : tr("Пауза", "Pause", "Пауза"), {87, 28}))
+            model_action(phase == 5 ? 1 : 2);
+    }
     End();
     PopStyleVar();
 }

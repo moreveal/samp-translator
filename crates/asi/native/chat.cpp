@@ -176,6 +176,7 @@ void registerMenu() {
 } // namespace
 extern "C" void translator_frame(unsigned, unsigned);
 static bool needSize = true;
+std::atomic<bool> refreshCursor{};
 static int __cdecl finishChat(void *chat, int busy) {
     auto f = current();
     if (!f)
@@ -251,6 +252,10 @@ static int __cdecl finishChat(void *chat, int busy) {
     }
     updateDraft(*f, focused && !toggle);
     bool open = renderUi(dev, *f, hit, toggle);
+    if (focused && g && refreshCursor.exchange(false) && open && ownsCursor && mode == 2) {
+        setCursor(g, 0);
+        setCursor(g, 2);
+    }
     if (open && focused && g && !mode && !ownsCursor) {
         setCursor(g, 2);
         ownsCursor = true;
@@ -315,6 +320,9 @@ void replay(void *batch) {
 }
 int WINAPI observeShadow(void *self, void *batch, const char *text, int n, RECT *rect, DWORD flags,
                          DWORD color) {
+    if (text && n == -1 && flags == 288 && batch == field<void *>(observed, sprite))
+        if (auto len = strnlen_s(text, 512); len < 512)
+            n = int(len);
     if (rect && text && flags == 288 && n >= 0 && n < 512 && countShadows < 8 &&
         batch == field<void *>(observed, sprite)) {
         auto &v = outlines[countShadows++];
@@ -368,6 +376,7 @@ void beforeChat() {
         observeFonts(field<void *>(base, api.chat));
 }
 } // namespace
+void restoreMenuCursor() { refreshCursor = true; }
 void afterChat() {
     if (originalDraw)
         return;
@@ -377,6 +386,7 @@ void afterChat() {
 }
 extern "C" void __fastcall st_lost(void *self, void *) {
     releaseFonts();
+    restoreMenuCursor();
     needSize = true;
     lostUi();
     originalLost(self);
