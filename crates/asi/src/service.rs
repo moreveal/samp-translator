@@ -68,7 +68,7 @@ use std::sync::{
 };
 // Source numbers never enter the model. A target word can include digits
 // (e.g. Korean month names). Reject standalone numbers and new markup.
-fn valid_translation(value: &str) -> bool {
+pub(crate) fn valid_translation(value: &str) -> bool {
     if value.trim().is_empty()
         || value.len() > 1024
         || value.contains(['{', '}', '/'])
@@ -102,13 +102,17 @@ pub struct Service {
     pub failed: std::collections::HashSet<String>,
     pub cache: std::collections::HashMap<String, String>,
     pub revision: u64,
+    pub structure: crate::structure::Observer,
     order: std::collections::VecDeque<String>,
     pending: Option<String>,
     started: Instant,
 }
 impl Service {
     pub fn launch(root: PathBuf, pair: &'static str, beam_search: bool) -> Option<Self> {
-        Self::spawn(root, pair, beam_search, None).map(|p| p.0)
+        Self::spawn(root, pair, beam_search, None, false).map(|p| p.0)
+    }
+    pub fn installed(root: PathBuf, pair: &'static str) -> Option<Self> {
+        Self::spawn(root, pair, false, None, true).map(|p| p.0)
     }
     pub fn madlad(
         root: PathBuf,
@@ -116,7 +120,7 @@ impl Service {
         allow: bool,
         stats: Arc<crate::accelerator::Meter>,
     ) -> Option<(Self, Self)> {
-        let (a, b) = Self::spawn(root, pair, false, Some((allow, stats)))?;
+        let (a, b) = Self::spawn(root, pair, false, Some((allow, stats)), false)?;
         Some((a, b?))
     }
     fn spawn(
@@ -124,6 +128,7 @@ impl Service {
         pair: &'static str,
         beam_search: bool,
         gpu: Option<(bool, Arc<crate::accelerator::Meter>)>,
+        offline: bool,
     ) -> Option<(Self, Option<Self>)> {
         let (src, dst) = pair.split_once('-')?;
         let shared = gpu.is_some();
@@ -147,8 +152,13 @@ impl Service {
                     cmd.arg("madlad")
                         .arg(if *allow { "install" } else { "offline" });
                 } else {
-                    cmd.arg(pair)
-                        .arg(if beam_search { "beam3" } else { "fast" });
+                    cmd.arg(pair).arg(if offline {
+                        "offline"
+                    } else if beam_search {
+                        "beam3"
+                    } else {
+                        "fast"
+                    });
                 }
                 let mut child = cmd
                     .stdin(Stdio::piped())
@@ -250,6 +260,7 @@ impl Service {
             failed: Default::default(),
             cache: Default::default(),
             revision: 0,
+            structure: Default::default(),
             order: Default::default(),
             pending: None,
             started: Instant::now(),
@@ -279,7 +290,11 @@ impl Service {
                         self.cache.remove(&old);
                         self.failed.remove(&old);
                     }
-                    let ok = valid_translation(&value);
+                    let ok = if key.starts_with(crate::alignment::ALIGNED) {
+                        crate::alignment::validate(&key, &value)
+                    } else {
+                        valid_translation(&value)
+                    };
                     if !ok {
                         self.failed.insert(key.clone());
                     }
@@ -401,6 +416,28 @@ mod tests {
                     }
                     panic!("timeout");
                 };
+                for (input, expected) in [
+                    ("Я {FF0000}не{FFFFFF} согласен", "disagree"),
+                    ("Я {FF0000}с тобой{FFFFFF} согласен", "with you"),
+                ] {
+                    let doc = Document::new(input.as_bytes(), Page::Utf8, &[]).unwrap();
+                    let mut highlight = String::new();
+                    for _ in 0..500 {
+                        assert!(s.poll());
+                        let runs =
+                            crate::alignment::styled(&doc, &mut s).expect("alignment unavailable");
+                        if !runs.is_empty() {
+                            highlight = runs
+                                .iter()
+                                .filter(|(c, _)| *c == Some(0xff0000))
+                                .map(|(_, v)| v.as_str())
+                                .collect();
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    assert_eq!(highlight.trim(), expected);
+                }
                 let first = render("{FF0000}До старта 00:45\t$125\nСчёт 1:1", &mut s);
                 let before = s.revision;
                 let second = render("{FF0000}До старта 00:44\t$9999\nСчёт 1:2", &mut s);

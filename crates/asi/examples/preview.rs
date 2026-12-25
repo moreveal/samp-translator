@@ -28,7 +28,7 @@ fn main() {
         }
         MessageBoxW(
             std::ptr::null_mut(),
-            w!("Поместите SAMPTranslator.asi рядом с SAMPTranslator-Test.exe."),
+            w!("Place SAMPTranslator.asi beside SAMPTranslator-Test.exe."),
             w!("SAMP Translator"),
             MB_ICONERROR,
         );

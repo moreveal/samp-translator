@@ -60,9 +60,12 @@ impl Fetch for Transfer {
         })
     }
 }
-fn load(root: &Path, pair: &str, fetch: &mut Transfer) -> Result<ChatModel, String> {
+fn load(root: &Path, pair: &str, fetch: &mut Transfer, offline: bool) -> Result<ChatModel, String> {
     let dir = root.join(pair);
     if !verified(&dir, pair) {
+        if offline {
+            return Err("unavailable offline".into());
+        }
         let (src, dst) = pair.split_once('-').unwrap();
         let cache = Cache::with_root(root);
         fetch.report(0);
@@ -87,6 +90,9 @@ fn load(root: &Path, pair: &str, fetch: &mut Transfer) -> Result<ChatModel, Stri
             fetch.done += fields[6].parse::<u64>().map_err(|_| "model size")?;
         }
         if !verified(&dir, pair) {
+            if offline {
+                return Err("unavailable offline".into());
+            }
             return Err("unexpected model revision".into());
         }
     }
@@ -251,6 +257,7 @@ impl ChatModel {
 
 // The transport owns stdin/stdout. Backends own their models and route execution.
 trait Backend {
+    fn aligned(&self, source: &str) -> Option<String>;
     // A snapshot replaces the entire previous draft. A backend may revise any
     // word, or emit nothing until it can return the authoritative translation.
     fn translate(&self, text: &str, preview: Option<&mut dyn FnMut(&str)>) -> String;
@@ -261,6 +268,71 @@ struct FirefoxCpu {
     second: Option<ChatModel>,
 }
 impl Backend for FirefoxCpu {
+    fn aligned(&self, source: &str) -> Option<String> {
+        let mut style = Vec::new();
+        let mut text = String::new();
+        for (index, run) in source.split('\x1f').enumerate() {
+            if index >= 32 || run.chars().any(char::is_control) {
+                return None;
+            }
+            style.extend(run.encode_utf16().map(|_| index));
+            text.push_str(run);
+        }
+        for model in std::iter::once(&self.engine).chain(self.second.iter()) {
+            let a = model.engine.translate_aligned(&text);
+            let normalized = a.source_normalized.replace('▁', " ");
+            if normalized.strip_prefix(' ') == Some(text.as_str()) {
+                style.insert(0, *style.first()?);
+            } else if normalized != text {
+                return None;
+            }
+            if text.is_empty()
+                || a.target_text.is_empty()
+                || a.target_text.chars().any(char::is_control)
+            {
+                return None;
+            }
+            if a.target_text.starts_with(['-', '–', '—']) && !text.starts_with(['-', '–', '—'])
+            {
+                return None;
+            }
+            let mut mapped = vec![None; a.target_text.encode_utf16().count()];
+            for (tok, row) in a.target_tokens.iter().zip(&a.alignments) {
+                if tok.begin == tok.end {
+                    continue;
+                }
+                let mut weights = [0f32; 32];
+                for (src, w) in a.source_tokens.iter().zip(row) {
+                    if src.begin < src.end {
+                        weights[*style.get(src.end - 1)?] += *w;
+                    }
+                }
+                let (i, score) = weights
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))?;
+                if *score < 0.05 {
+                    return None;
+                }
+                mapped.get_mut(tok.begin..tok.end)?.fill(Some(i));
+            }
+            style = mapped.into_iter().collect::<Option<Vec<_>>>()?;
+            text = a.target_text;
+        }
+        let mut parts = Vec::<String>::new();
+        let mut last = None;
+        let mut pos = 0;
+        for c in text.chars() {
+            let index = *style.get(pos)?;
+            pos += c.len_utf16();
+            if last != Some(index) {
+                parts.push(format!("{index}:"));
+                last = Some(index);
+            }
+            parts.last_mut()?.push(c);
+        }
+        Some(parts.join("\x1f"))
+    }
     fn translate(&self, text: &str, preview: Option<&mut dyn FnMut(&str)>) -> String {
         if let Some(next) = &self.second {
             let intermediate = self.engine.decode(text, self.beam, None);
@@ -273,7 +345,12 @@ impl Backend for FirefoxCpu {
         }
     }
 }
-fn open_backend(root: &Path, pair: &str, beam: usize) -> Result<impl Backend, String> {
+fn open_backend(
+    root: &Path,
+    pair: &str,
+    beam: usize,
+    offline: bool,
+) -> Result<impl Backend, String> {
     let (src, dst) = pair.split_once('-').ok_or("invalid route")?;
     let known = |lang: &str| {
         lang == "en"
@@ -305,10 +382,10 @@ fn open_backend(root: &Path, pair: &str, beam: usize) -> Result<impl Backend, St
         done: 0,
         total,
     };
-    let engine = load(root, &legs[0], &mut fetch)?;
+    let engine = load(root, &legs[0], &mut fetch, offline)?;
     let second = legs
         .get(1)
-        .map(|leg| load(root, leg, &mut fetch))
+        .map(|leg| load(root, leg, &mut fetch, offline))
         .transpose()?;
     Ok(FirefoxCpu {
         engine,
@@ -329,7 +406,12 @@ fn main() -> Result<(), String> {
     if pair == "madlad" {
         return gpu::run(&root, mode == "install").inspect_err(|e| println!("ERROR {e}"));
     }
-    let backend = open_backend(&root, &pair, if mode == "beam3" { 3 } else { 1 })?;
+    let backend = open_backend(
+        &root,
+        &pair,
+        if mode == "beam3" { 3 } else { 1 },
+        mode == "offline",
+    )?;
     let bench = std::env::var_os("SAMP_BENCH").is_some();
     if bench {
         eprintln!("load {:?}", start.elapsed());
@@ -338,7 +420,9 @@ fn main() -> Result<(), String> {
     io::stdout().flush().unwrap();
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let start = std::time::Instant::now();
-        let out = if let Some(source) = line.strip_prefix('\t') {
+        let out = if let Some(source) = line.strip_prefix('\x1e') {
+            backend.aligned(source).unwrap_or_default()
+        } else if let Some(source) = line.strip_prefix('\t') {
             let mut emit = |snapshot: &str| {
                 if !snapshot.is_empty() && !snapshot.contains(['\n', '\r', '\t', '\0']) {
                     println!("\t{snapshot}");

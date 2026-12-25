@@ -41,7 +41,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     if (first) {
         api = Direct3DCreate9(D3D_SDK_VERSION);
         if (!api)
-            return 0;
+            return check ? -__LINE__ : 0;
         params.Windowed = TRUE;
         params.SwapEffect = D3DSWAPEFFECT_DISCARD;
         params.hDeviceWindow = window;
@@ -49,15 +49,15 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
         params.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
         if (FAILED(api->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
                                      D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, &d)))
-            return 0;
+            return check ? -__LINE__ : 0;
     }
     auto f = current();
     if (!f)
-        return 0;
-    if (check == 2) {
+        return check ? -__LINE__ : 0;
+    if (check == 2 || check == 8) {
         lostUi();
         if (FAILED(d->Reset(&params)))
-            return 0;
+            return check ? -__LINE__ : 0;
     }
     if (d->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
         lostUi();
@@ -66,13 +66,17 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     bindChatKeys(window);
     bool result = false;
     for (int pass = 0; pass < (check == 7 ? 14 : check ? 3 : 1); ++pass) {
+        if (check == 2 && pass > 0) {
+            lostUi();
+            if (FAILED(d->Reset(&params))) return check ? -__LINE__ : 0;
+        }
         if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)))
-            return check ? 0 : 1;
+            return check ? -__LINE__ : 1;
         if (FAILED(d->BeginScene()))
-            return 0;
+            return check ? -__LINE__ : 0;
         if (check && !testChatFont(d, *f)) {
             d->EndScene();
-            return 0;
+            return check ? -__LINE__ : 0;
         }
         bool pressed = GetForegroundWindow() == window && (GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
                        (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState('T') & 0x8000);
@@ -83,9 +87,9 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
         d->EndScene();
     }
     if (check == 4 && (!result || !testEditClick(window)))
-        return 0;
+        return check ? -__LINE__ : 0;
     if (check == 7 && !result)
-        return 0;
+        return check ? -__LINE__ : 0;
     if (check)
         return capture(d, image);
     d->Present(nullptr, nullptr, nullptr, nullptr);

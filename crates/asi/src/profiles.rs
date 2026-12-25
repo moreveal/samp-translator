@@ -3,11 +3,13 @@ pub struct Profile {
     pub id: &'static str,
     pub sha256: &'static str,
     pub methods: [usize; 18],
+    pub net: (usize, usize),
     pub globals: [usize; 4],
 }
 pub static PROFILES: [Profile; 4] = [
     Profile {
         id: "R1",
+        net: (0x21a0f8, 32),
         sha256: "7e30f3c9cd99d5e2932410f486e8139affa2dad19bd65ad9c328f6a4071943f7",
         methods: [
             0x638a0, 0x64230, 0x66aa0, 0x1340, 0x63310, 0x6b240, 0x66e00, 0x65d30, 0x81030,
@@ -17,6 +19,7 @@ pub static PROFILES: [Profile; 4] = [
     },
     Profile {
         id: "R3",
+        net: (0x26e8dc, 48),
         sha256: "9c9b2cc31a4ced6967420b1880c096b5c4e7630e227aa379be4019c21b6fddc1",
         methods: [
             0x66cf0, 0x67680, 0x6aa10, 0x1340, 0x66760, 0x6f140, 0x6ad70, 0x69260, 0x84f40,
@@ -26,6 +29,7 @@ pub static PROFILES: [Profile; 4] = [
     },
     Profile {
         id: "R5",
+        net: (0x26eb94, 48),
         sha256: "b72b5dbe725f81864ca3f78bc7063bda56cc05fc7188af822fa7a754432553a2",
         methods: [
             0x67470, 0x67e00, 0x6b180, 0x1350, 0x66ed0, 0x6f890, 0x6b4e0, 0x699d0, 0x85650,
@@ -35,6 +39,7 @@ pub static PROFILES: [Profile; 4] = [
     },
     Profile {
         id: "DL",
+        net: (0x2aca24, 48),
         sha256: "bccdb297464bd382625635be25585df07a8fa6668bc0015650708e3eb4ffcd4b",
         methods: [
             0x66ee0, 0x67870, 0x6abc0, 0x1350, 0x66950, 0x6f2d0, 0x6af20, 0x69410, 0x850d0,

@@ -25,10 +25,10 @@ Copy-Item PREVIEW.md dist/PREVIEW.md
 Copy-Item THIRD-PARTY.txt dist/THIRD-PARTY.txt
 Compress-Archive -Path dist/SAMPTranslator.asi,dist/SAMPTranslator-Test.exe,dist/PREVIEW.md,dist/THIRD-PARTY.txt -DestinationPath dist/SAMPTranslator-Preview.zip -Force
 
-Compress-Archive -Path dist/SAMPTranslator.asi,dist/PREVIEW.md,dist/THIRD-PARTY.txt -DestinationPath dist/SAMPTranslator-2.0-beta.8.zip -Force
-$archive='dist/SAMPTranslator-2.0-beta.8.zip'
+Compress-Archive -Path dist/SAMPTranslator.asi,dist/PREVIEW.md,dist/THIRD-PARTY.txt -DestinationPath dist/SAMPTranslator-2.0-beta.10.zip -Force
+$archive='dist/SAMPTranslator-2.0-beta.10.zip'
 Expand-Archive -LiteralPath $archive -DestinationPath target/package-check -Force
 foreach($file in 'SAMPTranslator.asi','PREVIEW.md','THIRD-PARTY.txt'){
     if((Get-FileHash "target/package-check/$file").Hash -ne (Get-FileHash "dist/$file").Hash){throw "Wrong archive content: $file"}
 }
-"$((Get-FileHash $archive).Hash.ToLowerInvariant())  SAMPTranslator-2.0-beta.8.zip" |Set-Content "$archive.sha256" -Encoding ascii
+"$((Get-FileHash $archive).Hash.ToLowerInvariant())  SAMPTranslator-2.0-beta.10.zip" |Set-Content "$archive.sha256" -Encoding ascii

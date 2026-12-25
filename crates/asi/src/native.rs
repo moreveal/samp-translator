@@ -272,13 +272,19 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
     let mut page = fields.next().unwrap_or_default() % PAGES.len();
     let mut mode = fields.next().unwrap_or_default() % MODES.len();
     let mut flags = fields.next().unwrap_or(47) as u32 & 1023;
+    let legacy = (page, mode, flags);
+    let prefs = preferences::dir(&root);
+    let mut connection = source.connection();
+    if !demo {
+        (page, mode, flags) = preferences::load(&prefs, connection.map(|x| x.1), legacy);
+    }
     if demo && saved.is_empty() {
         page = 3;
     }
     if check {
         page = 3;
         mode = 1;
-        flags = 47;
+        flags = 47 | 64;
     }
     let available = AVAILABLE.load(Ordering::Acquire);
     let mut last_size = 0;
@@ -290,13 +296,14 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
     let mut start = true;
     let mut last = None;
     let mut previous = Vec::new();
+    let mut router = language::Router::default();
 
     let _ = std::fs::write(
         root.join("status.txt"),
         if demo {
             "DX9 test"
         } else {
-            "SA-MP · ожидание первого кадра · startup.log"
+            "SA-MP · waiting for first frame · startup.log"
         },
     );
     let since = std::time::Instant::now();
@@ -328,6 +335,9 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     "chat font draw",
                     "row translated",
                     "original hovered",
+                    "font device lost",
+                    "chat refresh after display change",
+                    "translated draw after display change",
                 ]
                 .iter()
                 .enumerate()
@@ -352,11 +362,23 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             let _ = std::fs::write(
                 root.join("status.txt"),
                 format!(
-                    "SA-MP · интерфейс активен · Ctrl + Alt + T · {}x{}",
+                    "SA-MP · interface active · Ctrl + Alt + T · {}x{}",
                     size >> 16,
                     size & 65535
                 ),
             );
+        }
+        let current = source.connection();
+        if current != connection {
+            connection = current;
+            ACTION.store(0, Ordering::Release);
+            (page, mode, flags) = preferences::load(&prefs, current.map(|x| x.1), legacy);
+            previous.clear();
+            svc = None;
+            reverse = None;
+            gpu.pair = None;
+            crate::surfaces::configure(0);
+            start = true;
         }
         let action = ACTION.swap(0, Ordering::AcqRel);
         if action > 0 {
@@ -367,12 +389,17 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                 reverse = None;
                 svc = None;
             }
-            let _ = std::fs::write(&config, format!("{page} {mode} {flags}"));
+            if demo {
+                let _ = preferences::save(&config, &format!("{page} {mode} {flags}"));
+            } else {
+                preferences::store(&prefs, connection.map(|x| x.1), page, mode, flags);
+            }
             start = true;
         }
         let effective = flags & (available | 0xd0);
         let active = mode != 0 && flags & 16 == 0;
         if start {
+            router = language::Router::default();
             if !active {
                 svc = None;
             }
@@ -402,6 +429,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         if use_gpu != gpu_active {
             last = None;
             gpu_active = use_gpu;
+            router = language::Router::default();
         }
         let (svc, reverse) = if let Some((forward, back)) = gpu.pair.as_mut().filter(|_| use_gpu) {
             (Some(forward), back)
@@ -419,15 +447,15 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         };
         let codec = if demo { Page::Utf8 } else { PAGES[page].0 };
         crate::surfaces::tick(codec, mode, svc.as_deref_mut(), &root, reverse);
-        let state = (page, mode, status, svc.as_ref().map_or(0, |s| s.revision));
+        let state = (
+            page,
+            mode,
+            status,
+            svc.as_ref().map_or(0, |s| s.revision),
+            router.poll(),
+        );
         let rows = source.rows(mode).unwrap_or_default();
         if last != Some(state) || previous != rows {
-            let names: Vec<_> = rows
-                .iter()
-                .filter_map(|r| codec.decode(&r.prefix).ok())
-                .filter(|n| !n.is_empty())
-                .collect();
-            let refs: Vec<_> = names.iter().map(String::as_str).collect();
             let items: Vec<_> = rows
                 .iter()
                 .rev()
@@ -435,8 +463,11 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     prepare(
                         r.clone(),
                         codec,
-                        &refs,
-                        if effective & 1 != 0 {
+                        &[],
+                        if effective & 1 != 0 && !demo && !r.prefix.is_empty() {
+                            let doc = samp_text::Document::new(&r.body, codec, &[]).ok()?;
+                            router.select(&root, mode, &doc, svc.as_deref_mut())
+                        } else if effective & 1 != 0 {
                             svc.as_deref_mut()
                         } else {
                             None
@@ -489,6 +520,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     .map(|x| x.display.to_string_lossy())
                     .collect::<Vec<_>>()
                     .join("\n");
+                let _ = std::fs::write(root.join("check.txt"), &report);
                 if !report.contains("/shop")
                     || !report.contains("500$")
                     || !report.contains("аэропорт")
@@ -529,13 +561,19 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                         .encode_wide()
                         .chain([0])
                         .collect();
-                    if unsafe { st_demo(hwnd, id, path.as_ptr()) } == 0 {
+                    let result = unsafe { st_demo(hwnd, id, path.as_ptr()) };
+                    if result <= 0 {
+                        let _ = std::fs::write(
+                            root.join("status.txt"),
+                            format!("DX9 failure {id} {file} {result}"),
+                        );
                         return None;
                     }
                 }
                 return std::fs::write(root.join("check.txt"), report).ok();
             }
         }
+        crate::surfaces::after_chat(codec, svc.as_deref_mut());
         if check && (status < 0 || since.elapsed().as_secs() > 180) {
             return None;
         }

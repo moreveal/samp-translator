@@ -18,6 +18,9 @@ pub struct Row {
 }
 
 pub trait ChatSource {
+    fn connection(&self) -> Option<(usize, std::net::SocketAddr)> {
+        None
+    }
     fn rows(&self, _mode: usize) -> Option<Vec<Row>>;
 }
 
@@ -91,6 +94,27 @@ impl Client {
     }
 }
 impl ChatSource for Client {
+    fn connection(&self) -> Option<(usize, std::net::SocketAddr)> {
+        // SAMP-API CNetGame. Read only the address and port, never the display name.
+        let (global, offset) = self.1.net;
+        let slot = self.0.checked_sub(self.1.globals[0])?.checked_add(global)?;
+        let ptr = number(&copy::<4>(slot)?) as usize;
+        if ptr < 65536 {
+            return None;
+        }
+        let base = ptr.checked_add(offset)?;
+        let host = copy::<257>(base)?;
+        let port = u16::try_from(number(&copy::<4>(base.checked_add(517)?)?)).ok()?;
+        if port == 0 || ptr != number(&copy::<4>(slot)?) as usize {
+            return None;
+        }
+        let ip = std::str::from_utf8(&field(&host))
+            .ok()?
+            .parse::<std::net::IpAddr>()
+            .ok()?
+            .to_canonical();
+        (!ip.is_unspecified()).then_some((ptr, std::net::SocketAddr::new(ip, port)))
+    }
     fn rows(&self, _mode: usize) -> Option<Vec<Row>> {
         let ptr = number(&copy::<4>(self.0)?) as usize;
         if ptr < 0x10000 {

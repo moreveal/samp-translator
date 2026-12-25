@@ -24,6 +24,7 @@ struct Job {
     raw: Vec<u8>,
     kind: i32,
     seen: Instant,
+    born: Instant,
 }
 impl Queue {
     fn observe(&mut self, kind: i32, raw: &[u8], now: Instant) {
@@ -41,19 +42,37 @@ impl Queue {
             };
             self.pending.remove(i);
         }
-        let i = self.pending.partition_point(|j| j.kind <= kind);
+        let i = self
+            .pending
+            .iter()
+            .position(|j| {
+                j.kind > kind && now.saturating_duration_since(j.born) < Duration::from_secs(2)
+            })
+            .unwrap_or(self.pending.len());
         self.pending.insert(
             i,
             Job {
                 raw: raw.to_vec(),
                 kind,
                 seen: now,
+                born: now,
             },
         );
     }
     fn next(&mut self, now: Instant) -> Option<Vec<u8>> {
         self.pending
             .retain(|j| now.duration_since(j.seen) < Duration::from_millis(750));
+        if let Some((i, _)) = self
+            .pending
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| now.saturating_duration_since(job.born) >= Duration::from_secs(2))
+            .min_by_key(|(_, job)| job.born)
+        {
+            if let Some(old) = self.pending.remove(i) {
+                self.pending.push_front(old);
+            }
+        }
         self.pending.front().map(|j| j.raw.clone())
     }
     fn complete(&mut self, raw: Vec<u8>, value: Vec<u8>) {
@@ -80,6 +99,7 @@ pub fn configure(flags: u32) {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn surface_text(
+    page: u32,
     kind: i32,
     raw: *const u8,
     len: u32,
@@ -89,25 +109,47 @@ unsafe extern "C" fn surface_text(
     if raw.is_null() || out.is_null() || len == 0 || len > 4096 {
         return 0;
     }
-    let Ok(mut q) = QUEUE.try_lock() else {
+    let Some((codec, local)) = crate::view::PAGES
+        .get(page as usize)
+        .map(|p| (p.0, local_page()))
+    else {
         return 0;
     };
-    if q.flags & kind as u32 == 0 {
+    let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+    let mut translated = None;
+    if let Ok(mut q) = QUEUE.try_lock()
+        && q.flags & kind as u32 != 0
+    {
+        if let Some(value) = q.ready.get(bytes) {
+            if !value.is_empty() {
+                translated = String::from_utf8(value.clone()).ok();
+            }
+        } else {
+            q.observe(kind, bytes, Instant::now());
+        }
+    }
+    if translated.is_none() && (Some(codec) == local || bytes.is_ascii()) {
         return 0;
     }
-    let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
-    if let Some(text) = q.ready.get(bytes) {
-        if text.is_empty() || text.len() >= cap as usize {
-            return 0;
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
-            *out.add(text.len()) = 0;
-        }
-        return text.len() as u32;
+    let Some(text) = translated.or_else(|| codec.decode(bytes).ok()) else {
+        return 0;
+    };
+    let (data, wide) = if let Some(v) = local
+        .filter(|_| !text.contains('\t'))
+        .and_then(|p| p.encode_display(&text, cap.saturating_sub(1) as usize).ok())
+    {
+        (v, 0)
+    } else {
+        (text.into_bytes(), 1 << 31)
+    };
+    if data.is_empty() || data.len() >= cap as usize || data.contains(&0) {
+        return 0;
     }
-    q.observe(kind, bytes, Instant::now());
-    0
+    unsafe {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len());
+        *out.add(data.len()) = 0;
+    }
+    wide | data.len() as u32
 }
 
 pub(crate) fn translate(
@@ -117,6 +159,19 @@ pub(crate) fn translate(
 ) -> Option<String> {
     if doc.text().trim_start().starts_with('/') {
         return Some(doc.text().into());
+    }
+    if preview.is_none()
+        && matches!(doc.spans().next(), Some((Kind::Color(_), _)))
+        && let Some(runs) = crate::alignment::styled(doc, svc)
+    {
+        if runs.is_empty() {
+            return None;
+        }
+        return Some(
+            runs.into_iter()
+                .map(|(c, s)| format!("{{{:06X}}}{}", c.unwrap_or(0xffffff), s))
+                .collect(),
+        );
     }
     let mut output = String::new();
     for (kind, part) in doc.spans() {
@@ -256,7 +311,15 @@ pub fn tick(
         let Ok(mut q) = QUEUE.lock() else {
             return;
         };
-        (q.outgoing.clone(), q.next(Instant::now()))
+        let now = Instant::now();
+        let mut work = q.next(now);
+        if q.pending.front().is_some_and(|job| {
+            job.kind == 8 && now.saturating_duration_since(job.born) < Duration::from_secs(2)
+        }) {
+            work = None;
+        }
+        let category = q.pending.front().map(|j| j.kind).unwrap_or_default();
+        (q.outgoing.clone(), work.map(|w| (w, category)))
     };
     if draft.is_none() && reverse.as_mut().is_some_and(|r| !r.service.poll()) {
         *reverse = None;
@@ -304,16 +367,29 @@ pub fn tick(
             q.outgoing = None;
         }
     }
-    let Some(task) = task else {
-        return;
-    };
-    let result = if let Ok(doc) = Document::new(&task, page, &[])
-        && let Some(local) = local_page()
-    {
+    if let Some((task, surface)) = task {
+        run_surface(page, svc, task, surface)
+    }
+}
+pub fn after_chat(page: Page, svc: Option<&mut Service>) {
+    let Some(svc) = svc else { return };
+    let task = QUEUE.lock().ok().and_then(|q| {
+        q.pending
+            .front()
+            .filter(|j| j.kind == 8)
+            .map(|j| j.raw.clone())
+    });
+    if let Some(task) = task {
+        run_surface(page, svc, task, 8);
+    }
+}
+fn run_surface(page: Page, svc: &mut Service, task: Vec<u8>, surface: i32) {
+    let result = if let Ok(doc) = Document::new(&task, page, &[]) {
+        svc.structure.observe(surface as u8, &doc);
         let Some(translated) = translate(&doc, svc, None) else {
             return;
         };
-        local.encode_display(&translated, 8191).unwrap_or_default()
+        translated.into_bytes()
     } else {
         Vec::new()
     };
@@ -379,6 +455,26 @@ unsafe extern "C" fn encode_draft(
 mod tests {
     use super::*;
     #[test]
+    fn aging_promotes_visible_labels() {
+        let mut q = Queue::default();
+        let start = Instant::now();
+        q.observe(8, b"old", start);
+        for n in 1..=5 {
+            let now = start + Duration::from_millis(n * 500);
+            q.observe(8, b"old", now);
+            q.observe(2, b"dialog", now);
+            let result = q.next(now).unwrap();
+            assert_eq!(
+                result,
+                if n < 4 {
+                    b"dialog".as_slice()
+                } else {
+                    b"old".as_slice()
+                }
+            );
+        }
+    }
+    #[test]
     fn visible_work_and_eviction() {
         let mut q = Queue::default();
         let now = Instant::now();
@@ -408,10 +504,10 @@ mod tests {
         let v = b"taxi";
         let mut out = [0u8; 32];
         unsafe {
-            assert_eq!(surface_text(8, v.as_ptr(), 4, out.as_mut_ptr(), 32), 0);
+            assert_eq!(surface_text(0, 8, v.as_ptr(), 4, out.as_mut_ptr(), 32), 0);
             assert!(QUEUE.lock().unwrap().pending.is_empty());
             for _ in 0..10 {
-                surface_text(4, v.as_ptr(), 4, out.as_mut_ptr(), 32);
+                surface_text(0, 4, v.as_ptr(), 4, out.as_mut_ptr(), 32);
             }
             assert_eq!(QUEUE.lock().unwrap().pending.len(), 1);
             assert!(outgoing(b"Taxi".as_ptr(), 4));

@@ -21,6 +21,7 @@ constexpr size_t sprite = fonts + 4, device = fonts + 12, redraw = fonts + 56, h
 static_assert(sizeof(void *) == 4 && redraw == 0x63da);
 std::array<Hit, 100> hits{};
 unsigned lastVersion = 0;
+bool expectRecovery = false;
 void *lastChat = nullptr;
 bool ownsCursor = false;
 void *cursorOwner = nullptr;
@@ -33,7 +34,7 @@ DrawTextWide wide(void *font) {
     // ID3DXFont::DrawTextW, paired with the DrawTextA slot used by the stock chat.
     return (*static_cast<DrawTextWide **>(font))[15];
 }
-int paint(void *chat, const Item &item, RECT rect, unsigned color, LONG &width) {
+int paint(void *chat, const Item &item, RECT rect, unsigned color, LONG &width, bool measureOnly = false) {
     auto fm = field<void *>(chat, fonts);
     auto batch = field<void *>(chat, sprite);
     if (!fm || !batch || item.parts.empty())
@@ -71,7 +72,7 @@ int paint(void *chat, const Item &item, RECT rect, unsigned color, LONG &width) 
             box.right -= extra.right;
         } else if (!text(font, nullptr, s, n, &box, DT_CALCRECT | DT_SINGLELINE, color))
             return result;
-        if (native) {
+        if (native || measureOnly) {
             x += box.right - box.left;
             continue;
         }
@@ -91,6 +92,8 @@ int paint(void *chat, const Item &item, RECT rect, unsigned color, LONG &width) 
         x += box.right - box.left;
     }
     width = x - rect.left;
+    if (measureOnly)
+        return 0;
     return native ? originalEntry(chat, item.native.c_str(), rect, color) : result;
 }
 } // namespace
@@ -141,18 +144,24 @@ static int __cdecl tryEntry(void *chat, const char *src, RECT rect, unsigned col
     if (item.raw.size() != n || memcmp(src, item.raw.data(), n))
         return 0;
     const UINT pages[] = {1251, 1252, 949, 65001, 1250};
-    if (item.original == item.display &&
+    bool passthrough =
+        item.original == item.display &&
         (pages[frame->page] == GetACP() ||
-         std::all_of(item.raw.begin(), item.raw.end(), [](unsigned char c) { return c < 128; })))
-        return 0;
+         std::all_of(item.raw.begin(), item.raw.end(), [](unsigned char c) { return c < 128; }));
     LONG width = 0;
-    if (auto result = paint(chat, item, rect, color, width)) {
+    int result = paint(chat, item, rect, color, width, passthrough);
+    if (result && item.original != item.display) {
         chat_event(4);
+        if (expectRecovery) {
+            chat_event(64);
+            expectRecovery = false;
+        }
+    }
+    if (width > 0) {
         auto h = std::clamp(field<LONG>(chat, height), 8L, 90L);
         hits[slot] = {{rect.left, rect.top, rect.left + width, rect.top + h + 1}, slot};
-        return result;
     }
-    return 0;
+    return result;
 }
 extern "C" int __fastcall st_entry(void *chat, void *, const char *src, RECT rect, unsigned color) {
     if (int result = tryEntry(chat, src, rect, color))
@@ -176,19 +185,13 @@ void registerMenu() {
 } // namespace
 extern "C" void translator_frame(unsigned, unsigned);
 static bool needSize = true;
+static std::atomic<bool> displayChanged{};
+static unsigned refreshPasses = 0;
 std::atomic<bool> refreshCursor{};
 static int __cdecl finishChat(void *chat, int busy) {
     auto f = current();
     if (!f)
         return 0;
-    if (lastChat != chat || lastVersion != f->version) {
-        lastVersion = f->version;
-        lastChat = chat;
-        hits.fill(Hit{});
-        // Ask SA-MP to regenerate its cached chat surface on the next frame.
-        int dirty = 1;
-        std::memcpy(static_cast<unsigned char *>(chat) + redraw, &dirty, sizeof(dirty));
-    }
     auto dev = field<IDirect3DDevice9 *>(chat, device);
     if (!dev)
         return 0;
@@ -196,6 +199,26 @@ static int __cdecl finishChat(void *chat, int busy) {
     if (FAILED(dev->GetCreationParameters(&cp)))
         return 0;
     bindChatKeys(cp.hFocusWindow);
+    if (displayChanged.exchange(false)) {
+        needSize = true;
+        refreshPasses = 3;
+        if (lastChat) {
+            chat_event(32);
+            expectRecovery = true;
+        }
+    }
+    const bool redrawAfterReset = refreshPasses != 0 && dev->TestCooperativeLevel() == D3D_OK;
+    if (redrawAfterReset)
+        --refreshPasses;
+    if (lastChat != chat || lastVersion != f->version || redrawAfterReset) {
+        lastVersion = f->version;
+        lastChat = chat;
+        hits.fill(Hit{});
+        // Ask SA-MP to regenerate its cached chat surface on the next frame.
+        int dirty = 1;
+        std::memcpy(static_cast<unsigned char *>(chat) + redraw, &dirty, sizeof(dirty));
+    }
+
     if (needSize) {
         IDirect3DSurface9 *buffer = nullptr;
         if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &buffer))) {
@@ -362,10 +385,19 @@ void observeFonts(void *chat) {
     auto font = field<void *>(fm, 0), shadow = field<void *>(fm, 8);
     if (!font || !shadow || font == shadow)
         return;
-    if (observed == chat && mainFont.object == font && shadeFont.object == shadow)
+    if (observed == chat && mainFont.object == font && shadeFont.object == shadow &&
+        *mainFont.object == mainFont.table && *shadeFont.object == shadeFont.table)
         return;
-    if (observed)
+    if (observed) {
+        // A reset may replace a font without notifying the old wrapper. Only
+        // access the live objects still owned by this font manager.
+        if (mainFont.object != font)
+            mainFont.object = nullptr;
+        if (shadeFont.object != shadow)
+            shadeFont.object = nullptr;
         releaseFonts();
+    }
+    displayChanged.store(true);
     observed = chat;
     chat_event(1);
     mainFont.attach(font, observeText);
@@ -376,7 +408,10 @@ void beforeChat() {
         observeFonts(field<void *>(base, api.chat));
 }
 } // namespace
-void restoreMenuCursor() { refreshCursor = true; }
+void restoreMenuCursor() {
+    refreshCursor = true;
+    displayChanged.store(true);
+}
 void afterChat() {
     if (originalDraw)
         return;
@@ -386,6 +421,10 @@ void afterChat() {
 }
 extern "C" void __fastcall st_lost(void *self, void *) {
     releaseFonts();
+    chat_event(16);
+    expectRecovery = true;
+    lastChat = nullptr;
+    hits.fill(Hit{});
     restoreMenuCursor();
     needSize = true;
     lostUi();
@@ -405,7 +444,7 @@ struct Scope {
     ~Scope() { surface = previous; }
 };
 } // namespace
-extern "C" unsigned surface_text(int kind, const char *text, unsigned length, char *result,
+extern "C" unsigned surface_text(unsigned page, int kind, const char *text, unsigned length, char *result,
                                  unsigned capacity);
 extern "C" void st_surfaces(Draw a, Draw b, Draw c, Little draw) {
     labels = a;
@@ -427,13 +466,130 @@ static void __fastcall drawDialog(void *self, void *) {
     Scope guard(field<int>(self, 44) == 3 ? 0 : 2);
     dialog(self);
 }
+// ID3DXFont::DrawTextW on the client's small font. Measure all runs before
+// drawing so a failed layout can still use the unchanged native call.
+static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RECT bounds, int format,
+                       unsigned color, int shadow) {
+    auto wrapper = field<void *>(self, 4);
+    auto font = wrapper ? field<void *>(wrapper, 4) : nullptr;
+    auto outline = field<void *>(self, 12);
+    if (!font || !outline || (format & DT_CALCRECT))
+        return false;
+    if (!sprite)
+        sprite = field<void *>(self, 20);
+    std::wstring str(bytes, L'\0');
+    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, bytes, str.data(), bytes);
+    if (size <= 0)
+        return false;
+    str.resize(size);
+    struct Piece {
+        int x, y, begin, len;
+        size_t column;
+        unsigned ink;
+    };
+    std::vector<Piece> pieces;
+    std::vector<int> lines(1, 0);
+    std::vector<int> widths(1, 0);
+    size_t column = 0;
+    int cell = 0;
+    int h = 0;
+    unsigned ink = color;
+    for (int i = 0; i < size;) {
+        if (str[i] == L'\n') {
+            lines.push_back(0);
+            column = 0;
+            cell = 0;
+            ++i;
+            continue;
+        }
+        if (str[i] == L'\r') {
+            ++i;
+            continue;
+        }
+        if (str[i] == L'\t') {
+            ++column;
+            if (column >= widths.size())
+                widths.push_back(0);
+            cell = 0;
+            ++i;
+            continue;
+        }
+        if (str[i] == L'{' && i + 7 < size && str[i + 7] == L'}' &&
+            std::all_of(str.begin() + i + 1, str.begin() + i + 7,
+                        [](wchar_t c) { return iswxdigit(c) != 0; })) {
+            ink = (color & 0xff000000u) | unsigned(wcstoul(str.c_str() + i + 1, nullptr, 16));
+            i += 8;
+            continue;
+        }
+        int begin = i++;
+        while (i < size && str[i] != L'{' && str[i] != L'\t' && str[i] != L'\n' && str[i] != L'\r')
+            ++i;
+        RECT r{}, extra{};
+        auto probe = str.substr(begin, i - begin) + L"M";
+        if (!wide(font)(font, nullptr, probe.data(), int(probe.size()), &r, DT_CALCRECT | DT_SINGLELINE,
+                        ink) ||
+            !wide(font)(font, nullptr, L"M", 1, &extra, DT_CALCRECT | DT_SINGLELINE, ink))
+            return false;
+        pieces.push_back({cell, int(lines.size() - 1), begin, i - begin, column, ink});
+        cell += r.right - extra.right;
+        widths[column] = std::max(widths[column], cell);
+        lines.back() = cell;
+        h = std::max(h, int(r.bottom));
+    }
+    if (pieces.empty() || h <= 0)
+        return false;
+    if (widths.size() > 1) {
+        // Empty cells consume a gap too. Header and body share the measured stops.
+        int total = 0;
+        for (auto &width : widths) {
+            int next = total + width + std::max(h, 8);
+            width = total;
+            total = next;
+        }
+        for (auto &piece : pieces)
+            piece.x += widths[piece.column];
+        std::fill(lines.begin(), lines.end(), total - std::max(h, 8));
+    }
+    int top = bounds.top;
+    int space = bounds.bottom - top - h * int(lines.size());
+    if (format & DT_VCENTER)
+        top += space / 2;
+    else if (format & DT_BOTTOM)
+        top += space;
+    for (auto &p : pieces) {
+        int left = bounds.left + p.x;
+        int pad = bounds.right - bounds.left - lines[p.y];
+        if (format & DT_CENTER)
+            left += pad / 2;
+        else if (format & DT_RIGHT)
+            left += pad;
+        RECT r{left, top + h * p.y, bounds.right, bounds.bottom};
+        if (shadow) {
+            for (auto delta : std::array<POINT, 4>{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}}) {
+                RECT q = r;
+                OffsetRect(&q, delta.x, delta.y);
+                wide(outline)(outline, sprite, str.data() + p.begin, p.len, &q, DT_NOCLIP | DT_SINGLELINE,
+                              color & 0xff000000u);
+            }
+        }
+        wide(font)(font, sprite, str.data() + p.begin, p.len, &r, DT_NOCLIP | DT_SINGLELINE, p.ink);
+    }
+    return true;
+}
 static void __fastcall drawLittle(void *self, void *, void *sprite, const char *text, RECT rect, int format,
                                   unsigned color, int shadow) {
     if (surface && text && *text) {
         size_t length = strnlen_s(text, 4097);
         if (length && length <= 4096) {
             char output[8192];
-            if (surface_text(surface, text, unsigned(length), output, sizeof(output))) {
+            auto frame = current();
+            unsigned n =
+                frame ? surface_text(frame->page, surface, text, unsigned(length), output, sizeof(output))
+                      : 0;
+            if (n & 0x80000000u) {
+                if (wideLittle(self, sprite, output, int(n & 0x7fffffffu), rect, format, color, shadow))
+                    return;
+            } else if (n) {
                 little(self, sprite, output, rect, format, color, shadow);
                 return;
             }
@@ -483,7 +639,7 @@ bool testChatFont(IDirect3DDevice9 *d, const Frame &f) {
     if (create && spriteFactory && SUCCEEDED(create(d, -17, 0, 600, 1, 0, 1, 0, 4, 0, L"Arial", &font)) &&
         SUCCEEDED(spriteFactory(d, &batch))) {
         void *wrapper[] = {*static_cast<void ***>(font), font};
-        void *fm[] = {wrapper, nullptr, font};
+        void *fm[] = {wrapper, wrapper, font, font, nullptr, batch};
         std::array<unsigned char, 25600> sample{};
         auto fmPtr = fm;
         int mode = 2;
@@ -494,8 +650,15 @@ bool testChatFont(IDirect3DDevice9 *d, const Frame &f) {
         auto begin = reinterpret_cast<HRESULT(WINAPI *)(void *, DWORD)>(table[8]);
         auto end = reinterpret_cast<HRESULT(WINAPI *)(void *)>(table[11]);
         if (SUCCEEDED(begin(batch, 16))) {
-            ok = true;
+            const char *wideSample = "한글\t\t{FF0000}текст\n표\t42\tABC";
+            ok = wideLittle(fm, batch, wideSample, int(strlen(wideSample)), {5, 120, 420, 190}, 0, 0xffffffff,
+                            1);
             observeFonts(sample.data());
+            if (!displayChanged.exchange(false))
+                ok = false;
+            observeFonts(sample.data());
+            if (displayChanged.load())
+                ok = false;
             int y = 26;
             for (const auto &item : f.entries) {
                 if (item.raw.empty())

@@ -1,9 +1,13 @@
 #![cfg(all(windows, target_arch = "x86"))]
 mod accelerator;
+mod alignment;
 mod client;
+mod language;
 mod native;
+mod preferences;
 mod profiles;
 mod service;
+mod structure;
 mod surfaces;
 mod view;
 
@@ -67,7 +71,7 @@ fn run() -> Option<()> {
         let Some(source) = Client::open(&module_path(module)?) else {
             let _ = std::fs::write(
                 root.join("status.txt"),
-                "Неизвестная версия samp.dll. Проверьте сборку клиента.",
+                "Unknown samp.dll. Check the client version.",
             );
             return None;
         };
@@ -77,7 +81,7 @@ fn run() -> Option<()> {
                 if !native::install(module, &root, source.1) {
                     let _ = std::fs::write(
                         root.join("status.txt"),
-                        "Не удалось подключить интерфейс клиента. См. startup.log",
+                        "Client initialization failed. See startup.log.",
                     );
                     return None;
                 }

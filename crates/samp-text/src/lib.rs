@@ -189,21 +189,12 @@ fn token(s: &str, boundary: bool, names: &[&str]) -> Option<(Kind, usize)> {
         }
         _ => {}
     }
-    if matches!(first, '>' | '<' | '|' | '_' | '[' | ']' | '»' | '«') {
+    if matches!(first, '>' | '<' | '|' | '[' | ']' | '»' | '«') {
         return Some((Kind::Literal, first.len_utf8()));
     }
     // A navigation key is part of the server UI, even in a Korean translation.
     if boundary && first.is_ascii_uppercase() && s[1..].trim_start_matches(' ').starts_with(">>") {
         return Some((Kind::Literal, 1));
-    }
-    if boundary && first.is_ascii_alphabetic() {
-        let n = s
-            .bytes()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
-            .count();
-        if s[..n].contains('_') {
-            return Some((Kind::Name, n));
-        }
     }
     if boundary
         && let Some(n) = names

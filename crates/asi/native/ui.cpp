@@ -643,7 +643,7 @@ void tooltip(const Hit &hit, const Frame &f) {
     using namespace ImGui;
     auto &item = f.entries[hit.slot];
     const char *text = item.original.c_str();
-    if (item.original.empty() || item.original == item.display)
+    if (item.original.empty())
         return;
     const auto screen = GetIO().DisplaySize;
     const float limit = std::min(380.f, screen.x - 56);
@@ -818,6 +818,11 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     GetClientRect(cp.hFocusWindow, &client);
     io.MousePos = {float(p.x) * io.DisplaySize.x / std::max(1L, client.right),
                    float(p.y) * io.DisplaySize.y / std::max(1L, client.bottom)};
+    // A fullscreen device can lose its hardware cursor without losing SA-MP's input mode.
+    // Keep the pointer in the same DX9 pass and coordinate space as the widgets.
+    CURSORINFO ci{sizeof(CURSORINFO)};
+    io.MouseDrawCursor = menu && !demo && GetForegroundWindow() == cp.hFocusWindow &&
+                         (!GetCursorInfo(&ci) || !(ci.flags & CURSOR_SHOWING));
     io.MouseDown[0] = (menu || hint.state == 2) && GetForegroundWindow() == cp.hFocusWindow &&
                       (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
     if (check == 7) {

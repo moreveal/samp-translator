@@ -125,7 +125,9 @@ impl Manager {
         let pref = if demo {
             String::new()
         } else {
-            std::fs::read_to_string(root.join("model.txt")).unwrap_or_default()
+            std::fs::read_to_string(crate::preferences::dir(root).join("model"))
+                .or_else(|_| std::fs::read_to_string(root.join("model.txt")))
+                .unwrap_or_default()
         };
         Self {
             pair: None,
@@ -142,7 +144,7 @@ impl Manager {
         let action = ACTION.swap(0, Relaxed);
         let save = |s: &str| {
             if !demo {
-                let _ = std::fs::write(root.join("model.txt"), s);
+                let _ = crate::preferences::save(&crate::preferences::dir(root).join("model"), s);
             }
         };
         if action != 0 || mode != self.route || !enabled {
@@ -161,6 +163,7 @@ impl Manager {
             }
         }
         if self.requested && enabled && self.pair.is_none() {
+            self.online = false;
             self.meter = Arc::default();
             self.meter.phase.store(1, Relaxed);
             self.pair = Service::madlad(root.into(), MODES[mode].0, self.allow, self.meter.clone())

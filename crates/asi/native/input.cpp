@@ -311,7 +311,8 @@ LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR
             return 0;
         }
     }
-    if (msg == WM_SETFOCUS || (msg == WM_ACTIVATEAPP && key))
+    if (msg == WM_SETFOCUS || msg==WM_DISPLAYCHANGE || (msg==WM_SIZE && key!=SIZE_MINIMIZED) ||
+        (msg==WM_SYSKEYUP && key==VK_RETURN && !altHandled) || (msg == WM_ACTIVATEAPP && key))
         restoreMenuCursor();
     if (msg == WM_KILLFOCUS) {
         altHandled = false;
@@ -471,9 +472,11 @@ extern "C" int st_check_editor() {
         memcpy(edit + 0x4d, &text, 4);
         memcpy(dialog + 36, &box, 4);
         dialog[40] = 1;
-        dialog[44] = 3;
-        if (selectField(768, dialog, owner).edit)
-            return -__LINE__;
+        for (int style : {0, 1, 2, 3, 4, 5}) {
+            dialog[44] = static_cast<unsigned char>(style);
+            if ((selectField(768, dialog, owner).edit != nullptr) != (style == 1))
+                return -__LINE__;
+        }
         dialog[44] = 1;
         if (selectField(256, dialog, owner).edit || !selectField(512, dialog, owner).dialog)
             return -__LINE__;

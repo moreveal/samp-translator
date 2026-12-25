@@ -132,7 +132,7 @@ fn verify_clients() {
                 data.push(start..start + u32at(h + 8));
             }
         }
-        for g in p.globals {
+        for g in p.globals.into_iter().chain([p.net.0]) {
             assert!(
                 data.iter().any(|r| r.contains(&g) && r.contains(&(g + 3))),
                 "{} global {g:x}",

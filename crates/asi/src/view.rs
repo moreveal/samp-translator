@@ -33,6 +33,18 @@ pub fn line(row: &Row, page: Page, names: &[&str], mut service: Option<&mut Serv
     let Ok(doc) = Document::new(&row.body, page, names) else {
         return Line::one(0xffbb75, "Не удалось прочитать строку · смените кодировку");
     };
+    if let Some(svc) = service.as_deref_mut()
+        && let Some(runs) = crate::alignment::styled(&doc, svc)
+    {
+        if runs.is_empty() {
+            service = None;
+        } else {
+            for (color, v) in runs {
+                line.add(color.unwrap_or(row.color), &v);
+            }
+            return line;
+        }
+    }
     let mut color = row.color;
     let command = doc.text().trim_start().starts_with('/');
     for (kind, part) in doc.spans() {
