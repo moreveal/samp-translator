@@ -1,32 +1,23 @@
 # samp-text
 
-Независимый Rust-модуль для обработки исходного текста. Не требует игры, моделей и сетевого доступа. Используется в ASI 2.0.
+A Rust library for lossless decoding and structured SA-MP text. It runs without a game client, translation engine or network access.
 
-## Контракт
+Keep the original bytes until Document::new succeeds. Changing a code page decodes those bytes again. Store colors, tabs, line breaks, protected names, numbers and commands separately from natural language. Use graphemes on visible text for layout. Exclude commands and private input before translation. The adapter supplies the byte limit for encode_chat.
 
-- Хранить входные байты до вызова Document::new. При ошибке декодирования вызывающий код сохраняет оригинал и может предложить другую кодировку. change_page при ошибке не меняет готовый документ.
-- previews показывает различные варианты строгого декодирования. Единственный вариант для ASCII не доказывает конкретную кодировку. Первая запись не является рекомендацией.
-- spans возвращает непересекающиеся фрагменты исходника. Цвет задаётся шестью hex-цифрами в фигурных скобках. Внешний базовый цвет передаёт будущий адаптер клиента. Для ников передавать известные имена участников. Отдельно сохраняются команды с ASCII-именем, числа, табуляция и границы строк. Пока нет разбора схем аргументов и словаря серверных сокращений.
-- Для переноса применять graphemes к видимому тексту. Геометрия, рендер, профиль сервера и сопоставление перевода с оригиналом пока не реализованы.
-- encode_chat проверяет готовый перевод обычной реплики. Перед постановкой задачи отдельно исключать команды и приватные поля. Ограничение в байтах передаёт адаптер.
+## Tests
 
-## Проверки
+    cargo test --locked -p samp-text --target i686-pc-windows-msvc
+    cargo test --locked -p samp-text --target x86_64-pc-windows-msvc
 
-Из корня проекта на Windows с установленными MSVC и соответствующими целями Rust:
+## Fixture provenance
 
-    cargo test --locked --target i686-pc-windows-msvc
-    cargo test --locked --target x86_64-pc-windows-msvc
-    cargo clippy --locked --all-targets -- -D warnings
+[Pears, efb8530](https://github.com/moreveal/pears/tree/efb85309929dc2185322628640d7f5dcb36db882/gamemodes) supplies Pawn templates. The fixtures pair Git UTF-8 bytes with CP1251 checkout bytes produced by git cat-file --filters at the same revision. They contain synthetic values, without captured player traffic.
 
-## Происхождение примеров
-
-[Pears, efb8530](https://github.com/moreveal/pears/tree/efb85309929dc2185322628640d7f5dcb36db882/gamemodes). В tests/fixtures лежат пары одного текста из Git (UTF-8) и после фильтра checkout (CP1251). Для получения второго варианта использован git cat-file --filters с тем же коммитом. Это примеры из шаблонов Pawn с тестовыми параметрами. Реальный трафик не записывался.
-
-| Пример | Файл относительно gamemodes | Строки | Подстановка |
+| Fixture | File under gamemodes | Lines | Values |
 | --- | --- | --- | --- |
-| skills | source/ability.pwn | 146–150 | Склейка первых пяти шаблонов с настоящими LF и TAB, 3, 125, Expert |
-| chat | pears.pwn | 11356 | X2 Exp и /stats |
+| skills | source/ability.pwn | 146–150 | First five templates joined with LF and TAB, 3, 125, Expert |
+| chat | pears.pwn | 11356 | X2 Exp and /stats |
 | bubble | pears.pwn | 12653 | Kim_01 |
-| market | pears.pwn | 13870 | Без изменений |
+| market | pears.pwn | 13870 | Unchanged |
 
-Корейские строки, составные графемы и генеративные проверки добавлены отдельно. Следующая проверка интеграции требует доступа к оригинальным байтам до очистки и переноса строк клиентом.
+Separate cases cover Korean, compound graphemes and generated data.

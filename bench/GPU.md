@@ -1,28 +1,24 @@
-# RU → EN на RTX 5070
+# Russian to English on an RTX 5070
 
-Ручная оценка сохранения смысла, один проверяющий. Те же 60 коротких строк и критерии, что в [первом прогоне](RESULTS.md). Неоднозначные действия и утрата важного уточнения считаются ошибкой. Семь фраз с «команд» исключены во втором срезе вместе со спортивными значениями. Выборка мала и не даёт надёжной оценки качества на других серверах. × отмечает незачёт.
+One reviewer applied the [CPU test criteria](RESULTS.md) to the same 60 messages. The second score excludes seven messages containing «команд», including sports uses. A × marks a failure. Results may vary on other servers.
 
-| Модель | Все | Без «команд» | p50 / p95, мс | Память процесса / прирост занятой VRAM, МиБ | Модель, МиБ |
+| Model | All | Subset | p50 / p95, ms | Process memory / VRAM delta, MiB | Model, MiB |
 |---|---:|---:|---:|---:|---:|
-| Firefox | 46/60 (76.7%) | 42/53 (79.2%) | см. первый прогон | 55 / — | 31 |
+| Firefox | 46/60 (76.7%) | 42/53 (79.2%) | see CPU test | 55 / — | 31 |
 | MADLAD-400 3B | 51/60 (85.0%) | 44/53 (83.0%) | 107.45 / 155.66 | 3067 / 2919 | 2823 |
 | NLLB 600M | 43/60 (71.7%) | 39/53 (73.6%) | 42.82 / 65.11 | 854 / 1072 | 601 |
 | OPUS | 42/60 (70.0%) | 40/53 (75.5%) | 17.79 / 24.69 | 748 / 362 | 150 |
 | M2M100 418M | 26/60 (43.3%) | 25/53 (47.2%) | 37.7 / 58.72 | 760 / 619 | 471 |
+CTranslate2 4.9.5 used INT8 weights with FP16 computation, greedy decoding and one request at a time. Three warm passes included tokenization. Peak process memory includes Python. NVML reports card-wide VRAM changes, including other processes. Firefox results come from the earlier CPU test. The first MADLAD request including loading took 3.03 seconds.
 
-CTranslate2 4.9.5, INT8 с вычислениями FP16, один вариант, один запрос за раз, три прохода после прогрева. Замер включает токенизацию. Пиковая рабочая память включает Python. Разница VRAM по NVML отражает всю карту, включая другие процессы. Firefox взят из предыдущего прогона на CPU. В игре GPU не испытывался. Первая фраза с загрузкой MADLAD заняла 3,03 с. Скрипты [загрузки](fetch_models.py) и [замера](compare.py) служат только стенду. Запуск из корня проекта через python bench/compare.py madlad cuda после python bench/fetch_models.py, OPUS использует файлы первого прогона. Окружение Windows с Python 3.11, CTranslate2, SentencePiece, psutil, nvidia-ml-py, nvidia-cublas-cu12 12.8.4.1 и nvidia-cuda-runtime-cu12 12.8.90.
+Use Windows and Python 3.11 with CTranslate2, SentencePiece, psutil, nvidia-ml-py, nvidia-cublas-cu12 12.8.4.1 and nvidia-cuda-runtime-cu12 12.8.90. Run `python bench/fetch_models.py` followed by `python bench/compare.py madlad cuda` from the repository root. OPUS uses files from the CPU test. These scripts are for benchmarking only.
 
-TC-Big исключён из стенда и поставки. На 60 репликах выигрыш относительно Firefox составил один ответ. Поддержка отдельных направлений не оправдывает ещё один режим. У [NLLB](https://huggingface.co/facebook/nllb-200-distilled-600M) ограничение NC. Перед выпуском проверить лицензии всех компонентов.
+TC-Big was retired because the comparison did not justify maintaining another engine. See [model installation](../docs/MODELS.md) for the two available modes.
 
-## Вариант установки без своего сервера
+## Outputs
 
-Сохранить CPU по умолчанию. Отдельный x64-процесс проверяет наличие NVIDIA, драйвер и свободную память. До загрузки показать размер отсутствующих компонентов и место после распаковки. Выбор «Скачать» запускает фоновую очередь. В меню одна строка прогресса с объёмом, оценкой времени по сглаженной скорости и отменой. До появления достоверной оценки показывать только объём. Скрытие меню сохраняет загрузку.
 
-Использовать версии и SHA-256 из манифеста сборки. Для Windows x64 в [манифесте NVIDIA](https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.8.1.json) архивы cuda_cudart и libcublas вместе занимают 566 698 679 байт. Условия [NVIDIA](https://docs.nvidia.com/cuda/eula/index.html) проверить для выбранного способа доставки. Модели получать из закреплённых ревизий источников. Не запускать удалённый код. Докачка через Range при совпадении версии, проверка SHA-256, распаковка разрешённых файлов в отдельную папку, тестовый перевод и переключение после успеха. Не менять PATH системы, драйвер и каталог игры вне папки мода. Отказ сети, неподдерживаемый драйвер, нехватка памяти и повреждение файлов оставляют активным CPU. Следующая проверка — скорость кадра и задержка на нагрузке, восстановление после разрыва и выгрузка при выходе. Не включено в beta 6.
-
-## Ответы
-
-| № | Ввод | Firefox | MADLAD-400 3B | NLLB 600M | OPUS | M2M100 418M |
+| # | Input | Firefox | MADLAD-400 3B | NLLB 600M | OPUS | M2M100 418M |
 |---|---|---|---|---|---|---|
 | 1 | Не существует такой команды. | × There is no such team. | There is no such command. | × There's no such team. | × There's no such thing as a team. | × There is no such team. |
 | 2 | Введите команду ещё раз. | Enter the command again. | Enter the command again. | × Get the team back in. | × Bring the team back in. | × Enter the team again. |

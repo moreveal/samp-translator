@@ -1,31 +1,29 @@
-# Приёмка beta 8
+# Regression checklist
 
-## Изменения 1.x и проверки 2.0
+The author supplied the surviving notes for 1.1–1.5. Later examples come from Git history. The original 1.0 and complete 1.6–1.9 change lists are unavailable. Record fixture and live results separately.
 
-Источник для 1.1–1.5 — сохранившаяся история автора. Для остальных версий использованы исходники Git. Полного перечня исправлений за 1.0 и 1.6–1.9 нет. Список ниже не подтверждает прохождение теста в игре.
+| Release | Expected behavior | Evidence or test |
+| --- | --- | --- |
+| 1.1 | Typing invalidates an older draft. Enter sends one translation and Alt+Enter sends the original. | opt_in_and_input_validation, st_check_editor. Check delivery on a private server. |
+| 1.1 | Empty responses, control bytes, unexpected commands and generated tags cannot replace the original. | lexical_digits_do_not_authorize_unrelated_numbers. Interrupt the worker during typing. |
+| 1.1 | Romanian works in both directions with English. | offline_routes_and_exit checks an airport question. |
+| 1.2 | Keep commands unchanged including leading spaces and different argument orders. Preserve commands inside prose. | opt_in_and_input_validation, offline_routes_and_exit and the DX9 /shop case. |
+| 1.3 | Automatic script updates were retired at the author's request. | Commit 385da1a. Model downloads must leave the ASI untouched. |
+| 1.4 | Local inference supersedes HTTP redirects. | Test an offline cold start with installed models. |
+| 1.4 | Show tooltips on hover for the master switch, language swap and model controls. | Check all three UI languages manually. |
+| 1.5 | A managed worker replaces the external server. | offline_routes_and_exit and shutdown with the game. |
+| 1.5 | Timer and price changes preserve colors, tabs, line breaks and fresh numbers. | offline_routes_and_exit and pears_preserves_all_bytes_and_fields. Check pixel geometry in game. |
+| 1.6–1.9 | Update labels in place, expire bubbles, invalidate stale translations on language change and display Korean on a Cyrillic system. | b6bcaf9, e6ff504, ae14ca5. Run visible_work_and_eviction, settings_round_trip and korean_and_outgoing_limits. |
 
-| Версия | Сценарий и ожидаемый результат | Проверка |
-|---|---|---|
-| 1.1 | Изменить ввод, пока готовится предыдущий перевод. Устаревший черновик исчезает. Enter отправляет перевод один раз, Alt+Enter отправляет оригинал | opt_in_and_input_validation, st_check_editor. Доставку проверить на локальном сервере |
-| 1.1 | Пустой ответ, управляющие знаки, новая команда или тег от движка не заменяют текст | lexical_digits_do_not_authorize_unrelated_numbers. Отдельно проверить обрыв процесса во время ввода |
-| 1.1 | Румынский доступен в обоих направлениях с английским | offline_routes_and_exit, проверка слова «аэропорт» на Firefox |
-| 1.2 | /me, /do, /sms с ID в разных позициях, пробел перед / и ввод авторизации пропускаются. Команда внутри сообщения сохраняется | opt_in_and_input_validation, offline_routes_and_exit, проверка /shop в DX9 |
-| 1.3 | Автообновление исключено по решению автора | 385da1a. Загрузка выбранной модели не обновляет ASI |
-| 1.4 | Перенаправление запросов к сервису перевода утратило смысл | Установленные модели работают локально. Проверить холодный запуск без сети |
-| 1.4 | Подсказка появляется только при наведении на элемент | Вручную проверить переключатель перевода, языки, смену направления и модели на трёх языках меню |
-| 1.5 | Внешний сервер заменён дочерним процессом | offline_routes_and_exit. Проверить завершение с игрой |
-| 1.5 | При смене счёта остаются цвет, перенос, табуляция и новые числа | offline_routes_and_exit, pears_preserves_all_bytes_and_fields. Проверить пиксельные границы таблиц в клиенте |
-| 1.6–1.9 | 3D-текст меняется на месте, пузырь исчезает вовремя, после смены направления нет старых переводов, корейский выводится при русской локали | b6bcaf9, e6ff504, ae14ca5. Тесты visible_work_and_eviction, settings_round_trip, korean_and_outgoing_limits и ручной прогон |
+## Translation decisions
 
-## Решения по задачам Kaneo
+- SAMP-1, 2, 3, 4 and 15 require measured glyph positions and verified source-to-target relationships. Check all six dialog styles, adjacent empty cells, Korean grapheme clusters, 143/144/145 boundaries, one timestamp and a single history entry. Password fields must never enter the translator.
+- SAMP-5, 6, 9, 13, 14, 16 and 17 use a shared per-route cache. The Firefox fixture changes time, price and score, then reuses a roleplay message across surfaces. Check that the model revision stays unchanged. Never infer identity from a prefix alone.
+- The surface queue prioritizes dialogs over bubbles and labels. Entries unseen for 750 ms expire. Test low frame rates and rapid ID reuse. Cache limits are 256 surface results and 1024 fragments per service. Check p95, frame cost and session invalidation separately.
+- SAMP-7, 8, 10 and 12 require server and author isolation. Test two ports on the same host, an unknown endpoint, malformed storage and a read-only directory. An incoming message must never trigger a model download. Test mixed scripts and short replies without changing the configured direction.
+- SAMP-11. The client adapter exposes command text without trusted argument schemas. Pass all commands through unchanged, even if they look familiar. Never send test commands to public servers.
+- SAMP-18. A decoder score alone cannot verify meaning. Before exposing any advisory require at least 90% precision and 70% recall of serious mistakes, with at most 2% false alerts on correct messages per route and model. No validated confidence signal is available. Keep the ordinary original tooltip.
 
-- SAMP-5, 6, 9, 13, 14, 16, 17. На стенде Firefox для двух версий одной строки с разным временем, ценой и счётом проверяется неизменность счётчика результатов. Для RP-реплики повтор в чате не запускает второй запрос. Это проверка совпадающих фрагментов в одном сеансе. Грамматическое согласование с числом и подтверждение автора по оформлению не реализованы.
-- Очередь поверхностей принимает только вызовы отрисовки. Диалог опережает пузыри, затем идут 3D-метки. Наблюдение старше 750 мс теряет место в очереди. Это ограничение времени ожидания, а не идентификатор объекта. Проверить при низком FPS, смене сцены, повторном ID и перегрузке. Кеши ограничены 256 готовыми строками и 1024 фрагментами на процесс перевода. На диск переписка не пишется. До проверки p95 и смены сессии задачи остаются открыты.
-- SAMP-11. Доступный адаптер передаёт строку команды без схемы аргументов. До появления достоверной схемы все команды проходят без перевода, включая команды с похожими адресатами. Тесты выполняются локально.
-- SAMP-18. Интерфейс движков отдаёт текст и промежуточный текст. Оценка кандидата декодером не измеряет смысловую ошибку. Для допуска предупреждения требовать точность не ниже 90%, полноту серьёзных ошибок от 70% и ложные тревоги максимум на 2% корректных реплик отдельно по каждой модели и направлению. Контрольный прогон не проводился. Остаётся обычный оригинал.
-- SAMP-1, 2, 3, 4, 15. Требуются соответствия между исходными и целевыми фрагментами от движка, измерения глифов, проверка всех шести видов диалога и реальных границ записи. Нельзя восстанавливать цвета по позиции слов или писать продолжения в историю.
-- SAMP-7, 8, 10, 12. До подтверждения сервера, автора и канала не переносить контекст между репликами, не сохранять распознанные шаблоны и не переключать язык автоматически по одной короткой строке.
+## Plugin compatibility
 
-## Совместная работа модов
-
-При наличии штатного кадрового вызова ввода оставляем свободными обе функции чата. Это позволяет поздно загружающимся модам найти их. Цена решения — зависимость от того, сохраняется ли вызов штатного шрифта. Проверить оба порядка загрузки, F7, сдвинутый чат, стрелку, меню по ПКМ, подсказку оригинала и Alt+Tab с открытыми настройками. При отсутствии кадрового вызова использовать доступный вызов отрисовки чата. Никаких проверок имён модов.
+Prefer the input frame callback so other plugins can attach to both chat functions. This assumes the client font still receives the text. If the input callback is occupied, use an available chat draw callback. Check both loading orders, F7, shifted rows, hover, selection, right-click menus and Alt+Tab with the settings open. Avoid dependencies on specific plugin names.

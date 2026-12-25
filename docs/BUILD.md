@@ -1,36 +1,32 @@
-# Сборка и проверка beta 8
+# Build and test beta 10
 
-Нужны Windows x64, PowerShell 7, Rust stable MSVC, Visual Studio с C++ x86/x64, Windows SDK, curl.exe, tar.exe и DirectX 9 с d3dx9_25.dll. Проверено на Visual Studio 18 Community и RTX 5070.
+Use Windows x64, PowerShell 7, Rust stable MSVC, Visual Studio with x86 and x64 C++ tools, a Windows SDK, curl.exe, tar.exe and DirectX 9 with d3dx9_25.dll.
 
-## Матрица клиентов
+## Client matrix
 
-Используйте локальные DLL из законно полученных клиентов. В каталоге стенда нужны R1/samp.dll, R3/samp.dll, R5/samp.dll и DL/samp.dll. По умолчанию каталогом служит target/clients. Клиентские DLL не входят в репозиторий или архив.
+Supply your own legally obtained client libraries under target/clients. Each subdirectory must contain samp.dll. The repository and release archives exclude these libraries.
 
-| Каталог | Образ | Проверка на стенде |
-|---|---|---|
-| R1 | 0.3.7 R1 | 18 сигнатур, 11 точек подключения |
-| R3 | 0.3.7 R3-1 | 18 сигнатур, 11 точек подключения |
-| R5 | 0.3.7 R5-1 | 18 сигнатур, 11 точек подключения |
-| DL | 0.3.DL-1 | 18 сигнатур, 11 точек подключения |
+| Directory | Client | Fixture checks |
+| --- | --- | --- |
+| R1 | 0.3.7 R1 | 18 signatures, 11 callback sites |
+| R3 | 0.3.7 R3-1 | 18 signatures, 11 callback sites |
+| R5 | 0.3.7 R5-1 | 18 signatures, 11 callback sites |
+| DL | 0.3.DL-1 | 18 signatures, 11 callback sites |
 
-Профили и эталонные SHA-256 находятся в [profiles.rs](../crates/asi/src/profiles.rs). У [SAMP-API](https://github.com/BlastHackNet/SAMP-API/tree/multiver) использованы описания CChat, CInput, CDialog, CGame, CFonts и пулов. В R5-1 OnLostDevice для CFonts совпадает по сигнатуре с тремя остальными версиями по RVA 0x6B180. В SDK для R5 указан другой адрес.
+[Profiles](../crates/asi/src/profiles.rs) pin SHA-256 digests and client layouts based on [SAMP-API multiver](https://github.com/BlastHackNet/SAMP-API/tree/multiver). The R5-1 CFonts OnLostDevice signature agrees with the other clients at RVA 0x6B180, differing from the SDK entry.
 
-Сборка x86 сверяет хеши, секции PE и уникальность общей маски на выровненных адресах каждой из 18 функций. Пропущенный профиль, неоднозначное совпадение или другой хеш останавливают сборку. Проверено отрицательным тестом с DLL R3 вместо R1. Поиск по сигнатурам выполняется при сборке. В игре выбирается заранее проверенный профиль. Незнакомая DLL не активирует мод.
+The x86 build checks hashes, PE sections, data addresses and function signatures. Missing files, unknown hashes and ambiguous matches fail the build. A negative test substituted R3 for R1. At runtime an unknown client leaves the ASI inactive.
 
-## Команды PowerShell
+## PowerShell
 
     rustup target add i686-pc-windows-msvc x86_64-pc-windows-msvc
     $env:SAMP_CLIENTS = (Resolve-Path target/clients).Path
     ./build-preview.ps1
 
-Первый запуск требует сети для зависимостей, заголовков CTranslate2, нативной библиотеки и моделей стенда Firefox. Сборка GPU-моста проверяет SHA-256 входных архивов. Тест x86 загружает DLL без инициализации клиента, проверяет точки подключения и занятость части из них. После тестов запускается отдельное скрытое приложение DX9 с параметром --check.
+The first build downloads dependencies, verified CTranslate2 archives and Firefox test models. Tests load inert client images, simulate occupied callbacks and run a hidden Direct3D 9 fixture with --check. Set SAMP_GPU_TEST to an absolute path to a separate, existing test directory to run the hardware test. This can download about 3.55 GB and requires a compatible NVIDIA GPU. Without the variable the hardware test returns early.
 
-Для аппаратной проверки MADLAD задайте SAMP_GPU_TEST перед сборкой. Значение — абсолютный путь к отдельному рабочему каталогу стенда, например target/gpu-lab. Он должен существовать. Тест может скачать до 3,55 ГБ и требует совместимой видеокарты. Без переменной функция аппаратного теста сразу возвращается. На стенде beta 7 с переменной проверены два направления в одном процессе и возврат на CPU. Отдельно проверены продолжение прерванной загрузки и запуск из каталога с пробелами.
+The versioned player archive in dist contains SAMPTranslator.asi, PREVIEW.md and THIRD-PARTY.txt. The preview archive adds a test executable. The fixture writes BMP captures under dist/SAMPTranslator.
 
-Результаты находятся в dist. Игровой архив SAMPTranslator-2.0-beta.8.zip содержит ASI, PREVIEW.md и THIRD-PARTY.txt. Архив SAMPTranslator-Preview.zip дополнительно содержит тестовый EXE. Снимки интерфейса сохраняются в dist/SAMPTranslator.
+## Release gate
 
-## До стабильного релиза
-
-Для каждого клиента на локальном тестовом сервере проверить запуск, первый кадр и его разрешение, F7, цветные фрагменты, IME и корейские символы, табуляцию в диалогах, пузыри, 3D-текст, перевод при наборе и одинарную отправку. Повторить с другим владельцем чата и перемещением строк, проверить оригинал при наведении. Пройти переключение моделей во время набора, отключение сети, смену разрешения, переподключение, завершение и время кадра под нагрузкой. До такого прогона клиент не считать подтверждённым.
-
-[История исправлений и сценарии приёмки](REGRESSION.md)
+Run the [regression checklist](REGRESSION.md) on every client using a private local server. Record cold and warm starts, resolution, Unicode and IME, F7, dialogs, tables, bubbles, 3D labels, single delivery, scrolling, device reset, Alt+Tab, model switches, network loss, reconnect, shutdown and frame times. Repeat with another plugin moving the chat and handling right clicks. Fixture checks alone do not establish client support.

@@ -1,19 +1,13 @@
-# Выбор модели в SAMP Translator 2.0
+# Translation models
 
-В beta 8 есть два режима. У всех новых установок включён «Быстрый». Он запускает Firefox на CPU. «Качественный» подключает MADLAD на NVIDIA. [Сравнение и ответы](../bench/GPU.md).
+Fast uses Firefox Translations on the CPU. Quality uses MADLAD-400 3B on NVIDIA hardware. See the [measured results](../bench/GPU.md).
 
-## Сценарий
+Open Translation mode and select a card. Hover for the engine and version. On small screens the selector occupies the settings area. On wider screens it opens to the right.
 
-Игрок указывает языки и играет. Для установки MADLAD он открывает «Режим перевода». На широком экране панель появляется справа, на узком занимает место настроек. Информация о движке доступна при наведении. Нажмите на карточку «Качественный», чтобы скачать или запустить MADLAD. Пока идёт установка, активен Firefox.
+![Downloading a GPU model](setup.png)
 
-![Загрузка модели на стенде DX9](setup.png)
+Downloads continue after closing settings. Pause keeps partial files for resuming. Select Fast to cancel. Changing languages can restart the worker. Installed files are reused.
 
-При закрытии меню скачивание продолжается. Пауза завершает процесс загрузки, частичные файлы сохраняются. Продолжение доступно через меню. Чтобы отменить установку, выберите карточку «Быстрый». При смене языка модель может перезапуститься. Установленные файлы используются повторно. При ошибке происходит возврат на CPU.
+The Rust manager in crates/asi/src/accelerator.rs coordinates the worker. The manifest in crates/worker/gpu/files.txt pins downloads and checksums. The worker uses local runtime libraries, without changing the system driver. An installed model can still take time to verify on a hard drive.
 
-## Реализация
-
-- В `crates/asi/src/accelerator.rs` хранятся выбранный режим и состояние запуска. В `service.rs` обе очереди MADLAD используют один канал запросов и разные каналы ответов. Один процесс содержит одну копию весов. Для быстрого возврата процесс Firefox может оставаться в памяти. Процессы завершаются через Windows Job Object.
-- В `crates/worker/src/gpu.rs` выполняются проверка драйвера, установка через системный curl.exe, проверка SHA-256, распаковка разрешённых файлов, загрузка библиотек только в рабочем процессе и проверочный перевод. Включение происходит только после ответа READY. Каталог `models/madlad-v1` общий для всех направлений данной установки. Установка работает без собственного сервера. Загрузки привязаны к манифесту `crates/worker/gpu/files.txt`.
-- [CTranslate2](https://github.com/OpenNMT/CTranslate2) подключён через отдельный x64-мост C++. Нативные DLL извлекаются из официального пакета PyPI. Интерпретатор Python не запускается. Используются [MADLAD-400](https://huggingface.co/Nextcloud-AI/madlad400-3b-mt-ct2-int8) и [архивы NVIDIA 12.8.1](https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.8.1.json). Системный PATH не изменяется. Полный Toolkit, драйвер и обновления мода автоматически не устанавливаются.
-- Время на карточке до первого перевода взято со стенда. Затем отображается медиана последних запросов текущего сеанса. Время проверки файлов и запуска зависит от диска. Пиковое потребление памяти в игре пока не замерялось.
-- Переход на CPU при ошибке не восстанавливает недоступную сеть или отсутствующие модели Firefox. Обязательно проверять холодную установку, перезапуск, неподдерживаемые драйверы и завершение клиента перед стабильным выпуском.
+The panel starts with a reference latency and then shows a rolling median. The GPU mode needs a compatible NVIDIA driver. If startup fails, the CPU route still needs its own language files. Before release, test a cold install, loss of connectivity, insufficient disk space, an incompatible driver and shutdown during loading.

@@ -1,21 +1,21 @@
-# Проверка перевода RU → EN, beta 5
+# Russian to English on CPU · beta 5
 
-60 придуманных игровых фраз. Первые 40 включают известную проблему с командой, последние 20 составлены отдельно после первого прогона. Это ручная оценка смысла одним проверяющим. Засчитывал реплику, если игрок поймёт действие, объект, направление и отрицание. Допускал неловкую грамматику. Двусмысленные инструкции считал ошибкой. Например, «закрыть машину» в сценарии означает запереть. Знак × отмечает незачёт. Пограничные случаи можно перепроверить ниже. Это не оценка всех серверов, языков и направлений.
+One reviewer checked 40 synthetic game messages and 20 new examples added after the initial run. A pass preserves the action, object, direction and negation. Awkward grammar was acceptable. Ambiguous instructions failed. In this scenario closing a car means locking it. A × marks a failure. The results only describe this sample.
 
-| Модель, режим | Первые 40 | Новые 20 | Всего | Медиана / p95, первые 40, мс | Медиана / p95, новые 20, мс |
+| Engine | First 40 | New 20 | Total | First 40 p50 / p95, ms | New 20 p50 / p95, ms |
 |---|---:|---:|---:|---:|---:|
-| Firefox, быстрый | 30 | 16 | 46/60 (76,7%) | 72 / 108 | 84 / 123 |
-| Firefox, поиск по 3 вариантам | 30 | 16 | 46/60 (76,7%) | 173 / 272 | 200 / 334 |
+| Firefox, fast | 30 | 16 | 46/60 (76.7%) | 72 / 108 | 84 / 123 |
+| Firefox, beam 3 | 30 | 16 | 46/60 (76.7%) | 173 / 272 | 200 / 334 |
 | OPUS-MT, CTranslate2 INT8, 1 | 28 | 14 | 42/60 (70%) | 38 / 58 | 39 / 56 |
-| OPUS-MT, CTranslate2 INT8, 4 | 28 | 13 | 41/60 (68,3%) | 55 / 80 | 57 / 93 |
+| OPUS-MT, CTranslate2 INT8, 4 | 28 | 13 | 41/60 (68.3%) | 55 / 80 | 57 / 93 |
 
-Intel Core i7-14700KF, Windows, CPU. Прогрев и три прохода без кеша результатов. Замер от запроса до ответа на одну фразу. Firefox включает передачу через каналы процесса, OPUS вызывается напрямую из Python. Задержка игры, загрузка весов и очередь сюда не входят. Пиковая рабочая память процесса Firefox около 55 МиБ, у стенда CTranslate2 с Python около 349 МиБ. Сравнение памяти ориентировочное из-за разных оболочек. Файлы моделей одного направления занимают около 31 и 150 МиБ соответственно. GPU не проверялся.
+Windows, Intel Core i7-14700KF, three warm runs without result caching. Firefox timings include worker IPC. OPUS ran directly in Python. Timings exclude loading, game latency and queueing. Peak working sets were about 55 MiB for Firefox and 349 MiB for CTranslate2 including Python. Single-direction model sizes were about 31 and 150 MiB respectively.
 
-Для повторения нужен собранный x64 worker, установленный ru-en и отдельное окружение стенда с psutil, ctranslate2 4.9.5 и sentencepiece 0.2.1 или новее. Использован [OPUS-MT в формате CTranslate2](https://huggingface.co/gaudi/opus-mt-ru-en-ctranslate2/tree/d5c98dcc59a677e768e00ab6e29fbdea80a53729) в target/opus с config.json, shared_vocabulary.json, source.spm, target.spm и model.bin. Запуск из корня проекта через python bench/run.py с путём к папке models в первом аргументе. Переменная SAMP_SPLIT принимает rp или unseen. Скрипт передаёт только исходные фразы. Английские описания смысла предназначены для оценки. Стенд не входит в ASI.
+Build the x64 worker, install ru-en and prepare a separate environment with psutil, CTranslate2 4.9.5 and SentencePiece 0.2.1 or later. Put [OPUS-MT](https://huggingface.co/gaudi/opus-mt-ru-en-ctranslate2/tree/d5c98dcc59a677e768e00ab6e29fbdea80a53729) in target/opus with config.json, shared_vocabulary.json, source.spm, target.spm and model.bin. Run `python bench/run.py path/to/models` with SAMP_SPLIT set to rp or unseen. English notes are for evaluation only.
 
 ## rp
 
-| № | Ввод | Firefox | Firefox 3 | OPUS 1 | OPUS 4 |
+| # | Input | Firefox | Firefox 3 | OPUS 1 | OPUS 4 |
 |---|---|---|---|---|---|
 | 1 | Не существует такой команды. | × There is no such team. | × There is no such team. | × There's no such a team. | × There's no such a team. |
 | 2 | Введите команду ещё раз. | Enter the command again. | Enter the command again. | × Bring the team back in. | × Enter the team again. |
@@ -60,7 +60,7 @@ Intel Core i7-14700KF, Windows, CPU. Прогрев и три прохода б�
 
 ## unseen
 
-| № | Ввод | Firefox | Firefox 3 | OPUS 1 | OPUS 4 |
+| # | Input | Firefox | Firefox 3 | OPUS 1 | OPUS 4 |
 |---|---|---|---|---|---|
 | 1 | Такой команды нет в списке. | × Such a team is not on the list. | × Such a team is not on the list. | × That's not a team on the list. | × A team like this isn't on the list. |
 | 2 | Эта команда доступна только администраторам. | This command is only available to administrators. | This command is only available to administrators. | × This team is only available to administrators. | × This team is only available to administrators. |

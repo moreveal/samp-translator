@@ -1,49 +1,47 @@
-# SAMP Translator 2.0 · beta 8
+# SAMP Translator 2.0 · beta 10
 
-Локальный переводчик для SA-MP под Windows x64. Переводит сообщения чата, текст диалогов, реплики над игроками и 3D-надписи. Можно включить перевод своих сообщений и ответов в диалоги. Текст обрабатывается на компьютере игрока.
+Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
 
-![Меню переводчика и выбор модели](docs/models.png)
+![Language settings and translation models](docs/models.png)
 
-## Установка
+## Install
 
-1. Закройте GTA. Если использовали версию 1.9, уберите её Lua-скрипт из автозагрузки.
-2. Из [архива выпуска](https://github.com/moreveal/samp-translator/releases) нужен только `SAMPTranslator.asi`. Положите его в каталог, из которого ваш ASI Loader загружает моды, обычно рядом с `gta_sa.exe` или в `scripts`. Достаточно одной копии.
-3. Откройте настройки через **Ctrl + Alt + T**. Если команда свободна, можно ввести `/translate`.
-4. Укажите язык сервера и свой язык. Проверьте пример сообщения под выбором кодировки. Для русскоязычных серверов часто подходит Windows-1251. Изменения сохраняются сразу.
+1. Close GTA. If you used 1.9, remove its Lua script from startup.
+2. Copy **SAMPTranslator.asi** to the folder your ASI loader uses, usually beside gta_sa.exe or in scripts. Install just one copy.
+3. Launch SA-MP and press **Ctrl + Alt + T**. You can also use `/translate` when the command is available.
+4. Choose the server language and your language. Check the sample under the server encoding selector. Many Russian servers use Windows-1251. Changes apply immediately.
 
-Интернет нужен для первой загрузки выбранных компонентов. Установленные модели работают локально без ключей API, MoonLoader, SAMPFUNCS, Python и ручного запуска сервера. Мод не обновляет себя автоматически. Клиенты игры, ASI Loader и модели в архив не входят.
+The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
 
-## Какой режим выбрать
+## Choose a model
 
-| Режим | Когда выбрать | Что загружается |
-|---|---|---|
-| **Быстрый** | Начните с него. Работает на процессоре, не требует NVIDIA | Firefox Translations. Для RU → EN около 31 МиБ. Обратное направление загружается отдельно при включении отправки |
-| **Качественный** | Если есть подходящая видеокарта NVIDIA и важнее точность | MADLAD-400 3B и библиотеки, около 3,55 ГБ при первой установке. Достаточно одной модели для обоих направлений |
+| Mode | Recommended use | Download |
+| --- | --- | --- |
+| **Fast** | Default for most PCs. Firefox Translations runs on the CPU. | About 31 MiB for Russian to English. Outgoing translation can require an additional language pack. |
+| **Quality** | MADLAD-400 3B on a compatible NVIDIA GPU. | About 3.55 GB including runtime libraries. Allow 5 GB of free disk space and at least 4 GiB of VRAM. |
 
-Нажмите **Режим перевода**, затем карточку **Качественный**. Мод укажет оставшийся объём. Во время установки можно закрыть меню и продолжить играть. При ошибке остаётся быстрый режим. Драйвер и системный CUDA Toolkit мод не устанавливает. Для GPU нужны совместимый драйвер NVIDIA, не менее 4 ГиБ видеопамяти и свободное место для установки. Рекомендуем оставить 5 ГБ на диске.
+Open **Translation mode** and click the **Quality** card. You can close settings while the download runs. Select **Fast** to switch back. The mod leaves your driver and system CUDA installation alone.
 
-На стенде RTX 5070 режим MADLAD сохранил смысл 51 из 60 фраз RU → EN, Firefox — 46 из 60. Это ручная оценка одной небольшой выборки. [Ответы моделей, замеры и ограничения](bench/GPU.md).
+In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD translations and 46 of 60 Firefox translations. These figures apply only to that sample. The initial speed estimate comes from an RTX 5070.
 
-## Как пользоваться
+## In game
 
-- **Чат**. Пока идёт перевод, виден оригинал. Для сверки наведите активный курсор SA-MP на переведённую строку. История чата сохраняется.
-- **Сообщения в чат**. Включите переключатель в разделе «Перевод при отправке». Под полем появится перевод. **Enter** отправляет перевод, **Alt + Enter** — текст из поля без перевода. Команды с `/` проходят без перевода.
-- **Редактирование**. Нажмите ↑ рядом с готовым переводом, измените его в строке ввода и нажмите Enter. Повторного перевода не будет.
-- **Ответы в диалоги**. Включаются отдельно. Работают в обычных текстовых полях. Поля типа PASSWORD исключены. Если другой мод обрабатывает подтверждение, используйте Enter.
-- Ограничения сервера по длине и кодировке остаются в силе. Длинное сообщение отправляется частями с подтверждением каждой части. Непредставимые символы не подменяются вопросительными знаками при отправке.
+- Hover over a line with the SA-MP cursor to see its original text. The translator leaves chat history intact.
+- Enable outgoing chat translation to preview a translation below the input. **Enter** sends the translation. **Alt + Enter** sends exactly what you typed. Slash commands pass through unchanged.
+- Click the up arrow to edit a completed translation in the input. Press Enter to send your edits without translating them again.
+- Enable dialog replies separately. Password fields are excluded. Use Enter if another plugin handles the confirmation button.
+- Server limits still apply. Confirm each part of a long outgoing message separately. The mod avoids replacing unsupported characters with question marks.
 
-![Перевод под строкой ввода](docs/draft.png)
+![Editing a translated chat message](docs/draft.png)
 
-## Совместимость и диагностика
+## Compatibility and support
 
-Для SA-MP 0.3.7 R1, R3-1, R5-1 и 0.3.DL-1 есть отдельные профили. Все четыре проверены на локальных DLL. На R3-1 в beta 7 подтверждён перевод чата. В beta 8 изменилось подключение к отрисовке. Наведение, меню по ПКМ и возврат из Alt+Tab требуют проверки в игре. **Сквозной прогон beta 8 в игре на всех четырёх сборках пока не выполнен.** Поддержка других вариантов DLL не заявлена. Не заменяйте файлы игры ради проверки.
+The build checks SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1 client libraries. **Full in-game verification is pending.** Beta 8 rendered translated lines on R3-1. Retest hover, third-party context menus and the cursor after Alt+Tab in beta 10. A custom renderer that bypasses the client's fonts may require a separate integration. Unicode coverage varies by surface. TextDraw translation is unavailable.
 
-При занятой функции отрисовки мод использует другой путь через штатный шрифт чата. Совместимость зависит от того, сохраняет ли сторонний мод стандартный вывод строк. Полностью независимые чаты с собственным рендером требуют отдельной интеграции. Не все поверхности поддерживают произвольный Unicode. Собственная широкая отрисовка реализована в чате. Перевод TextDraw в этой версии отсутствует.
+Look in `SAMPTranslator` beside the game for models, runtime files, `startup.log` and GPU diagnostics. A read-only installation falls back to `%LOCALAPPDATA%/SAMPTranslator`. Player preferences and server profiles live under `%LOCALAPPDATA%/SAMPTranslator/v1`. The startup log records client and rendering events without chat contents.
 
-Настройки, рабочие файлы, модели и журналы находятся в `SAMPTranslator` рядом с игрой, при отсутствии прав на запись — в `%LOCALAPPDATA%/SAMPTranslator`. В `startup.log` записываются профиль, путь вывода, размер буфера кадра и факты срабатывания перевода и наведения. Текст переписки туда не пишется. При сбое GPU проверьте `gpu.log`.
+## Development
 
-## Разработка
+[Build and test](docs/BUILD.md) · [Models](docs/MODELS.md) · [GPU benchmarks](bench/GPU.md) · [Regression checklist](docs/REGRESSION.md) · [Third-party notices](THIRD-PARTY.txt)
 
-[Сборка и проверки](docs/BUILD.md) · [Модели и установка](docs/MODELS.md) · [Лицензии](THIRD-PARTY.txt)
-
-Ветка 2.0 использует Rust, x86-адаптер SA-MP и интерфейс ImGui на Direct3D 9. Файлы `samp-translator.lua`, `languages`, `dependencies` и `server` относятся к старой версии 1.9. Сборка ASI их не использует.
+The ASI combines Rust, a narrow x86 client adapter and a Direct3D 9 ImGui interface. The original 1.9 files in samp-translator.lua, languages, dependencies and server are retained for reference. The native build does not use them.

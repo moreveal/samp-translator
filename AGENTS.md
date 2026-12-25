@@ -1,41 +1,34 @@
-# Инструкции для SAMP Translator
+# SAMP Translator project instructions
 
-Читайте разделы, относящиеся к задаче. Не меняйте установленные клиенты и чужие рабочие копии при сборке.
+## Public language
 
-## Проектирование и стоимость поддержки
+Write all public repository material in English. This includes README files, documentation, release notes, screenshots of the menu, build instructions, contributor guidance, comments, diagnostic output and commit messages. Keep translations, test inputs, player dialogue, benchmark evidence and original third-party material in their source languages. Never translate fixtures to satisfy a language check. Answer the user in their language.
 
-- Ориентир — 90% усилий на проектирование. Это эвристика, фиксированная доля времени не требуется. Считайте реализацию дешёвой, а позднюю переделку дорогой. До изменения архитектуры сравните варианты по совместимости, цене установки, памяти и задержке на слабых ПК, сложности отказа и отката. Запишите решение, компромиссы, проверяемые критерии и условия пересмотра. Проверяйте рискованные предположения небольшим экспериментом до внедрения.
-- Минимизируйте будущую поддержку. Предпочитайте стабильные интерфейсы, локализуйте зависимость от версий клиента и библиотек, избегайте обязательных собственных серверов. Проектируйте отказ внешних источников, повреждение файлов, неподдерживаемое оборудование и несовместимость модов как штатные сценарии. Сохраняйте последний рабочий вариант, проверяйте восстановление и регрессии. Добавляйте сложность только при подтверждённой пользе для игрока.
-- Для GPU сначала измерьте выигрыш против CPU на одних и тех же репликах. Учитывайте задержку в игре, холодный старт, размер загрузки, видеопамять и лицензии. Ускоритель опционален. Не меняйте системный драйвер или CUDA, оставляйте рабочий CPU-режим при сбое.
+## Design and maintenance
 
-## Как писать
+- Spend most effort on design. Treat 90% as a heuristic. Compare compatibility, setup, resource usage on low-end PCs, latency, failures and rollback before introducing dependencies. Record the decision, trade-offs, acceptance criteria and reasons to revisit it. Test the riskiest assumption first.
+- Minimize long-term maintenance. Prefer stable interfaces, isolated client profiles and no hosted services. Expect failed downloads, damaged files, missing hardware and competing plugins. Preserve a working fallback and test recovery.
+- Benchmark GPU improvements on the same samples as CPU. Check cold start, VRAM, downloads and licensing. Keep GPU optional. Never install a system driver or change CUDA globally.
+- Separate game evidence from fixture results. Name the build, limits and reproduction steps. Require actual client runs before claiming support. Never send test messages to public servers.
 
-- Пишите по-русски, как для игрока SA-MP. Для кнопки используйте действие, для ошибки — конкретную причину и доступное действие. Пример: «Не удалось скачать модель. Проверьте соединение».
-- В репликах сохраняйте смысл, обращение, отрицания и тон автора. «Подъедешь к вокзалу?» звучит естественнее, чем «Можешь ли ты осуществить прибытие к вокзалу?». Не добавляйте драматичность, пафос, рубленые фразы, рекламные обещания и общие рассуждения о кинематографичности.
-- Не используйте шаблонные вступления, лозунги, похвалу продукту или пометки про ИИ вместо информации об игре. Подписи должны помещаться без обрезки. Используйте «Язык сервера», «Ваш язык», «Кодировка сервера». Применяйте выбор сразу, сохраняйте окно открытым при загрузке, показывайте ход загрузки.
-- Различайте проверку на стенде и запуск в игре. В отчёте называйте проверенную сборку, ограничения и способ повторить проверку.
+## Player experience
 
-## Внешний вид и совместимость
+- Use natural, specific language. Match the player's intent, tone, form of address and negation. Prefer “Can you pick me up at the station?” over formal or theatrical dialogue. Avoid slogans, canned praise, forced drama, fragmented prose and AI marketing. Give controls clear verbs and errors a reason and recovery action.
+- Use [the 1.9 reference](https://www.blast.hk/attachments/148318/) and the menu in samp-translator.lua for feature coverage. Check Russian labels against languages/Russian.lang. Distinguish incoming text from outgoing chat and dialog replies. Use “Язык сервера”, “Ваш язык”, “Кодировка сервера” and “Ответы в диалоги”.
+- Use docs/models.png and docs/draft.png as visual references. Keep the compact dark purple layout, antialiased semibold type, master switch, side-by-side language pickers and swap arrow. Apply changes immediately. Keep progress visible. Avoid clipped labels, oversized buttons and inert controls. Only lists should scroll.
+- Keep one settings shortcut, Ctrl + Alt + T. Make every setting accessible by mouse. Keep chat in place. Use ImGui for settings, draft preview and the original on hover.
+- Show a live draft under the native input. The arrow moves the final translation into the input for editing. Enter sends the translation, Alt + Enter sends the current field unchanged. Never use the clipboard. Only final results for the current revision can be sent. A backend can revise any part of a preview.
+- Preserve other plugins' selection, copying, right-click menus and moved chat positions. Observe final geometry. Do not detect peers by name, disable features because of their presence, change, rebuild or distribute Chat++. The translator must also work alone.
 
-- Из [README](https://www.blast.hk/attachments/148318/) и меню в samp-translator.lua, строки 573–660, берите набор функций 1.9. Визуальный ориентир для 2.0 — снимки DX9 dist/menu.png и dist/paused.png. Два языка в ряд со сменой направления, общий переключатель в шапке, компактные тумблеры, тёмно-фиолетовый фон и полужирный шрифт со сглаживанием. Не возвращайте высокие карточки, широкие яркие кнопки и тонкий текст из alpha.2.
-- Штатный чат остаётся на месте. ImGui нужен для настроек и подсказки с оригиналом. Горячая клавиша одна — Ctrl + Alt + T. Все параметры доступны мышью.
-- Не скрывайте регрессии 1.9 за декоративными переключателями. Проверяйте каждую доступную настройку. Для сообщений и таблиц сверяйтесь с примерами Pears в crates/samp-text/tests/fixtures.
-- Для Chat++ Rework сохраняйте одного владельца отрисовки. Передавайте геометрию уже с учётом перемещения чата. Не ломайте копирование, контекстное меню, редактор и сброс D3D9. В standalone-режиме Chat++ не требуется.
-- Проверяйте UTF-8 исходников и CP1251 из рабочей копии Pears отдельно. Сохраняйте управляющие элементы как структуру документа. Не записывайте перевод в историю клиента.
+## Native text and translation
 
-## Ввод и совместимость 2.0
+- Treat repairs to generated text as an architectural defect. No phrase dictionaries, server-specific rules, regex fixes, trimming invented punctuation, placeholder repair or inserting markup by position. Keep UI localization separate from translation. Only the chosen model translates natural language. Keep benchmark examples out of production logic. Require measured improvements on independent data.
+- Preserve original bytes, server encoding and document structure. Represent colors, tabs, line breaks, commands, names, numbers and navigation keys as typed elements. Transfer styles with model alignment. Keep the original accessible when a result cannot be represented safely.
+- Address unwanted tokens in the decoder. Test both authored and invented leading dashes. Never infer command arguments or read passwords. Respect server constraints and network behavior.
+- Check Pears Git UTF-8 bytes separately from CP1251 checkout bytes. Use crates/samp-text/tests/fixtures for regression cases. Validate each setting and surface with translation on and off.
 
-- Не меняйте, не пересобирайте и не распространяйте Chat++. Вся интеграция находится в Translator. Мод работает и самостоятельно.
-- Ориентиры для исходящего текста — dist/draft.png и dist/waiting.png. Перевод под штатным вводом, стрелка вверх для переноса перевода в поле ввода, Enter отправляет перевод, Alt+Enter отправляет текст поля без перевода. Обе подсказки видны под строкой чата. Не добавляйте отдельный редактор, буфер обмена, счётчик байтов или дополнительные горячие клавиши.
-- Не отправляйте устаревшие черновики, не переводите команды и не читайте поля паролей. На стенде никогда не отправляйте сообщения на реальный сервер.
-## Нативная поддержка текста SA-MP
+## Structural analysis
 
-- Считайте постобработку готового перевода дефектом архитектуры. Не чините результат регулярными выражениями, списками замен, обрезкой знаков или восстановлением тегов по позициям. Не подменяйте табуляцию и цвета служебными словами для модели.
-- Храните исходные байты, кодировку и структуру документа. Цвета, табуляция, переносы, команды, никнеймы, числа и разделители меню принадлежат документу SA-MP. Модель получает только переводимые фрагменты. За расположение и цвет отвечает рендерер. При ошибке оставляйте оригинал.
-- Если модель придумывает знак, исправляйте выбор токена в декодере. Проверяйте парами реплики с авторским тире и без него. В тестах сохраняйте разделители «Контакты >> Макс >> Позвонить» и имя Desire_Messier.
-- Движок может обновлять любую часть черновика. Промежуточный текст предназначен только для показа. Отправка и перенос в штатное поле разрешены только для завершённого перевода текущей строки. Не дорисовывайте вымышленные слова и не задерживайте готовый результат ради анимации.
-- Для названий сверяйтесь с languages/Russian.lang версии 1.9. Разделяйте входящий текст и отправку на сервер. В разделе «Перевод при отправке» используйте «Сообщения в чат» и «Ответы в диалоги». Для каждой подсказки указывайте действие игрока и результат.
-
-## Обязательное правило перевода
-
-Запрещены словари переводов, глоссарии, таблицы готовых ответов, подстановки отдельных слов и фраз, исключения под сервер или тестовый пример. Нельзя исправлять смысл до или после генерации списком замен. Перевод любого естественного текста производит выбранная модель. Улучшайте качество выбором и обучением моделей, передачей контекста и декодированием. Разметка SA-MP, клавиши и команды остаются структурными элементами документа. Файлы локализации содержат только интерфейс мода. Контрольные примеры и оценки остаются за пределами поставляемого кода. Не называйте режим более качественным без измеримого выигрыша на независимых данных.
+- Analyze document boundaries and changes without game-specific entity types. Never infer identity, authorship, channel, recipient or intent from a name, case, underscore, color, position, pattern or player list. Only trusted client metadata can establish conversation context.
+- Track variability separately from translation behavior. A constant can require translation. A changing value can span several words. Treat each unseen value as unknown. Use model alignment to establish correspondences across reorderings. Preserve the full translation path when independence or grammar is uncertain.
+- Keep observations bounded, local and session-scoped. Never let a hypothesis change input, delivery, global language settings or trigger a download.
