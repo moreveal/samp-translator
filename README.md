@@ -1,66 +1,54 @@
-# SAMP Translator 2.0 · beta 11
+<div align="center">
 
-Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
+**English** · [Русский](README.ru.md)
 
-[Support the project](https://godonate.ru/s/moreveal)
+# SAMP Translator 2.0
 
-![Language settings and translation models](docs/models.png)
+Talk to players on foreign-language servers without leaving the game.
 
-## Install
+![Version 2.0](https://img.shields.io/badge/Version%202.0-6853A6?style=for-the-badge) ![Offline](https://img.shields.io/badge/Offline-343B52?style=for-the-badge) ![Windows](https://img.shields.io/badge/Windows-243F64?style=for-the-badge) ![Rust](https://img.shields.io/badge/Rust-35333D?style=for-the-badge&logo=rust&logoColor=white)
 
-1. Close GTA. Make sure only one copy of the translator loads at startup.
-2. Copy **SAMPTranslator.asi** to the folder your ASI loader uses, usually beside gta_sa.exe or in scripts. Install just one copy.
-3. Launch SA-MP and press **Ctrl + Alt + T**. You can also use `/translate` when the command is available.
-4. Choose the server language and your language. Open the server encoding list to compare the same chat message in each encoding. Many Russian servers use Windows-1251. Changes apply immediately.
+[Getting started](#getting-started) · [Support the project](https://godonate.ru/s/moreveal)
 
-The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
+<img src="docs/models.png" alt="SAMP Translator language settings and model selection" width="640">
 
-## Choose a model
+</div>
 
-| Mode | Recommended use | Download |
-| --- | --- | --- |
-| **Fast** | Default for most PCs. Firefox Translations runs on the CPU. | About 31 MiB for Russian to English. Outgoing translation can require an additional language pack. |
-| **Quality** | MADLAD-400 3B on a compatible NVIDIA GPU. | About 3.55 GB including runtime libraries. Allow 5 GB of free disk space and at least 4 GiB of VRAM. |
+## What it does
 
-Open **Translation mode** and click the **Quality** card. You can close settings while the download runs. Select **Fast** to switch back. The mod leaves your driver and system CUDA installation alone.
+- Translates chat, dialogs, speech bubbles and 3D text in place, preserving supported color tags and layout.
+- Shows the original while a translation is loading. Hover over a chat line to read the original again.
+- Previews outgoing translations before sending, so you can edit the result or send your own text unchanged.
+- Improves text display across encodings. Translation can be disabled independently.
 
-In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD translations and 46 of 60 Firefox translations. These figures apply only to that sample. The initial speed estimate comes from an RTX 5070.
+Free to use, with no API keys, Python, MoonLoader, SAMPFUNCS or manually launched server. Models run on your PC after the initial download.
 
-## In game
+## Choose your translation mode
 
-- Hover over a line with the SA-MP cursor to see its original text. The translator leaves chat history intact.
-- Enable outgoing chat translation to preview a translation below the input. **Enter** sends the translation. **Alt + Enter** sends exactly what you typed. Slash commands pass through unchanged.
-- Click the up arrow to edit a completed translation in the input. Press Enter to send your edits without translating them again.
-- Enable dialog replies separately. Password fields are excluded. Use Enter if another plugin handles the confirmation button.
-- Server limits still apply. Confirm each part of a long outgoing message separately. The mod avoids replacing unsupported characters with question marks.
+| Fast | Quality |
+| :--- | :--- |
+| Firefox Translations on CPU | MADLAD-400 3B on NVIDIA GPU |
+| Lightweight, intended for most PCs | Optional model for better translation quality |
+| RU → EN pack: ~31 MiB | ~3.55 GB download; allow 5 GB storage and 4 GiB VRAM |
 
-![Editing a translated chat message](docs/draft.png)
+Switch modes in the game. [Model details and benchmarks](docs/MODELS.md)
 
-## Compatibility and support
+<img src="docs/draft.png" alt="Live outgoing translation preview in the SA-MP chat" width="520">
 
-The build checks SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1 client libraries. **Full in-game verification is pending.** Beta 8 rendered translated lines on R3-1. Retest hover, third-party context menus and the cursor after Alt+Tab in beta 11. A custom renderer that bypasses the client's fonts may require a separate integration. Unicode coverage varies by surface. On R3-1, ordinary global and player TextDraws (fonts 0–3) can use translated text with fixed or proportional spacing and live key bindings. Use **On-screen text** to switch TextDraw text, timed GameText and classic menu fields together. This switch starts enabled for existing profiles. GameText and TextDraw retain the original when a line is too wide. The game controls menu scaling. These three paths keep the original for unsupported output glyphs. Sprites and model previews are untouched. The owner confirmed ordinary TextDraws. [In-game checks](docs/R3-SESSION.md#native-displays-and-reconnect) for GameText and classic menus are pending.
+## Getting started
 
-## Models and settings
+1. Close GTA and remove duplicate copies of the translator.
+2. Copy `SAMPTranslator.asi` from the 2.0 release package into the directory used by your existing ASI loader.
+3. Launch the game, press **Ctrl + Alt + T**, choose both languages and the server encoding, then enable translation.
 
-Press **Win + R** and open `%LOCALAPPDATA%\SAMPTranslator`. All game installations under your Windows account share these files.
+Internet is needed for model downloads. The game, ASI loader and model weights are not bundled. See the [build guide](docs/BUILD.md) for the 2.0 build.
 
-| Location | Contents |
-| --- | --- |
-| `models\` | CPU language packs and optional GPU packages |
-| `v1\player` | Your language, menu language, translation and display preferences |
-| `v1\model` | Your model choice |
-| `v1\servers\45.66.166.172_7777\settings` | Server language and encoding for `45.66.166.172:7777`. Each address and port gets its own folder. |
+**Enter** sends the translated draft; **Alt + Enter** sends the original. The arrow beside a completed draft lets you edit it. [Full player guide](docs/USAGE.md)
 
-You can replace the game build without copying these files. On first use, the mod imports shared preferences from the old installation when available. Choose the server language and encoding once for each new address. If the client cannot supply an address, its server settings last for the current session.
+## Compatibility
 
-When you request a language pair or GPU package, the mod can reuse verified files from the current game’s old model folder. It leaves the old files in place. If shared model storage is unavailable, the mod uses the local model folder.
+Targets **SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1**. All four have fixture checks; full in-game verification is still pending. Native text support varies by surface and server. Custom interfaces may need additional adapters; CEF support is planned.
 
-## Diagnostics
+[Validation status](docs/VALIDATION.md) · [Roadmap](TODO.md) · [Report an issue](https://github.com/moreveal/samp-translator/issues)
 
-Look in `SAMPTranslator` beside the game for runtime files, `startup.log` and GPU diagnostics. A read-only installation falls back to `%LOCALAPPDATA%\SAMPTranslator`. The startup log records client and rendering events without chat contents.
-
-## Development
-
-[Build and test](docs/BUILD.md) · [Models](docs/MODELS.md) · [GPU benchmarks](bench/GPU.md) · [Regression checklist](docs/REGRESSION.md) · [Third-party notices](THIRD-PARTY.txt)
-
-The ASI combines Rust, a narrow x86 client adapter and a Direct3D 9 ImGui interface.
+<sub>[Build & test](docs/BUILD.md) · [Benchmarks](bench/GPU.md) · [Third-party notices](THIRD-PARTY.txt)</sub>

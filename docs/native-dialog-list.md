@@ -33,7 +33,7 @@ packet sequence for the captured menu was not recorded.
 
 ## Live rendering check
 
-The beta 11 DXUT test ASI matched the installed file. The startup log
+The development DXUT test ASI matched the installed file. The startup log
 reported an active DXUT text hook. With the menu open, the active style 2
 dialog still held the first visible label. Its list belonged to the panel
 and had type 8. However, the visibility byte at list offset 4 was zero,

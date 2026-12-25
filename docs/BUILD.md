@@ -1,4 +1,4 @@
-# Build and test beta 11
+# Build and test SAMP Translator 2.0
 
 Use Windows x64, PowerShell 7, Rust stable MSVC, Visual Studio with x86 and x64 C++ tools, a Windows SDK, curl.exe, tar.exe and DirectX 9 with d3dx9_25.dll.
 
@@ -25,7 +25,7 @@ The x86 build checks hashes, PE sections, data addresses and function signatures
 
 The first build downloads dependencies, verified CTranslate2 archives and Firefox test models. Tests load inert client images, simulate occupied callbacks and run a hidden Direct3D 9 fixture with --check. Set SAMP_GPU_TEST to an absolute path to a separate, existing test directory to run the hardware test. This can download about 3.55 GB and requires a compatible NVIDIA GPU. Without the variable the hardware test returns early.
 
-After validation, `dist/` contains the current loose `SAMPTranslator.asi` and `SAMPTranslator.zip`. The archive contains the same ASI, PREVIEW.md and THIRD-PARTY.txt. Rebuilds reuse these names. Keep the fixture executable, preview archive and SHA-256 files in `target/preview/`. The fixture writes captures and local runtime data to `target/preview/SAMPTranslator/`.
+After validation, `dist/` contains the current loose `SAMPTranslator.asi` and `SAMPTranslator.zip`. The archive contains the same ASI, INSTALL.md and THIRD-PARTY.txt. Rebuilds reuse these names. Keep the fixture executable, preview archive and SHA-256 files in `target/preview/`. The fixture writes captures and local runtime data to `target/preview/SAMPTranslator/`.
 
 If the hidden DX9 device cannot start, check `target/preview/SAMPTranslator/status.txt` for the HRESULT. A fullscreen application can hold the adapter. Retry once it is available. The build does not close other applications or replace the published package after a failed fixture.
 

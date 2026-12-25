@@ -1,4 +1,4 @@
-# Russian to English on CPU · beta 5
+# Russian to English on CPU · earlier development benchmark
 
 One reviewer checked 40 synthetic game messages and 20 new examples added after the initial run. A pass preserves the action, object, direction and negation. Awkward grammar was acceptable. Ambiguous instructions failed. In this scenario closing a car means locking it. A × marks a failure. The results only describe this sample.
 

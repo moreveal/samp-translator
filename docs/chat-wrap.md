@@ -1,6 +1,6 @@
 # Incoming chat wrapping
 
-## Evidence in 2.0.0-beta.11
+## Evidence from the 2.0 development checkpoint
 
 The R3-1 storage fixture in `client::tests::chat_storage_boundaries` exercises the shared 252-byte record reader. The timestamp occupies bytes 0 through 3. The prefix occupies a separate 28-byte field. The reader copies the body from bytes 32 through 175 up to the first zero. With a full prefix, 143, 144 and 145 ASCII input bytes produce 143, 144 and 144 body bytes. In-band color tags consume storage. Missing bytes cannot be reconstructed.
 

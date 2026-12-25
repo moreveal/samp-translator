@@ -1,4 +1,4 @@
-# SAMP Translator 2.0 · beta 11
+# SAMP Translator 2.0
 
 Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
 
@@ -34,6 +34,6 @@ In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD transl
 
 ## Compatibility and support
 
-The build checks SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1 client libraries. **Full in-game verification is pending.** Beta 8 rendered translated lines on R3-1. Retest hover, third-party context menus and the cursor after Alt+Tab in beta 11. A custom renderer that bypasses the client's fonts may require a separate integration. Unicode coverage varies by surface. TextDraw translation is unavailable. Some highlights may be missing or misplaced. Quality mode can show a whole translated sentence in the native base color.
+The build checks SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1 client libraries. **Full in-game verification is pending.** An earlier development build rendered translated lines on R3-1. Retest hover, third-party context menus and the cursor after Alt+Tab in the current build. A custom renderer that bypasses the client's fonts may require a separate integration. Unicode coverage varies by surface. TextDraw translation is unavailable. Some highlights may be missing or misplaced. Quality mode can show a whole translated sentence in the native base color.
 
 Look in `SAMPTranslator` beside the game for models, runtime files, `startup.log` and GPU diagnostics. A read-only installation falls back to `%LOCALAPPDATA%/SAMPTranslator`. Player preferences and server profiles live under `%LOCALAPPDATA%/SAMPTranslator/v1`. The startup log records client and rendering events without chat contents.

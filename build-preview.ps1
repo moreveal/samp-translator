@@ -26,7 +26,7 @@ Invoke-CargoChecked test --locked --release --target $target -p samp-asi -p samp
 & ./tests/check-preview.ps1
 & ./tests/check-regression.ps1 -Log $regressionLog -PreviewRoot "$stage/SAMPTranslator"
 
-$player = @("$stage/SAMPTranslator.asi", 'PREVIEW.md', 'THIRD-PARTY.txt')
+$player = @("$stage/SAMPTranslator.asi", 'INSTALL.md', 'THIRD-PARTY.txt')
 Compress-Archive -Path ($player + "$stage/SAMPTranslator-Test.exe") -DestinationPath "$stage/SAMPTranslator-Preview.zip" -Force
 $archive = "$stage/SAMPTranslator.zip"
 Compress-Archive -Path $player -DestinationPath $archive -Force

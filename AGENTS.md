@@ -2,7 +2,11 @@
 
 ## Public language
 
-Write all public repository material in English. This includes README files, documentation, release notes, screenshots of the menu, build instructions, contributor guidance, comments, diagnostic output and commit messages. Keep translations, test inputs, player dialogue, benchmark evidence and original third-party material in their source languages. Never translate fixtures to satisfy a language check. Answer the user in their language.
+Write all public repository material in English. This includes the main README, documentation, release notes, screenshots of the menu, build instructions, contributor guidance, comments, diagnostic output and commit messages. README.ru.md is the Russian counterpart of README.md; keep both player-facing READMEs aligned and link them in the header. Keep translations, test inputs, player dialogue, benchmark evidence and original third-party material in their source languages. Never translate fixtures to satisfy a language check. Answer the user in their language.
+
+## Release naming
+
+Use SAMP Translator 2.0 for player-facing materials and 2.0.0 for package metadata. Identify historical test evidence by build hash or development checkpoint rather than numbered prerelease labels. Do not equate release naming with passing the remaining compatibility checks.
 
 ## Build outputs
 

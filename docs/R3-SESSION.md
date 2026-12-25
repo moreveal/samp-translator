@@ -1,6 +1,6 @@
 # One private R3-1 test session
 
-SAMP-23 · SAMP Translator 2.0 beta 11 · SA-MP 0.3.7 R3-1 · Windows x64
+SAMP-23 · SAMP Translator 2.0 development checkpoint · SA-MP 0.3.7 R3-1 · Windows x64
 
 The reference ASI is `dist/SAMPTranslator.asi` from `dist/SAMPTranslator.zip`. Record the file hash before starting. For SAMP-32, capture the detected client profile in startup.log before checking any surface. The reference SHA-256 is `746FC0732E8E2041F48728C0844071ABBBAA9681D4E421D02FAFE86EB7578CC5`. Use the actual hash in reports if testing a newer build.
 
