@@ -1,0 +1,359 @@
+mod gpu;
+use fxtranslate::{cache::Cache, engine::Engine, fetch::NetworkFetch, remote::Record};
+use sha2::{Digest, Sha256};
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+fn verified(dir: &Path, pair: &str) -> bool {
+    let mut count = 0;
+    for line in include_str!("../models.txt").lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some(pair) {
+            continue;
+        }
+        let Ok(mut f) = std::fs::File::open(dir.join(fields.next().unwrap())) else {
+            return false;
+        };
+        let mut hash = Sha256::new();
+        if io::copy(&mut f, &mut hash).is_err()
+            || format!("{:x}", hash.finalize()) != fields.next().unwrap()
+        {
+            return false;
+        }
+        count += 1;
+    }
+    count == 2
+}
+
+use fxtranslate::fetch::{DownloadOutcome, Fetch, FetchError, Sink};
+use fxtranslate::{spm::SpmVocab, weights::Weights};
+struct Transfer {
+    net: NetworkFetch,
+    done: u64,
+    total: u64,
+}
+impl Transfer {
+    fn report(&self, n: u64) {
+        if let Some(percent) = ((self.done + n) * 100).checked_div(self.total) {
+            println!("PROGRESS {}", percent.min(99));
+        }
+    }
+}
+impl Fetch for Transfer {
+    fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.net.get(url)
+    }
+    fn get_to(
+        &self,
+        url: &str,
+        offset: u64,
+        sink: &mut dyn Sink,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<DownloadOutcome, FetchError> {
+        let mut last = 0;
+        self.net.get_to(url, offset, sink, &mut |n, total| {
+            progress(n, total);
+            if n.saturating_sub(last) >= 131072 || Some(n) == total {
+                self.report(n);
+                last = n;
+            }
+        })
+    }
+}
+fn load(root: &Path, pair: &str, fetch: &mut Transfer) -> Result<ChatModel, String> {
+    let dir = root.join(pair);
+    if !verified(&dir, pair) {
+        let (src, dst) = pair.split_once('-').unwrap();
+        let cache = Cache::with_root(root);
+        fetch.report(0);
+        for row in include_str!("../models.txt").lines() {
+            let fields: Vec<_> = row.split_whitespace().collect();
+            if fields[0] != pair {
+                continue;
+            }
+            cache.ensure(
+                fetch,
+                &Record {
+                    name: fields[1].into(),
+                    src: src.into(),
+                    trg: dst.into(),
+                    file_type: fields[1].split('.').next().unwrap().into(),
+                    version: fields[3].into(),
+                    architecture: None,
+                    decompressed_hash: Some(fields[2].into()),
+                    location: fields[4].into(),
+                },
+            )?;
+            fetch.done += fields[6].parse::<u64>().map_err(|_| "model size")?;
+        }
+        if !verified(&dir, pair) {
+            return Err("unexpected model revision".into());
+        }
+    }
+    let names: Vec<_> = include_str!("../models.txt")
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split_whitespace();
+            (f.next() == Some(pair)).then(|| dir.join(f.next().unwrap()))
+        })
+        .collect();
+    let weights = Weights::load_mmapped(&names[0])?;
+    let config = weights.config();
+    let vocab = || SpmVocab::load(&names[1]).map_err(|e| e.to_string());
+    let output = vocab()?;
+    let dash_tokens = (0..output.len() as u32)
+        .filter(|&i| {
+            output
+                .piece(i)
+                .trim_start_matches('▁')
+                .starts_with(['-', '–', '—', '−'])
+        })
+        .collect();
+    Ok(ChatModel {
+        engine: Engine::new(weights, vocab()?, vocab()?),
+        output,
+        dash_tokens,
+        depth: config.dec_depth,
+        width: config.dim_emb,
+    })
+}
+
+struct ChatModel {
+    engine: Engine,
+    output: SpmVocab,
+    dash_tokens: Vec<u32>,
+    depth: usize,
+    width: usize,
+}
+// BYTE pieces must be assembled before UTF-8 validation, including across tokens.
+fn append_piece(bytes: &mut Vec<u8>, piece: &str) {
+    if piece.len() == 6
+        && piece.starts_with("<0x")
+        && piece.ends_with('>')
+        && let Ok(b) = u8::from_str_radix(&piece[3..5], 16)
+    {
+        bytes.push(b);
+    } else if !matches!(piece, "<unk>" | "<s>" | "</s>" | "<pad>") {
+        for c in piece.chars() {
+            if c == '▁' {
+                if !bytes.is_empty() {
+                    bytes.push(b' ');
+                }
+            } else {
+                bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+        }
+    }
+}
+#[test]
+fn byte_fallback() {
+    let mut bytes = Vec::new();
+    for piece in ["▁", "<0x51>", "uests", "▁", "<0xED>", "<0x95>", "<0x9C>"] {
+        append_piece(&mut bytes, piece);
+    }
+    assert_eq!(String::from_utf8(bytes).unwrap(), "Quests 한");
+}
+impl ChatModel {
+    // Constrain the next token, before it enters the recurrent state. Never
+    // slice the translation or repair its punctuation after detokenization.
+    fn decode(&self, text: &str, beam: usize, mut preview: Option<&mut dyn FnMut(&str)>) -> String {
+        let ids = self.engine.src_ids(text);
+        let context = self.engine.encode(&ids);
+        #[derive(Clone)]
+        struct PathState {
+            cells: Vec<Vec<f32>>,
+            bytes: Vec<u8>,
+            last: u32,
+            score: f32,
+            length: usize,
+        }
+        impl PathState {
+            fn rank(&self) -> f32 {
+                self.score / (5. + self.length as f32).powf(0.8)
+            }
+        }
+        let eos = self.output.eos_id();
+        let mut paths = vec![PathState {
+            cells: vec![vec![0.; self.width]; self.depth + 1],
+            bytes: vec![],
+            last: eos,
+            score: 0.,
+            length: 0,
+        }];
+        let block_dash = !text.trim_start().starts_with(['-', '–', '—', '−']);
+        for step in 0..(2 * ids.len() + 4).min(256) {
+            let mut candidates = Vec::new();
+            for mut path in paths {
+                if step > 0 && path.last == eos {
+                    candidates.push(path);
+                    continue;
+                }
+                let h =
+                    self.engine
+                        .decode_step(path.last, step, &context, ids.len(), &mut path.cells);
+                let mut scores = self.engine.project(&h);
+                if block_dash && path.bytes.is_empty() {
+                    for &id in &self.dash_tokens {
+                        scores[id as usize] = f32::NEG_INFINITY;
+                    }
+                }
+                let mut top = [0; 3];
+                let mut count = 0;
+                for (i, &score) in scores.iter().enumerate() {
+                    if count == beam && score <= scores[top[count - 1]] {
+                        continue;
+                    }
+                    let mut j = count.min(beam - 1);
+                    while j > 0 && score > scores[top[j - 1]] {
+                        top[j] = top[j - 1];
+                        j -= 1;
+                    }
+                    top[j] = i;
+                    count = (count + 1).min(beam);
+                }
+                if beam == 1 {
+                    path.last = top[0] as u32;
+                    if path.last != eos {
+                        append_piece(&mut path.bytes, self.output.piece(path.last));
+                    }
+                    candidates.push(path);
+                } else {
+                    let max = scores[top[0]];
+                    let norm = max + scores.iter().map(|x| (x - max).exp()).sum::<f32>().ln();
+                    for &id in &top[..count] {
+                        let mut next = path.clone();
+                        next.score += scores[id] - norm;
+                        next.last = id as u32;
+                        next.length += 1;
+                        if next.last != eos {
+                            append_piece(&mut next.bytes, self.output.piece(next.last));
+                        }
+                        candidates.push(next);
+                    }
+                }
+            }
+            candidates.sort_by(|a, b| b.rank().total_cmp(&a.rank()));
+            candidates.truncate(beam);
+            paths = candidates;
+            if paths.iter().all(|p| p.last == eos) {
+                break;
+            }
+            if let Some(emit) = preview.as_mut()
+                && let Some(n) = paths[0].bytes.iter().rposition(|b| *b == b' ')
+                && let Ok(snapshot) = std::str::from_utf8(&paths[0].bytes[..n])
+            {
+                emit(snapshot);
+            }
+        }
+        String::from_utf8(paths.remove(0).bytes).unwrap_or_default()
+    }
+}
+
+// The transport owns stdin/stdout. Backends own their models and route execution.
+trait Backend {
+    // A snapshot replaces the entire previous draft. A backend may revise any
+    // word, or emit nothing until it can return the authoritative translation.
+    fn translate(&self, text: &str, preview: Option<&mut dyn FnMut(&str)>) -> String;
+}
+struct FirefoxCpu {
+    beam: usize,
+    engine: ChatModel,
+    second: Option<ChatModel>,
+}
+impl Backend for FirefoxCpu {
+    fn translate(&self, text: &str, preview: Option<&mut dyn FnMut(&str)>) -> String {
+        if let Some(next) = &self.second {
+            let intermediate = self.engine.decode(text, self.beam, None);
+            if intermediate.is_empty() {
+                return intermediate;
+            }
+            next.decode(&intermediate, self.beam, preview)
+        } else {
+            self.engine.decode(text, self.beam, preview)
+        }
+    }
+}
+fn open_backend(root: &Path, pair: &str, beam: usize) -> Result<impl Backend, String> {
+    let (src, dst) = pair.split_once('-').ok_or("invalid route")?;
+    let known = |lang: &str| {
+        lang == "en"
+            || include_str!("../models.txt")
+                .lines()
+                .any(|r| r.split_once('-').unwrap().0 == lang)
+    };
+    if src == dst || !known(src) || !known(dst) {
+        return Err("unsupported route".into());
+    }
+    let legs = if src == "en" || dst == "en" {
+        vec![pair.to_owned()]
+    } else {
+        vec![format!("{src}-en"), format!("en-{dst}")]
+    };
+    let total = legs
+        .iter()
+        .filter(|leg| !verified(&root.join(leg), leg))
+        .map(|leg| {
+            include_str!("../models.txt")
+                .lines()
+                .filter(|r| r.split_whitespace().next() == Some(leg.as_str()))
+                .map(|r| r.split_whitespace().nth(6).unwrap().parse::<u64>().unwrap())
+                .sum::<u64>()
+        })
+        .sum();
+    let mut fetch = Transfer {
+        net: NetworkFetch::new(),
+        done: 0,
+        total,
+    };
+    let engine = load(root, &legs[0], &mut fetch)?;
+    let second = legs
+        .get(1)
+        .map(|leg| load(root, leg, &mut fetch))
+        .transpose()?;
+    Ok(FirefoxCpu {
+        engine,
+        second,
+        beam,
+    })
+}
+fn main() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    let root = std::path::PathBuf::from(args.next().ok_or("missing cache")?);
+    let pair = args
+        .next()
+        .ok_or("missing route")?
+        .into_string()
+        .map_err(|_| "invalid route")?;
+    let start = std::time::Instant::now();
+    let mode = args.next().unwrap_or_default();
+    if pair == "madlad" {
+        return gpu::run(&root, mode == "install").inspect_err(|e| println!("ERROR {e}"));
+    }
+    let backend = open_backend(&root, &pair, if mode == "beam3" { 3 } else { 1 })?;
+    let bench = std::env::var_os("SAMP_BENCH").is_some();
+    if bench {
+        eprintln!("load {:?}", start.elapsed());
+    }
+    println!("READY");
+    io::stdout().flush().unwrap();
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let start = std::time::Instant::now();
+        let out = if let Some(source) = line.strip_prefix('\t') {
+            let mut emit = |snapshot: &str| {
+                if !snapshot.is_empty() && !snapshot.contains(['\n', '\r', '\t', '\0']) {
+                    println!("\t{snapshot}");
+                    let _ = io::stdout().flush();
+                }
+            };
+            backend.translate(source, Some(&mut emit))
+        } else {
+            backend.translate(&line, None)
+        };
+        println!("{}", out.replace(['\n', '\r', '\0'], " "));
+        io::stdout().flush().unwrap();
+        if bench {
+            eprintln!("translate {:?}", start.elapsed());
+        }
+    }
+    Ok(())
+}

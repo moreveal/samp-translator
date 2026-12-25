@@ -1,0 +1,184 @@
+use std::{env, fs, path::PathBuf};
+fn routes(out: &std::path::Path) {
+    println!("cargo:rerun-if-changed=../worker/models.txt");
+    let codes = [
+        "en", "ru", "uk", "be", "it", "bg", "es", "de", "pl", "sr", "fr", "ro", "pt", "ko",
+    ];
+    let bytes = |pair: String| -> u64 {
+        if pair == "en-en" {
+            return 0;
+        }
+        let sizes: Vec<_> = include_str!("../worker/models.txt")
+            .lines()
+            .filter(|l| l.split_whitespace().next() == Some(&pair))
+            .map(|l| l.split_whitespace().nth(5).unwrap().parse::<u64>().unwrap())
+            .collect();
+        assert_eq!(sizes.len(), 2, "{pair}");
+        sizes.iter().sum()
+    };
+    // Persisted alpha.2 indices must remain stable.
+    let mut pairs = vec![(0, 1), (1, 0), (13, 0), (13, 1)];
+    for a in 0..codes.len() {
+        for b in 0..codes.len() {
+            if a != b && !pairs.contains(&(a, b)) {
+                pairs.push((a, b));
+            }
+        }
+    }
+    assert!(pairs.len() < 255);
+    let mut rust = String::from("pub const MODES:&[(&str, &str)]=&[(\"\",\"\"),");
+    let mut cpp = String::from("constexpr struct Route {int src,dst,mib;} routes[]={{0,1,0},");
+    for &(a, b) in &pairs {
+        let (x, y) = (codes[a], codes[b]);
+        let mib = (bytes(format!("{x}-en")) + bytes(format!("en-{y}"))).div_ceil(1048576);
+        let rev = if pairs.contains(&(b, a)) {
+            format!("{y}-{x}")
+        } else {
+            String::new()
+        };
+        rust.push_str(&format!("(\"{x}-{y}\",\"{rev}\"),"));
+        cpp.push_str(&format!("{{{a},{b},{mib}}},"));
+    }
+    fs::write(out.join("routes.rs"), rust + "];").unwrap();
+    fs::write(out.join("routes.h"), cpp + "};").unwrap();
+}
+fn main() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    routes(&out);
+    println!("cargo:rerun-if-changed=native");
+    if env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "x86" {
+        verify_clients();
+        let mut build = cc::Build::new();
+        build
+            .cpp(true)
+            .include("native/imgui")
+            .include(&out)
+            .flag("/std:c++17")
+            .flag("/utf-8")
+            .flag("/EHsc")
+            .flag("/Os")
+            .define("IMGUI_DISABLE_DEMO_WINDOWS", None)
+            .define("IMGUI_DISABLE_DEBUG_TOOLS", None)
+            .define("IMGUI_DISABLE_OBSOLETE_FUNCTIONS", None);
+        for f in [
+            "imgui",
+            "imgui_draw",
+            "imgui_widgets",
+            "imgui_tables",
+            "imgui_impl_dx9",
+        ] {
+            build.file(format!("native/imgui/{f}.cpp"));
+        }
+        build
+            .file("native/chat.cpp")
+            .file("native/input.cpp")
+            .file("native/demo.cpp")
+            .file("native/ui.cpp")
+            .compile("translator_ui");
+        println!("cargo:rustc-link-lib=d3d9");
+    }
+    println!("cargo:rerun-if-env-changed=SAMP_WORKER");
+    let packed = if let Some(path) = env::var_os("SAMP_WORKER") {
+        println!("cargo:rerun-if-changed={}", path.to_string_lossy());
+        miniz_oxide::deflate::compress_to_vec(&fs::read(path).unwrap(), 9)
+    } else {
+        println!(
+            "cargo:warning=No translation runtime embedded. Use build-preview.ps1 for distribution."
+        );
+        Vec::new()
+    };
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("worker.bin"),
+        packed,
+    )
+    .unwrap();
+}
+#[path = "src/profiles.rs"]
+mod profiles;
+use sha2::{Digest, Sha256};
+fn verify_clients() {
+    println!("cargo:rerun-if-changed=src/profiles.rs");
+    println!("cargo:rerun-if-env-changed=SAMP_CLIENTS");
+    let dir = env::var_os("SAMP_CLIENTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("../../target/clients"));
+    let dir = dir
+        .canonicalize()
+        .expect("Set SAMP_CLIENTS to a folder containing R1/R3/R5/DL subdirectories");
+    let mut images = Vec::new();
+    for p in &profiles::PROFILES {
+        let path = dir.join(p.id).join("samp.dll");
+        println!("cargo:rerun-if-changed={}", path.display());
+        let bytes = fs::read(&path)
+            .unwrap_or_else(|_| panic!("Missing {} client at {}", p.id, path.display()));
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&bytes)),
+            p.sha256,
+            "Unverified {} image",
+            p.id
+        );
+        let u32at = |n: usize| u32::from_le_bytes(bytes[n..n + 4].try_into().unwrap()) as usize;
+        let pe = u32at(60);
+        let mut code = Vec::new();
+        let mut data = Vec::new();
+        for n in 0..(u32at(pe + 4) >> 16) {
+            let h = pe + 24 + (u32at(pe + 20) & 65535) + n * 40;
+            let (start, size, file, flags) =
+                (u32at(h + 12), u32at(h + 16), u32at(h + 20), u32at(h + 36));
+            if flags & 0x20000000 != 0 && size > 0 {
+                code.push((start, bytes[file..file + size].to_vec()));
+            }
+            if flags & 0x80000000 != 0 {
+                data.push(start..start + u32at(h + 8));
+            }
+        }
+        for g in p.globals {
+            assert!(
+                data.iter().any(|r| r.contains(&g) && r.contains(&(g + 3))),
+                "{} global {g:x}",
+                p.id
+            );
+        }
+        images.push(code);
+    }
+    // Derive a common masked signature from the four independently pinned
+    // SDK layouts. Keep only bytes shared by all clients. Never guess at runtime.
+    for index in 0..18 {
+        let entries: Vec<_> = images
+            .iter()
+            .zip(&profiles::PROFILES)
+            .map(|(sections, p)| {
+                let addr = p.methods[index];
+                sections
+                    .iter()
+                    .find_map(|(start, b)| {
+                        let k = addr.checked_sub(*start)?;
+                        b.get(k..k + 96)
+                    })
+                    .expect("method outside executable section")
+            })
+            .collect();
+        let mask: Vec<_> = (0..96)
+            .filter(|&i| entries.iter().all(|e| e[i] == entries[0][i]))
+            .collect();
+        assert!(mask.len() >= 32, "Insufficient common signature at {index}");
+        for (sections, p) in images.iter().zip(&profiles::PROFILES) {
+            let mut found = Vec::new();
+            for (start, bytes) in sections {
+                for (offset, block) in bytes.windows(96).enumerate().step_by(16) {
+                    if block[mask[0]] == entries[0][mask[0]]
+                        && mask.iter().all(|&i| block[i] == entries[0][i])
+                    {
+                        found.push(start + offset);
+                    }
+                }
+            }
+            assert_eq!(
+                found,
+                [p.methods[index]],
+                "{} signature {index} is missing, ambiguous or moved",
+                p.id
+            );
+        }
+    }
+}

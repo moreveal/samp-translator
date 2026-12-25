@@ -1,0 +1,221 @@
+#![cfg(all(windows, target_arch = "x86"))]
+mod accelerator;
+mod client;
+mod native;
+mod profiles;
+mod service;
+mod surfaces;
+mod view;
+
+use client::{ChatSource, Client};
+
+use service::Service;
+use std::{
+    path::PathBuf,
+    ptr::{null, null_mut},
+    time::Duration,
+};
+use view::*;
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        System::{LibraryLoader::*, Threading::*},
+        UI::WindowsAndMessaging::*,
+    },
+    core::w,
+};
+
+fn module_path(module: HMODULE) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut path = vec![0u16; 32768];
+    let n = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) } as usize;
+    if n == 0 || n >= path.len() {
+        return None;
+    }
+    Some(std::ffi::OsString::from_wide(&path[..n]).into())
+}
+
+fn cache_root() -> Option<PathBuf> {
+    let root = module_path(null_mut())?.parent()?.join("SAMPTranslator");
+    if std::fs::create_dir_all(&root).is_ok()
+        && std::fs::write(root.join("version.txt"), env!("CARGO_PKG_VERSION")).is_ok()
+    {
+        return Some(root);
+    }
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("SAMPTranslator");
+    std::fs::create_dir_all(&root).ok()?;
+    Some(root)
+}
+fn run() -> Option<()> {
+    unsafe {
+        let exe = module_path(null_mut())?;
+        if !exe.file_name()?.eq_ignore_ascii_case("gta_sa.exe") {
+            return None;
+        }
+        let mut module = null_mut();
+        for _ in 0..600 {
+            module = GetModuleHandleW(w!("samp.dll"));
+            if !module.is_null() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if module.is_null() {
+            return None;
+        }
+        let root = cache_root()?;
+        let Some(source) = Client::open(&module_path(module)?) else {
+            let _ = std::fs::write(
+                root.join("status.txt"),
+                "Неизвестная версия samp.dll. Проверьте сборку клиента.",
+            );
+            return None;
+        };
+
+        for _ in 0..600 {
+            if source.rows(0).is_some() {
+                if !native::install(module, &root, source.1) {
+                    let _ = std::fs::write(
+                        root.join("status.txt"),
+                        "Не удалось подключить интерфейс клиента. См. startup.log",
+                    );
+                    return None;
+                }
+                return native::session(source, root, null_mut(), false);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let _ = std::fs::write(root.join("status.txt"), "No chat object within 120s.");
+        None
+    }
+}
+unsafe extern "system" fn start(_: *mut std::ffi::c_void) -> u32 {
+    let mut pinned = null_mut();
+    unsafe {
+        if GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            start as *const () as _,
+            &mut pinned,
+        ) != 0
+        {
+            let _ = std::panic::catch_unwind(run);
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "system" fn DllMain(_: HMODULE, reason: u32, _: *mut std::ffi::c_void) -> i32 {
+    if reason == 1 {
+        unsafe {
+            let h = CreateThread(null(), 0, Some(start), null(), 0, null_mut());
+            if !h.is_null() {
+                CloseHandle(h);
+            }
+        }
+    }
+    1
+}
+
+struct Demo;
+impl ChatSource for Demo {
+    fn rows(&self, mode: usize) -> Option<Vec<client::Row>> {
+        let samples = match mode {
+            2 => [
+                "Где можно арендовать машину?",
+                "Встречаемся в аэропорту.",
+                "Мне нужно такси до вокзала.",
+                include_str!("../../samp-text/tests/fixtures/market.utf8"),
+            ],
+            3 | 4 => [
+                "공항에서 만나요",
+                "차를 어디서 빌릴 수 있나요?",
+                "택시가 필요해요.",
+                "{65E5C4}서울 {FFFFFF}역에서 만나요.",
+            ],
+            _ => [
+                "I need a taxi to the station.",
+                "Where is the airport?",
+                "Please stop the car.",
+                "{65E5C4}Rent a stall: {FFFFFF}/shop  {FFBC79}[500$]",
+            ],
+        };
+        Some(
+            samples
+                .into_iter()
+                .zip(["Min_Jun", "Alex_R", "Taxi", "Market"])
+                .enumerate()
+                .map(|(i, (text, name))| client::Row {
+                    slot: i as u32,
+                    prefix: name.as_bytes().to_vec(),
+                    body: text.as_bytes().to_vec(),
+                    color: 0xffffff,
+                    prefix_color: 0x87c9ff,
+                    stamp: 0,
+                })
+                .collect(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn TranslatorPreview() -> i32 {
+    std::panic::catch_unwind(|| unsafe {
+        let Some(exe) = module_path(null_mut()) else {
+            return 1;
+        };
+        if !exe
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("SAMPTranslator-Test.exe"))
+        {
+            return 1;
+        }
+        let Some(root) = cache_root() else { return 1 };
+
+        let check = std::env::args_os().nth(1).is_some_and(|s| s == "--check");
+        let hwnd = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            w!("SAMP Translator 2.0    ·    Ctrl + Alt + T"),
+            WS_OVERLAPPED
+                | WS_CAPTION
+                | WS_SYSMENU
+                | WS_MINIMIZEBOX
+                | if check { 0 } else { WS_VISIBLE },
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            760,
+            490,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        if hwnd.is_null() {
+            return 1;
+        }
+        if native::session(Demo, root, hwnd, check).is_some() {
+            0
+        } else {
+            3
+        }
+    })
+    .unwrap_or(1)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires the packaged x86 ASI"]
+    fn load_packaged_asi() {
+        use std::os::windows::ffi::OsStrExt;
+        let path: Vec<_> = std::env::var_os("SAMP_TEST_ASI")
+            .unwrap()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let module = unsafe { LoadLibraryW(path.as_ptr()) };
+        assert!(!module.is_null(), "{:?}", std::io::Error::last_os_error());
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}

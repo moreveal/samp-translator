@@ -1,0 +1,53 @@
+#pragma once
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <d3d9.h>
+#include <array>
+#include <vector>
+#include <string>
+#include <memory>
+#include <atomic>
+#include <mutex>
+#include <algorithm>
+#include <cstring>
+
+struct Run {
+    unsigned color;
+    const wchar_t *text;
+    int len;
+};
+struct Message {
+    unsigned slot;
+    const char *raw;
+    unsigned len;
+    const char *original;
+    const char *display;
+    const unsigned *spans;
+    const Run *runs;
+    unsigned count;
+};
+struct Part {
+    unsigned color;
+    std::wstring text;
+};
+struct Item {
+    std::string raw, original, display, native;
+    std::vector<Part> parts;
+    std::vector<std::pair<unsigned,std::string>> source;
+};
+struct Frame {
+    unsigned version = 0, flags = 47;
+    int page = 0, mode = 0, status = 0;
+    std::array<Item, 100> entries;
+    std::array<std::string,5> samples;
+};
+struct Hit {
+    RECT rect{};
+    unsigned slot = 100;
+};
+using Snapshot = std::shared_ptr<const Frame>;
+Snapshot current();
+bool renderUi(IDirect3DDevice9 *, const Frame &, const Hit *, bool, bool = false, int = 0);
+void lostUi();
+extern "C" void apply_settings(int page, int mode, unsigned flags);

@@ -1,0 +1,10 @@
+[workspace]
+members = ["crates/samp-text", "crates/worker", "crates/asi"]
+resolver = "3"
+
+[profile.release]
+opt-level = 3
+strip = true
+lto = "thin"
+[profile.release.package.samp-asi]
+opt-level = "s"

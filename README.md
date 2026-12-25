@@ -1,79 +1,49 @@
-# SAMP Translator
+# SAMP Translator 2.0 · beta 7
 
-![SAMP Translator Logo](https://www.blast.hk/attachments/148318/)
+Локальный переводчик для SA-MP под Windows x64. Переводит сообщения чата, текст диалогов, реплики над игроками и 3D-надписи. Можно включить перевод своих сообщений и ответов в диалоги. Текст обрабатывается на компьютере игрока.
 
-SAMP Translator is an in-game modification for the popular game mode San Andreas Multiplayer (SA-MP). This mod enables real-time translation for various in-game elements, including chat messages, dialogs, 3D texts, text draws, and chat bubbles. It supports a wide array of languages, making it a valuable tool for players from different linguistic backgrounds.
+![Меню переводчика и выбор модели](docs/models.png)
 
-## Supported Languages
+## Установка
 
-- English
-- Russian
-- Ukrainian
-- Belarusian
-- Italian
-- Bulgarian
-- Spanish
-- Kazakh
-- German
-- Polish
-- Serbian
-- French
-- Romanian
-- Portuguese
-- Lithuanian
-- Turkish
-- Indonesian
+1. Закройте GTA. Если использовали версию 1.9, уберите её Lua-скрипт из автозагрузки.
+2. Из [архива выпуска](https://github.com/moreveal/samp-translator/releases) нужен только `SAMPTranslator.asi`. Положите его в каталог, из которого ваш ASI Loader загружает моды, обычно рядом с `gta_sa.exe` или в `scripts`. Достаточно одной копии.
+3. Откройте настройки через **Ctrl + Alt + T**. Если команда свободна, можно ввести `/translate`.
+4. Укажите язык сервера и свой язык. Проверьте пример сообщения под выбором кодировки. Для русскоязычных серверов часто подходит Windows-1251. Изменения сохраняются сразу.
 
-## Dependencies
+Интернет нужен для первой загрузки выбранных компонентов. Установленные модели работают локально без ключей API, MoonLoader, SAMPFUNCS, Python и ручного запуска сервера. Мод не обновляет себя автоматически. Клиенты игры, ASI Loader и модели в архив не входят.
 
-1. **Move Dependencies to Game Folder:**
-   - Locate the `dependencies` folder in the repository.
-   - Move all files from the `dependencies` folder into your game folder.
+## Какой режим выбрать
 
-*Note: Ensure all necessary files from the dependencies folder are moved to your game folder for proper functionality. If you are using a SAMP version other than 0.3.7 R1, make sure to download and use the appropriate version of SAMPFUNCS from [Blasthack](https://www.blast.hk).*
+| Режим | Когда выбрать | Что загружается |
+|---|---|---|
+| **Быстрый** | Начните с него. Работает на процессоре, не требует NVIDIA | Firefox Translations. Для RU → EN около 31 МиБ. Обратное направление загружается отдельно при включении отправки |
+| **Качественный** | Если есть подходящая видеокарта NVIDIA и важнее точность | MADLAD-400 3B и библиотеки, около 3,55 ГБ при первой установке. Достаточно одной модели для обоих направлений |
 
-## Local server setup
-Before you begin, make sure you have Python installed on your system. If not, follow these steps to install Python:
+Нажмите **Режим перевода**, затем **Скачать и включить**. Мод укажет оставшийся объём. Во время установки можно закрыть меню и продолжить играть. При ошибке остаётся быстрый режим. Драйвер и системный CUDA Toolkit мод не устанавливает. Для GPU нужны совместимый драйвер NVIDIA, не менее 4 ГиБ видеопамяти и свободное место для установки. Рекомендуем оставить 5 ГБ на диске.
 
-1. **Download Python:** 
-   - Visit the [official Python website](https://www.python.org/downloads/) and download the latest version compatible with your operating system.
-   - Follow the installation instructions provided on the website.
+На стенде RTX 5070 режим MADLAD сохранил смысл 51 из 60 фраз RU → EN, Firefox — 46 из 60. Это ручная оценка одной небольшой выборки. [Ответы моделей, замеры и ограничения](bench/GPU.md).
 
-Once Python is installed, proceed with setting up the local server:
+## Как пользоваться
 
-1. **Navigate to the Server Directory:**
-   - Open a terminal or command prompt.
-   - Change directory to the `server` folder where the server files are located. Use the `cd` command followed by the path to the `server` directory. For example:
-     ```
-     cd path/to/server
-     ```
+- **Чат**. Пока идёт перевод, виден оригинал. Для сверки наведите активный курсор SA-MP на переведённую строку. История чата сохраняется.
+- **Сообщения в чат**. Включите переключатель в разделе «Перевод при отправке». Под полем появится перевод. **Enter** отправляет перевод, **Alt + Enter** — текст из поля без перевода. Команды с `/` проходят без перевода.
+- **Редактирование**. Нажмите ↑ рядом с готовым переводом, измените его в строке ввода и нажмите Enter. Повторного перевода не будет.
+- **Ответы в диалоги**. Включаются отдельно. Работают в обычных текстовых полях. Поля типа PASSWORD исключены. Если другой мод обрабатывает подтверждение, используйте Enter.
+- Ограничения сервера по длине и кодировке остаются в силе. Длинное сообщение отправляется частями с подтверждением каждой части. Непредставимые символы не подменяются вопросительными знаками при отправке.
 
-2. **Start the Server:**
-   - After installing the dependencies, you can start the server by running the `main.py` file.
-   - Execute the following command in the terminal:
-     ```
-     python main.py
-     ```
+![Перевод под строкой ввода](docs/draft.png)
 
-3. **Verify Server Setup:**
-   - Once the server is running, you should see a message indicating that the server is running successfully and listening for incoming connections:
-   ```
-   ======== Running on http://127.0.0.1:9550 ========
-   (Press CTRL+C to quit)
-   ```
+## Совместимость и диагностика
 
-If you see such a message - you can start using the script (console must remain open).
+Для SA-MP 0.3.7 R1, R3-1, R5-1 и 0.3.DL-1 есть отдельные профили. Все четыре проверены на локальных DLL. На R3-1 дополнительно проверен запуск с другими ASI чата. Журнал подтвердил отрисовку строки, совместное наведение пока требует проверки. **Сквозной прогон beta 7 в игре на всех четырёх сборках пока не выполнен.** Поддержка других вариантов DLL не заявлена. Не заменяйте файлы игры ради проверки.
 
-## Activation
+При занятой функции отрисовки мод использует другой путь через штатный шрифт чата. Совместимость зависит от того, сохраняет ли сторонний мод стандартный вывод строк. Полностью независимые чаты с собственным рендером требуют отдельной интеграции. Не все поверхности поддерживают произвольный Unicode. Собственная широкая отрисовка реализована в чате. Перевод TextDraw в этой версии отсутствует.
 
-To activate the SAMP Translator mod, type the following command in the SA-MP chat: `/translate`
+Настройки, рабочие файлы, модели и журналы находятся в `SAMPTranslator` рядом с игрой, при отсутствии прав на запись — в `%LOCALAPPDATA%/SAMPTranslator`. В `startup.log` записываются профиль, путь вывода, размер буфера кадра и факты срабатывания перевода и наведения. Текст переписки туда не пишется. При сбое GPU проверьте `gpu.log`.
 
-Once activated, the mod will automatically start translating the supported in-game elements based on the selected language.
+## Разработка
 
-## Contributing
+[Сборка и проверки](docs/BUILD.md) · [Модели и установка](docs/MODELS.md) · [Лицензии](THIRD-PARTY.txt)
 
-Contributions to the SAMP Translator mod are welcome! If you have suggestions, bug reports, or want to add support for additional languages, feel free to submit a pull request or create an issue on the GitHub repository.
-
-## Disclaimer
-
-This project is not affiliated with the developers of SA-MP or the game Grand Theft Auto: San Andreas. Use this modification responsibly and adhere to the rules of the game server you are playing on. The developers are not responsible for any negative consequences resulting from the use of this mod.
+Ветка 2.0 использует Rust, x86-адаптер SA-MP и интерфейс ImGui на Direct3D 9. Файлы `samp-translator.lua`, `languages`, `dependencies` и `server` относятся к старой версии 1.9. Сборка ASI их не использует.

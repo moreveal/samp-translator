@@ -1,0 +1,258 @@
+//! Optional model lifecycle. Only the session thread owns services and selects routes.
+use crate::{
+    service::Service,
+    surfaces::{Reverse, invalidate_translations},
+    view::MODES,
+};
+use std::{
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    },
+    time::Instant,
+};
+static ACTION: AtomicU32 = AtomicU32::new(0);
+static VIEW: Mutex<[u32; 7]> = Mutex::new([0; 7]);
+#[unsafe(no_mangle)]
+extern "C" fn model_action(action: u32) {
+    ACTION.store(action, Relaxed);
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn model_info(out: *mut u32) {
+    let snapshot = VIEW.lock().map(|s| *s).unwrap_or_default();
+    unsafe { std::ptr::copy_nonoverlapping(snapshot.as_ptr(), out, 7) }
+}
+#[derive(Default)]
+pub struct Meter {
+    phase: AtomicU32,
+    done: AtomicU32,
+    total: AtomicU32,
+    pub latency: AtomicU32,
+    speed: Mutex<Option<(Instant, u32, f64)>>,
+}
+impl Meter {
+    pub fn update(&self, line: &str) {
+        let mut parts = line.split_whitespace();
+        let phase = match parts.next() {
+            Some("BYTES") => {
+                let mut num = || {
+                    parts
+                        .next()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or_default()
+                };
+                let (done, total) = (num(), num());
+                self.done.store(done, Relaxed);
+                self.total.store(total, Relaxed);
+                if let Ok(mut state) = self.speed.lock() {
+                    let (t, n, s) = state.get_or_insert((Instant::now(), done, 0.));
+                    let dt = t.elapsed().as_secs_f64();
+                    if dt > 1.0 {
+                        let sample = done.saturating_sub(*n) as f64 / dt;
+                        *s = if *s == 0. {
+                            sample
+                        } else {
+                            *s * 0.7 + sample * 0.3
+                        };
+                        *n = done;
+                        *t = Instant::now();
+                    }
+                }
+                2
+            }
+            Some("VERIFY" | "WARM") => 3,
+            Some("ERROR") => match parts.next() {
+                Some("driver") => 6,
+                Some("network") => 7,
+                Some("space") => 8,
+                Some("checksum") => 9,
+                Some("missing") => 10,
+                _ => 11,
+            },
+            _ => return,
+        };
+        self.phase.store(phase, Relaxed);
+    }
+}
+pub struct Manager {
+    pub pair: Option<(Service, Option<Reverse>)>,
+    meter: Arc<Meter>,
+    route: usize,
+    requested: bool,
+    allow: bool,
+    online: bool,
+    remaining: u32,
+}
+fn remaining(root: &Path) -> u32 {
+    let dir = root.join("models/madlad-v1");
+    let mut total = 0;
+    let mut archive = 0;
+    let mut unpack = false;
+    for l in include_str!("../../worker/gpu/files.txt").lines() {
+        let mut fields = l.split_whitespace();
+        let name = fields.next().unwrap();
+        let size = fields.next().unwrap().parse::<u32>().unwrap();
+        let have = dir
+            .join(name)
+            .metadata()
+            .is_ok_and(|m| m.len() == size as u64);
+        let bytes = if have {
+            0
+        } else {
+            size.saturating_sub(
+                dir.join(format!("{name}.part"))
+                    .metadata()
+                    .map_or(0, |m| m.len() as u32),
+            )
+        };
+        if name.ends_with(".zip") {
+            if unpack {
+                total += archive
+            }
+            archive = bytes;
+            unpack = false;
+        } else if fields.nth(1).unwrap().starts_with('@') {
+            unpack |= !have;
+        } else {
+            total += bytes;
+        }
+    }
+    total + if unpack { archive } else { 0 }
+}
+impl Manager {
+    pub fn new(root: &Path, demo: bool) -> Self {
+        let pref = if demo {
+            String::new()
+        } else {
+            std::fs::read_to_string(root.join("model.txt")).unwrap_or_default()
+        };
+        Self {
+            pair: None,
+            meter: Arc::default(),
+            route: 0,
+            requested: pref == "madlad" || pref == "install",
+            allow: pref == "install",
+            online: false,
+            remaining: remaining(root),
+        }
+    }
+    pub fn tick(&mut self, root: &Path, mode: usize, enabled: bool, demo: bool) -> bool {
+        let before = self.online;
+        let action = ACTION.swap(0, Relaxed);
+        let save = |s: &str| {
+            if !demo {
+                let _ = std::fs::write(root.join("model.txt"), s);
+            }
+        };
+        if action != 0 || mode != self.route || !enabled {
+            self.route = mode;
+            self.pair = None;
+            self.online = false;
+            if action != 0 {
+                self.requested = action == 1;
+                self.allow = self.requested;
+                self.meter = Arc::default();
+                if action == 2 {
+                    self.meter.phase.store(5, Relaxed);
+                }
+                self.remaining = remaining(root);
+                save(if self.allow { "install" } else { "fast" });
+            }
+        }
+        if self.requested && enabled && self.pair.is_none() {
+            self.meter = Arc::default();
+            self.meter.phase.store(1, Relaxed);
+            self.pair = Service::madlad(root.into(), MODES[mode].0, self.allow, self.meter.clone())
+                .map(|(a, b)| (a, Some(Reverse::shared(b))));
+        }
+        if self.requested && enabled {
+            if let Some((forward, back)) = &mut self.pair
+                && forward.poll()
+                && back.is_some()
+            {
+                if forward.ready && !self.online {
+                    self.online = true;
+                    self.allow = false;
+                    self.remaining = 0;
+                    self.meter.phase.store(4, Relaxed);
+                    save("madlad");
+                }
+            } else {
+                self.online = false;
+                self.requested = false;
+                self.pair = None;
+                self.remaining = remaining(root);
+                if self.meter.phase.load(Relaxed) < 6 {
+                    self.meter.phase.store(11, Relaxed);
+                }
+                save("fast");
+            }
+        }
+        let m = &self.meter;
+        let done = m.done.load(Relaxed);
+        let total = m.total.load(Relaxed);
+        let speed = m
+            .speed
+            .lock()
+            .ok()
+            .and_then(|v| v.map(|(_, _, s)| s as u32))
+            .unwrap_or(0);
+        let eta = total.saturating_sub(done).checked_div(speed).unwrap_or(0);
+        let phase = if enabled { m.phase.load(Relaxed) } else { 0 };
+        if let Ok(mut v) = VIEW.lock() {
+            *v = [
+                phase,
+                done,
+                total,
+                eta,
+                m.latency.load(Relaxed),
+                self.remaining,
+                speed,
+            ];
+        }
+        if before != self.online {
+            invalidate_translations();
+        }
+        self.online
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "explicit GPU hardware test"]
+    fn bidirectional() {
+        let Some(dir) = std::env::var_os("SAMP_GPU_TEST") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(dir);
+        let mut manager = Manager::new(&root, true);
+        model_action(1);
+        let start = Instant::now();
+        while !manager.tick(&root, 2, true, true) {
+            assert!(
+                start.elapsed().as_secs() < 90 && manager.requested,
+                "{:?}",
+                *VIEW.lock().unwrap()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(32));
+        }
+        let (a, b) = manager.pair.as_mut().unwrap();
+        let b = b.as_mut().unwrap().inner();
+        let src = "Где можно арендовать машину?";
+        let dst = "Where are you?";
+        a.request(src);
+        b.draft(dst);
+        while !a.cache.contains_key(src) || !b.cache.contains_key(dst) {
+            assert!(a.poll() && b.poll());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        println!("MADLAD {} / {}", a.cache[src], b.cache[dst]);
+        assert!(a.cache[src].contains("car") && b.cache[dst].contains("Где"));
+        model_action(3);
+        assert!(!manager.tick(&root, 2, true, true));
+        assert!(manager.pair.is_none());
+    }
+}
