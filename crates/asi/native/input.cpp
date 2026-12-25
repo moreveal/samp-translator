@@ -9,6 +9,7 @@ extern "C" bool outgoing(const char *, unsigned);
 extern "C" int outgoing_result(char *, unsigned);
 extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr);
 #include "room.inl"
+#include "world_text.inl"
 namespace {
 #include "routes.h"
 using Process = void(__thiscall *)(void *);

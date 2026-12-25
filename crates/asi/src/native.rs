@@ -93,6 +93,7 @@ unsafe extern "C" {
         samples: *const *const i8,
     );
     fn room_start() -> u32;
+    fn world_text_start() -> u32;
     fn st_check_editor() -> i32;
     fn st_demo(window: HWND, check: i32, image: *const u16) -> i32;
 }
@@ -249,7 +250,9 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
             }
             let room = unsafe { room_start() };
             log += &format!("Chat room capabilities: {room:#x}\n");
-            let flags = *flags | if room & 2 != 0 { 256 } else { 0 };
+            let world = unsafe { world_text_start() };
+            log += &format!("World text adapter capabilities: {world:#x}\n");
+            let flags = *flags | world | if room & 2 != 0 { 256 } else { 0 };
             let flags = flags | (AVAILABLE.load(Ordering::Acquire) & SCREEN_TEXT_OFF);
             AVAILABLE.store(flags, Ordering::Release);
             log += &format!("Active features: {flags:#x}\n");
@@ -570,6 +573,11 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     "DX9 sampling active",
                     "room renderer matched label",
                     "room renderer matched bubble",
+                    "reserved",
+                    "adapter observed label",
+                    "adapter observed bubble",
+                    "adapter drew translated label",
+                    "adapter drew translated bubble",
             ].iter().enumerate() {
                 if world & !recorded_world & (1 << i) != 0 {
                     let _ = writeln!(log, "world: {label}");

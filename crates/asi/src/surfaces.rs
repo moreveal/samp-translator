@@ -538,6 +538,29 @@ unsafe extern "C" fn surface_text(
     if len == 0 { 0 } else { wide | len }
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn world_text_utf8(
+    kind: u32, text: *const u8, len: u32, out: *mut u8, cap: u32, color: u32,
+) -> u32 {
+    if text.is_null() || out.is_null() || !(1..=4096).contains(&len) {
+        return 0;
+    }
+    let kind = match kind {
+        4 => Surface::Bubble,
+        8 => Surface::Label,
+        _ => return 0,
+    };
+    let bytes = unsafe { std::slice::from_raw_parts(text, len as usize) };
+    let Ok(source) = std::str::from_utf8(bytes) else { return 0 };
+    let Ok(mut q) = QUEUE.try_lock() else { return 0 };
+    if q.flags & kind as u32 == 0 { return 0; }
+    let Some(&(page, _)) = crate::view::PAGES.get(q.page as usize) else { return 0 };
+    let Ok(raw) = page.encode_display(source, 4096) else { return 0 };
+    let Some(result) = q.presentation(kind, &raw, color) else { return 0 };
+    if result == source || result.contains(['\n', '\r', '\t']) { return 0; }
+    unsafe { write_display(result.as_bytes(), out, cap) }
+}
+
 unsafe fn write_display(data: &[u8], out: *mut u8, cap: u32) -> u32 {
     if data.is_empty() || data.len() >= cap as usize || data.contains(&0) {
         return 0;

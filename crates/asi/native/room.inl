@@ -19,17 +19,18 @@ struct Method {
 constexpr Method methods[] = {
 #include "chat_layout.inl"
 };
-struct Layout {
-    void *entry[7]{};
+template <unsigned Count> struct Sites {
+    void *entry[Count]{};
     unsigned ambiguous = 0;
     unsigned bits() const {
         unsigned mask = 0;
-        for (unsigned i = 0; i < 7; ++i)
+        for (unsigned i = 0; i < Count; ++i)
             if (entry[i])
                 mask |= 1u << i;
         return mask & ~ambiguous;
     }
 };
+using Layout = Sites<7>;
 bool matches(const unsigned char *code, const Method &method) {
     auto next = std::begin(method.relocations);
     uint64_t digest = 14695981039346656037ULL;
@@ -44,7 +45,8 @@ bool matches(const unsigned char *code, const Method &method) {
     }
     return digest == method.digest;
 }
-bool identify(HMODULE image, Layout &out) {
+template <unsigned Count>
+bool findSites(HMODULE image, Sites<Count> &out, const Method (&patterns)[Count]) {
     auto base = reinterpret_cast<unsigned char *>(image);
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + reinterpret_cast<IMAGE_DOS_HEADER *>(base)->e_lfanew);
     auto section = IMAGE_FIRST_SECTION(nt);
@@ -72,8 +74,8 @@ bool identify(HMODULE image, Layout &out) {
             }
             if (code[pos] != 0x55 || code[pos + 1] != 0x8b || code[pos + 2] != 0xec)
                 continue;
-            for (unsigned j = 0; j < std::size(methods); ++j) {
-                if (methods[j].length > std::min(size, readableEnd) - pos || !matches(code + pos, methods[j]))
+            for (unsigned j = 0; j < Count; ++j) {
+                if (patterns[j].length > std::min(size, readableEnd) - pos || !matches(code + pos, patterns[j]))
                     continue;
                 if (out.entry[j])
                     out.ambiguous |= 1u << j;
@@ -83,6 +85,7 @@ bool identify(HMODULE image, Layout &out) {
     }
     return out.bits() != 0;
 }
+bool identify(HMODULE image, Layout &out) { return findSites(image, out, methods); }
 struct Text {
     union { char local[16]; const char *remote; };
     unsigned length, capacity;
