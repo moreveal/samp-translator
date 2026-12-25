@@ -7,9 +7,10 @@ struct DraftHint {
     int x = 0, y = 0, width = 0;
     ULONGLONG since = 0;
     bool dialog = false;
+    bool canEdit = true, canSubmit = true;
 };
 inline DraftHint hint;
-void updateDraft(const Frame &, bool);
+void updateDraft(const Frame &, bool, bool);
 void editDraft();
 void *inputCallback(unsigned);
 void afterChat();
@@ -20,7 +21,8 @@ inline std::string testedTranslation;
 void bindChatKeys(HWND);
 
 inline std::atomic<bool> settingsVisible{false};
-inline std::atomic<int> scrollDelta{0};
+int takeListWheel();
+void testListWheel(HWND);
 
 inline RECT editButton{};
 bool testEditClick(HWND);

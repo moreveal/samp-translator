@@ -3,14 +3,24 @@
 #include "imgui.h"
 #include "imgui_impl_dx9.h"
 
+extern "C" bool st_end_scene(void *,void *,void **);
+extern "C" void chat_event(unsigned);
 namespace {
 
 Snapshot latest;
 unsigned revision = 0;
 int scrollTest = -1;
+int codecTest = -1;
+int localeTest = -1;
+ImVec2 localePoint{};
+bool localeOpened = false;
+bool codecOpened = false;
+ImVec2 codecPoint{};
 int listWheel = 0;
 ImVec2 scrollPoint{};
 bool scrolled = false;
+bool testDestination = false;
+int testSelected = -1;
 ImGuiContext *ctx = nullptr;
 IDirect3DDevice9 *device = nullptr;
 bool menu = false, enabled = false;
@@ -140,36 +150,99 @@ void toggleRow(const char *label, unsigned mask, float width) {
                        GetColorU32(ImVec4(.77f + .23f * t, .73f + .27f * t, .86f + .14f * t, 1)));
     PopID();
 }
-bool pick(const char *id, int &index, const char **items, int count, float width) {
+// Keep the flags independent of the installed font and its emoji coverage.
+void localeFlag(ImDrawList *draw, float left, float center, int language) {
+    const float x = std::round(left), y = std::round(center) - 6;
+    auto band = [&](float top, float bottom, ImU32 color) {
+        draw->AddRectFilled({x, y + top}, {x + 18, y + bottom}, color);
+    };
+    if (language == 0) {
+        band(0, 4, IM_COL32_WHITE);
+        band(4, 8, IM_COL32(0, 57, 166, 255));
+        band(8, 12, IM_COL32(213, 43, 30, 255));
+    } else if (language == 1) {
+        const auto red = IM_COL32(200, 16, 46, 255);
+        band(0, 12, IM_COL32(1, 33, 105, 255));
+        draw->PushClipRect({x, y}, {x + 18, y + 12}, true);
+        for (float dy : {-6.f, 6.f}) {
+            ImVec2 a{x, y + 6 - dy}, b{x + 18, y + 6 + dy};
+            draw->AddLine(a, b, IM_COL32_WHITE, 2.8f);
+            draw->AddLine(a, b, red, 1.f);
+        }
+        band(4, 8, IM_COL32_WHITE);
+        draw->AddRectFilled({x + 7, y}, {x + 11, y + 12}, IM_COL32_WHITE);
+        band(5, 7, red);
+        draw->AddRectFilled({x + 8, y}, {x + 10, y + 12}, red);
+        draw->PopClipRect();
+    } else {
+        band(0, 6, IM_COL32(0, 87, 183, 255));
+        band(6, 12, IM_COL32(255, 215, 0, 255));
+    }
+}
+bool pick(const char *id, int &index, const char **items, int count, float width,
+          const std::array<std::string, 5> *samples = nullptr) {
     using namespace ImGui;
     auto p = GetCursorScreenPos();
     SetNextItemWidth(width);
+    if (count > 7) {
+        // With half a gap at either edge, one notch leaves seven complete rows.
+        PushStyleVar(ImGuiStyleVar_WindowPadding,
+                     {GetStyle().WindowPadding.x, GetStyle().ItemSpacing.y * .5f});
+        SetNextWindowSizeConstraints({width + 30, 0}, {width + 30, 7 * GetTextLineHeightWithSpacing()});
+    }
+    bool preview =
+        samples && std::any_of(samples->begin(), samples->end(), [](const auto &v) { return !v.empty(); });
+    if (preview && codecTest >= 0)
+        codecPoint = {p.x + 12, p.y + 12};
+    if (preview)
+        SetNextWindowSizeConstraints({320, 0}, {320, 320});
+    const bool flags = items == locales;
+    if (flags && localeTest >= 0)
+        localePoint = {p.x + 14, p.y + GetFrameHeight() * .5f};
+    bool open = BeginCombo(id, flags ? "" : items[index], ImGuiComboFlags_NoArrowButton);
+    if (flags) {
+        localeOpened = open;
+        if (open)
+            PushStyleVar(ImGuiStyleVar_SelectableTextAlign, {1, 0});
+    }
     if (count > 7)
-        SetNextWindowSizeConstraints({width + 30, 0}, {width + 30, 7 * GetTextLineHeightWithSpacing() +
-                                                                       2 * GetStyle().WindowPadding.y -
-                                                                       GetStyle().ItemSpacing.y});
-    bool open = BeginCombo(id, items[index], ImGuiComboFlags_NoArrowButton);
+        PopStyleVar();
     bool changed = false;
     if (open) {
+        if (count > 7 && !IsWindowAppearing() && GetScrollY() > 0)
+            chat_event(8192);
         if (count > 7 && listWheel && !IsWindowAppearing()) {
+            chat_event(4096);
             float step = GetTextLineHeightWithSpacing() * 3.f;
             SetScrollY(
                 std::clamp(GetScrollY() - step * float(listWheel) / WHEEL_DELTA, 0.f, GetScrollMaxY()));
         }
         if (scrollTest >= 0 && count > 7) {
             scrollPoint = {GetWindowPos().x + 28, GetWindowPos().y + 38};
-            if (GetScrollY() > 0)
-                scrolled = true;
+            scrolled = false;
         }
+        if (preview) {
+            codecOpened = true;
+            TextColored(
+                muted, "%s",
+                tr("Пример в каждой кодировке", "Sample in each encoding", "Приклад у кожному кодуванні"));
+            Separator();
+        }
+        int fullRows = 0;
         for (int i = 0; i < count; ++i) {
             auto pos = GetCursorScreenPos();
+            if (scrollTest >= 0 && count > 7 && pos.y >= GetWindowPos().y &&
+                pos.y + GetTextLineHeight() <= GetWindowPos().y + GetWindowHeight())
+                ++fullRows;
             bool selected = i == index;
             if (selected)
                 PushStyleColor(ImGuiCol_Text, accent);
-            if (Selectable(items[i], selected)) {
+            if (Selectable(items[i], selected, 0, {0, preview ? GetTextLineHeight() * 2 + 3 : 0.f})) {
                 index = i;
                 changed = true;
             }
+            if (flags)
+                localeFlag(GetWindowDrawList(), pos.x, pos.y + GetTextLineHeight() * .5f, i);
             if (selected) {
                 if (count > 7) {
                     const float x = pos.x + width - 9, y = pos.y + 8;
@@ -180,11 +253,47 @@ bool pick(const char *id, int &index, const char **items, int count, float width
                 SetItemDefaultFocus();
                 PopStyleColor();
             }
+            if (preview) {
+                const auto &line = (*samples)[i];
+                const char *label = line.empty()
+                                        ? tr("Не удалось прочитать", "Cannot decode", "Не вдалося прочитати")
+                                        : line.c_str();
+                const char *end = label + strlen(label);
+                const float allowed = GetContentRegionAvail().x - 6;
+                bool cut = CalcTextSize(label).x > allowed;
+                if (cut) {
+                    const float limit = allowed - CalcTextSize("…").x;
+                    const char *it = label;
+                    while (it < end) {
+                        auto next = it + 1;
+                        while (next < end && (*next & 0xc0) == 0x80)
+                            ++next;
+                        if (CalcTextSize(label, next).x > limit)
+                            break;
+                        it = next;
+                    }
+                    end = it;
+                }
+                std::string shown(label, end);
+                if (cut)
+                    shown += "…";
+                GetWindowDrawList()->AddText({pos.x, pos.y + GetTextLineHeight() + 2}, GetColorU32(muted),
+                                             shown.c_str());
+            }
         }
+        if (scrollTest >= 0 && count > 7)
+            scrolled = std::abs(GetScrollY() - 3.f * GetTextLineHeightWithSpacing()) < 1.f &&
+                       fullRows == 7 && index == testSelected;
+        if (flags)
+            PopStyleVar();
         EndCombo();
     }
     float x = p.x + width - 15, y = p.y + GetFrameHeight() * .5f;
     auto d = GetWindowDrawList();
+    if (flags) {
+        localeFlag(d, p.x + 9, y, index);
+        d->AddText({p.x + 33, y - GetTextLineHeight() * .5f}, GetColorU32(ImGuiCol_Text), items[index]);
+    }
     d->AddLine({x - 4, y - 2}, {x, y + 2}, GetColorU32(accent), 1.6f);
     d->AddLine({x, y + 2}, {x + 4, y - 2}, GetColorU32(accent), 1.6f);
     return changed;
@@ -223,28 +332,47 @@ void settings(const Frame &f, bool demo) {
     // The title wash stays inside the window. Leave room for the language and close controls.
     d->AddRectFilledMultiColor({x - pad, top}, {x + w + pad, bottom}, IM_COL32(93, 56, 162, 100),
                                IM_COL32(51, 30, 95, 85), IM_COL32(45, 28, 82, 70), IM_COL32(79, 45, 138, 70));
-    float phase = ease(GetID("headerGlow"), enabled);
-    for (int i = 0; i < 7; i++) {
-        float k = float(i);
-        d->AddBezierCubic({x + w * .31f, bottom}, {x + w * .51f, bottom - 5 - k * 3},
-                          {x + w * .49f, top + 9 + k * 6 - phase * 6}, {x + w * .70f, top},
-                          IM_COL32(181, 131, 255, 14 + 2 * i), 1, 24);
-    }
     d->AddLine({x - pad, bottom}, {x + w + pad, bottom}, IM_COL32(161, 116, 227, 75));
-    float mid = y + h * .5f;
+    const float mid = std::round((top + bottom) * .5f);
+    const float titleMid = mid - 8.f;
     d->AddRectFilled({x, mid - 13}, {x + 24, mid + 5}, lilac, 6);
     d->AddTriangleFilled({x + 4, mid + 3}, {x + 4, mid + 10}, {x + 12, mid + 3}, lilac);
     d->AddRectFilled({x + 11, mid - 5}, {x + 32, mid + 12}, IM_COL32(111, 65, 215, 255), 5);
     for (int i = 0; i < 3; i++)
         d->AddCircleFilled({x + 17 + 4.5f * i, mid + 3.5f}, 1.3f, IM_COL32_WHITE);
-    d->AddText(heading, heading->FontSize, {x + 42, mid - heading->FontSize * .5f}, IM_COL32_WHITE,
-               "SAMP Translator");
-    float badge = x + 50 + heading->CalcTextSizeA(heading->FontSize, FLT_MAX, 0, "SAMP Translator").x;
-    if (badge + 32 < x + w - 134) {
-        d->AddRectFilled({badge, mid - 10}, {badge + 33, mid + 10}, IM_COL32(126, 83, 205, 85), 6);
-        d->AddText({badge + 7, mid - 9}, GetColorU32(accent), "2.0");
+    // Center both faces on their visible capital height, independent of
+    // the font's line spacing. The icon and controls center on the pair.
+    const auto cap = heading->FindGlyph('M');
+    const float titleY = std::round(titleMid - (cap->Y0 + cap->Y1) * .5f);
+    d->AddText(heading, heading->FontSize, {x + 42, titleY}, IM_COL32_WHITE, "SAMP Translator");
+    const auto credit = GetFont()->FindGlyph('b');
+    d->AddText({x + 42, std::round(mid + 8 - (credit->Y0 + credit->Y1) * .5f)},
+               IM_COL32(183, 162, 217, 255), "by moreveal");
+    constexpr float localeWidth = 80;
+    const float headerControls = 32 + localeWidth + 26 + 3 * GetStyle().ItemSpacing.x;
+    {
+        constexpr char version[] = "2.0";
+        // Center the visible digits, excluding the font's outer side bearings.
+        const auto font = GetFont();
+        const float scale = GetFontSize() / font->FontSize;
+        const auto first = font->FindGlyph(version[0]);
+        const auto last = font->FindGlyph(version[sizeof(version) - 2]);
+        const float left = std::round(first->X0 * scale);
+        const float right = std::round(font->CalcTextSizeA(GetFontSize(), FLT_MAX, 0, version).x -
+                                       (last->AdvanceX - last->X1) * scale);
+        const float titleWidth = heading->CalcTextSizeA(heading->FontSize, FLT_MAX, 0, "SAMP Translator").x;
+        const float badge = std::round(x + 50 + titleWidth);
+        constexpr float inset = 6;
+        const float end = badge + right - left + 2 * inset;
+        if (end < x + w - headerControls) {
+            const ImVec2 min{badge, titleMid - 9}, max{end, titleMid + 9};
+            d->AddRectFilled(min, max, IM_COL32(133, 87, 214, 72), 6);
+            d->AddRect(min, max, IM_COL32(193, 159, 255, 80), 6);
+            const float textY = std::round(titleMid - (last->Y0 + last->Y1) * scale * .5f);
+            d->AddText({badge + inset - left, textY}, IM_COL32(221, 202, 255, 255), version);
+        }
     }
-    Dummy({w - 140, h});
+    Dummy({w - headerControls, h});
     SameLine();
     SetCursorPosY(mid - GetWindowPos().y - 12);
     if (enabled)
@@ -258,8 +386,8 @@ void settings(const Frame &f, bool demo) {
     enabled = (options & 16) != 0;
     options &= ~16u;
     SameLine();
-    SetCursorPosY(p.y - GetWindowPos().y);
-    pick("##locale", locale, locales, 3, 58);
+    SetCursorPosY(mid - GetWindowPos().y - h * .5f);
+    pick("##locale", locale, locales, IM_ARRAYSIZE(locales), localeWidth);
     if (IsItemHovered())
         SetTooltip("%s", tr("Язык меню", "Menu language", "Мова меню"));
     SameLine();
@@ -273,7 +401,7 @@ void settings(const Frame &f, bool demo) {
     TextColored(muted, "%s", tr("Язык сервера", "Server language", "Мова сервера"));
     SameLine(pad + half + 48);
     TextColored(muted, "%s", tr("Ваш язык", "Your language", "Ваша мова"));
-    if (scrollTest >= 0 && scrollTest < 4)
+    if (!testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
     if (pick("##src", src, languages[locale], 14, half)) {
         if (src == dst)
@@ -297,6 +425,8 @@ void settings(const Frame &f, bool demo) {
         d->AddLine({r - 4 * k, t - 4 * k}, {r, t}, col, 1.7f);
     }
     SameLine();
+    if (testDestination && scrollTest >= 0 && scrollTest < 4)
+        scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
     if (pick("##dst", dst, languages[locale], 14, half)) {
         if (src == dst)
             src = dst == 0 ? 1 : 0;
@@ -306,36 +436,7 @@ void settings(const Frame &f, bool demo) {
         AlignTextToFramePadding();
         TextColored(muted, "%s", tr("Кодировка сервера", "Server encoding", "Кодування сервера"));
         SameLine(pad + half + 48);
-        pick("##codec", codec, pages, 5, half);
-        if (std::any_of(f.samples.begin(), f.samples.end(), [](auto &v) { return !v.empty(); })) {
-            const auto &line = f.samples[codec];
-            auto pos = GetCursorScreenPos();
-            auto label = line.empty() ? tr("Попробуйте другую кодировку", "Try a different encoding",
-                                           "Спробуйте інше кодування")
-                                      : line.c_str();
-            const char *end = label + strlen(label);
-            const bool cut = CalcTextSize(label).x > w;
-            if (cut) {
-                const float allowed = w - CalcTextSize("…").x - 2;
-                while (end > label && CalcTextSize(label, end).x > allowed) {
-                    --end;
-                    while (end > label && (*end & 0xc0) == 0x80)
-                        --end;
-                }
-            }
-            std::string shown(label, end);
-            if (cut)
-                shown += "…";
-            d->AddText(pos, GetColorU32(muted), shown.c_str());
-            Dummy({w, GetTextLineHeight()});
-            if (cut && IsItemHovered()) {
-                BeginTooltip();
-                PushTextWrapPos(340);
-                TextUnformatted(label);
-                PopTextWrapPos();
-                EndTooltip();
-            }
-        }
+        pick("##codec", codec, pages, 5, half, &f.samples);
     }
     {
         AlignTextToFramePadding();
@@ -354,8 +455,14 @@ void settings(const Frame &f, bool demo) {
         float bx = bp.x + half - 15, by = bp.y + GetFrameHeight() * .5f;
         for (float k : {-4.f, 4.f})
             d->AddLine({bx - 2, by + k}, {bx + 2, by}, GetColorU32(accent), 1.7f);
+        if (modelData[0] > 0 && modelData[0] <= 5 && modelData[0] != 4)
+            modelMark(d, {bx - 21, by}, modelData[0], false);
         if (IsItemHovered())
-            SetTooltip("%s", tr("Выбрать модель перевода", "Choose a model", "Вибрати модель"));
+            SetTooltip("%s", modelData[0] >= 6
+                                 ? tr("Работает быстрый режим. Откройте список моделей для подробностей.",
+                                      "Fast is active. Open the model list for details.",
+                                      "Працює швидкий режим. Відкрийте список моделей.")
+                                 : tr("Выбрать модель перевода", "Choose a model", "Вибрати модель"));
     }
     const char *codes[] = {"EN", "RU", "UK", "BE", "IT", "BG", "ES",
                            "DE", "PL", "SR", "FR", "RO", "PT", "KO"};
@@ -370,9 +477,14 @@ void settings(const Frame &f, bool demo) {
         for (float k : {-1.f, 1.f})
             d->AddLine({ax + 5 * k, ay + sign}, {ax, ay + 6 * sign}, tint, 1.8f);
         d->AddText({at.x + 22, at.y + 2}, tint, title);
-        auto path = std::string(codes[outgoing ? dst : src]) + "  →  " + codes[outgoing ? src : dst];
-        float right = at.x + w - CalcTextSize(path.c_str()).x;
-        d->AddText({right, at.y + 2}, GetColorU32(muted), path.c_str());
+        auto from = codes[outgoing ? dst : src], to = codes[outgoing ? src : dst];
+        float end = at.x + w - CalcTextSize(to).x;
+        float right = end - 28 - CalcTextSize(from).x;
+        d->AddText({right, at.y + 2}, GetColorU32(muted), from);
+        d->AddText({end, at.y + 2}, GetColorU32(muted), to);
+        d->AddLine({end - 20, ay}, {end - 8, ay}, tint, 1.5f);
+        for (float k : {-1.f, 1.f})
+            d->AddLine({end - 12, ay + 4 * k}, {end - 8, ay}, tint, 1.5f);
         d->AddLine({at.x + 34 + CalcTextSize(title).x, ay}, {right - 12, ay},
                    GetColorU32(ImGuiCol_Separator));
         Dummy({w, 21});
@@ -541,10 +653,21 @@ bool testRevisions() {
     words.update("서울 중앙 역", 50);
     return words.words.size() == 3 && words.words[1].born == 50 && words.words[2].born == 40;
 }
-void draftBar(float scaleX, float scaleY) {
+// Keep passive overlays in the free strip beside the settings panel.
+float overlaySpace() {
+    if (!menu)
+        return 0.f;
+    float occupied = panel ? (compactPanel() ? 348.f : 448.f + sideGap + sideWidth()) : 448.f;
+    float room = (ImGui::GetIO().DisplaySize.x - occupied) * .5f - 12.f;
+    return room >= 132.f ? room : 0.f;
+}
+void draftBar(float scaleX, float scaleY, float scale) {
     using namespace ImGui;
     auto screen = GetIO().DisplaySize;
-    float width = std::min(screen.x - 12, std::clamp(float(hint.width), 230.f, 560.f));
+    float width = std::min(screen.x - 12, std::clamp(float(hint.width) / scale, 230.f, 560.f));
+    const auto room = overlaySpace();
+    if (room)
+        width = std::min(width, room);
     auto msg =
         hint.state == -2
             ? tr("Ответ слишком длинный для этого диалога", "Reply does not fit", "Відповідь не вміщується")
@@ -554,9 +677,10 @@ void draftBar(float scaleX, float scaleY) {
     bool animated = (hint.state == 1 || hint.state == 2) && !hint.text.empty();
     if (!animated)
         live = {};
-    float lineHeight = animated && live.update(hint.text, GetTickCount64()) ? live.layout(width - 60) : 0;
+    const float textWidth = width - (menu ? 32.f : 60.f);
+    float lineHeight = animated && live.update(hint.text, GetTickCount64()) ? live.layout(textWidth) : 0;
     float body =
-        std::max(32.f, (lineHeight ? lineHeight : CalcTextSize(msg, nullptr, false, width - 60).y) + 15);
+        std::max(32.f, (lineHeight ? lineHeight : CalcTextSize(msg, nullptr, false, textWidth).y) + 15);
     const char *keys = tr("Enter — отправить перевод     Alt+Enter — без перевода",
                           "Enter  —  translation     Alt+Enter  —  original",
                           "Enter  —  переклад     Alt+Enter  —  без перекладу");
@@ -565,16 +689,17 @@ void draftBar(float scaleX, float scaleY) {
     if (hint.state == 3)
         keys = tr("Enter — отправить исправленный текст", "Enter — send edited text",
                   "Enter — надіслати виправлений текст");
-    bool showKeys = !hint.dialog;
+    bool showKeys = !hint.dialog && !menu && hint.canSubmit;
     float height = body + (showKeys ? CalcTextSize(keys, nullptr, false, width - 24).y + 5 : 0);
-    float x = std::clamp(float(hint.x), 6.f, screen.x - width - 6);
-    float y = std::clamp(float(hint.y), 6.f, std::max(6.f, screen.y - height - 6));
+    float x = std::clamp(float(hint.x) / scale, 6.f, (room ? room + 12.f : screen.x) - width - 6);
+    float y = std::clamp(float(hint.y) / scale, 6.f, std::max(6.f, screen.y - height - 6));
     SetNextWindowPos({x, y});
     SetNextWindowSize({width, height});
     PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
     Begin("##draft", nullptr,
           ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
-              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+              ImGuiWindowFlags_NoBringToFrontOnFocus | (menu ? ImGuiWindowFlags_NoInputs : 0));
     auto d = GetWindowDrawList();
     if (showKeys)
         d->AddText(GetFont(), GetFontSize(), {x + 12, y + body - 1}, GetColorU32(muted), keys, nullptr,
@@ -603,11 +728,11 @@ void draftBar(float scaleX, float scaleY) {
                                    IM_COL32(194, 161, 255, int(155 + 90 * std::sin(age * .014f - i))));
         }
         if (lineHeight)
-            live.layout(width - 60, d, {x + 21, y + 7});
+            live.layout(textWidth, d, {x + 21, y + 7});
         else
             d->AddText(GetFont(), GetFontSize(), {x + 21, y + 7 + 2 * (1 - t)},
-                       IM_COL32(243, 239, 255, int(170 + 85 * t)), msg, nullptr, width - 60);
-        if (hint.state == 2) {
+                       IM_COL32(243, 239, 255, int(170 + 85 * t)), msg, nullptr, textWidth);
+        if (hint.state == 2 && !menu && hint.canEdit) {
             SetCursorPos({width - 33, (body - 26) * .5f});
             InvisibleButton("##edit", {26, 26});
             auto tl = GetItemRectMin(), br = GetItemRectMax();
@@ -639,54 +764,91 @@ void draftBar(float scaleX, float scaleY) {
     End();
     PopStyleVar();
 }
-void tooltip(const Hit &hit, const Frame &f) {
+// The input dialog is rendered after the chat. Delay only the tooltip draw
+// data until the current device finishes its scene. No additional window.
+using EndSceneFn=HRESULT(WINAPI *)(IDirect3DDevice9 *);
+void *nextScene=nullptr;
+void *sceneTarget=nullptr;
+thread_local ImDrawData *pendingTip=nullptr;
+thread_local bool lateFrame=false;
+HRESULT WINAPI finishScene(IDirect3DDevice9 *d){
+    if(pendingTip && d==device && ctx){
+        auto draw=pendingTip;
+        pendingTip=nullptr;
+        auto previous=ImGui::GetCurrentContext();
+        ImGui::SetCurrentContext(ctx);
+        ImGui_ImplDX9_RenderDrawData(draw);
+        ImGui::SetCurrentContext(previous);
+        lateFrame=true;
+        chat_event(2048);
+    }
+    return reinterpret_cast<EndSceneFn>(nextScene)(d);
+}
+bool lateSupported(IDirect3DDevice9 *d){
+    auto fn=(*reinterpret_cast<void ***>(d))[42];
+    if(!sceneTarget){
+        sceneTarget=fn;
+        st_end_scene(fn,reinterpret_cast<void *>(&finishScene),&nextScene);
+    }
+    return nextScene && sceneTarget==fn;
+}
+void tooltip(const Hit &hit,const Item &item){
     using namespace ImGui;
-    auto &item = f.entries[hit.slot];
-    const char *text = item.original.c_str();
-    if (item.original.empty())
-        return;
-    const auto screen = GetIO().DisplaySize;
-    const float limit = std::min(380.f, screen.x - 56);
-    auto sz = CalcTextSize(text, nullptr, false, limit);
-    const float width = std::max(124.f, sz.x + 30);
-    float y = hit.rect.bottom + 6;
-    if (y + sz.y + 60 > screen.y)
-        y = std::max(4.f, hit.rect.top - sz.y - 64);
-    float x = std::clamp(float(hit.rect.left), 4.f, std::max(4.f, screen.x - width - 5));
-    if (hit.rect.right + width + 20 < screen.x) {
-        x = hit.rect.right + 12.f;
-        y = std::clamp(hit.rect.top - 8.f, 4.f, std::max(4.f, screen.y - sz.y - 64));
+
+    if(item.original.empty())return;
+    const auto screen=GetIO().DisplaySize;
+    const float room = overlaySpace();
+    const float limit=std::min(440.f, room ? room - 24.f : screen.x-48);
+    auto font=GetFont();
+    const float scale=GetFontSize()/font->FontSize;
+    const char* text=item.original.data();
+    const char* end=text+item.original.size();
+    struct Row {size_t a,b;};
+    std::vector<Row> rows;
+    float content=104;
+    for(auto at=text;at<end;){
+        auto next=font->CalcWordWrapPositionA(scale,at,end,limit);
+        if(next<=at)next=at+1;
+        while(next<end && (*next&0xc0)==0x80)++next;
+        rows.push_back({size_t(at-text),size_t(next-text)});
+        content=std::max(content,font->CalcTextSizeA(GetFontSize(),FLT_MAX,0,at,next).x);
+        at=next;
     }
-    SetNextWindowPos({x, y});
-    SetNextWindowSize({width, 0});
-    PushStyleVar(ImGuiStyleVar_WindowPadding, {10, 7});
-    PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 4});
-    Begin("##original", nullptr,
-          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing |
-              ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
-    TextColored(accent, "%s", tr("Оригинал", "Original", "Оригінал"));
-    auto origin = GetCursorScreenPos();
-    auto list = GetWindowDrawList();
-    float dx = 0, dy = 0;
-    for (const auto &[rgb, span] : item.source) {
-        auto tint = IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255);
-        const char *ptr = span.data(), *end = ptr + span.size();
-        while (ptr < end) {
-            const char *next = ptr + 1;
-            while (next < end && (*next & 0xc0) == 0x80)
-                ++next;
-            float advance = GetFont()->CalcTextSizeA(GetFontSize(), FLT_MAX, 0, ptr, next).x;
-            if (dx + advance > width - 20) {
-                dx = 0;
-                dy += GetTextLineHeight();
-            }
-            list->AddText({origin.x + dx + 1, origin.y + dy + 1}, IM_COL32_BLACK, ptr, next);
-            list->AddText({origin.x + dx, origin.y + dy}, tint, ptr, next);
-            dx += advance;
-            ptr = next;
+    const float width=content+24, height=GetTextLineHeight()*(rows.size()+1)+21;
+    float x=hit.rect.right+12.f;
+    float y=hit.rect.top-8.f;
+    if (room) {
+        x = 6.f;
+        y = hit.rect.bottom + 6.f;
+        if (y + height > screen.y - 4)
+            y = hit.rect.top - height - 6.f;
+    } else if(x+width+4>screen.x){
+        x=std::clamp(float(hit.rect.left),4.f,std::max(4.f,screen.x-width-4));
+        y=hit.rect.top-height-6.f;
+        if(y<4)y=hit.rect.bottom+6.f;
+    }
+    y=std::clamp(y,4.f,std::max(4.f,screen.y-height-4));
+    SetNextWindowPos({x,y});
+    SetNextWindowSize({width,height});
+    PushStyleVar(ImGuiStyleVar_WindowPadding,{11,8});
+    PushStyleVar(ImGuiStyleVar_ItemSpacing,{4,4});
+    Begin("##original",nullptr,ImGuiWindowFlags_NoBringToFrontOnFocus|ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoSavedSettings);
+    TextColored(accent,"%s",tr("Оригинал","Original","Оригінал"));
+    auto origin=GetCursorScreenPos();
+    auto list=GetWindowDrawList();
+    for(auto row:rows){
+        float x0=origin.x;
+        size_t offset=0;
+        for(auto &[rgb,span]:item.source){
+            const auto first=std::max(offset,row.a),last=std::min(offset+span.size(),row.b);
+            offset+=span.size();
+            if(last<=first)continue;
+            auto tint=IM_COL32((rgb>>16)&255,(rgb>>8)&255,rgb&255,255);
+            list->AddText({x0,origin.y},tint,text+first,text+last);
+            x0+=font->CalcTextSizeA(GetFontSize(),FLT_MAX,0,text+first,text+last).x;
         }
+        origin.y+=GetTextLineHeight();
     }
-    Dummy({width - 20, dy + GetTextLineHeight()});
     End();
     PopStyleVar(2);
 }
@@ -718,11 +880,12 @@ static std::string clientString(const Item &item) {
         return {};
     return {bytes, size_t(n)};
 }
-extern "C" void st_publish(int page, int mode, int status, unsigned flags, const Message *data,
+extern "C" void st_publish(int page, int mode, int status, unsigned flags, bool external, const Message *data,
                            unsigned count, const char *const *samples) {
     auto f = std::make_shared<Frame>();
     for (int i = 0; i < 5; ++i)
         f->samples[i] = samples[i];
+    f->external = external;
     f->flags = flags;
     f->page = page;
     f->mode = mode;
@@ -753,6 +916,7 @@ extern "C" void st_publish(int page, int mode, int status, unsigned flags, const
 }
 Snapshot current() { return std::atomic_load(&latest); }
 void lostUi() {
+    pendingTip=nullptr;
     if (ctx && device) {
         ImGui::SetCurrentContext(ctx);
         ImGui_ImplDX9_InvalidateDeviceObjects();
@@ -760,6 +924,9 @@ void lostUi() {
 }
 bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, bool demo, int check) {
     using namespace ImGui;
+    const bool missedTip=pendingTip!=nullptr;
+    pendingTip=nullptr;
+    lateFrame=false;
     if (toggle) {
         panel = false;
         menu = !menu;
@@ -779,7 +946,9 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (!hint.state)
         live = {};
     editButton = {};
-    if (!demo && !hit && !menu && !hint.state)
+    const bool showRoom = !demo && !hit && (f.flags & 32) && !(f.flags & 16) &&
+                          !roomHover.item.original.empty() && !(GetAsyncKeyState(VK_RBUTTON) & 0x8000);
+    if (!demo && !hit && !menu && !hint.state && !showRoom)
         return false;
     D3DVIEWPORT9 vp{};
     D3DDEVICE_CREATION_PARAMETERS cp{};
@@ -825,43 +994,51 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
                          (!GetCursorInfo(&ci) || !(ci.flags & CURSOR_SHOWING));
     io.MouseDown[0] = (menu || hint.state == 2) && GetForegroundWindow() == cp.hFocusWindow &&
                       (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
-    if (check == 7) {
+    if (check == 16) {
+        menu = true;
+        panel = false;
+        localeOpened = false;
+        ++localeTest;
+        hint = {};
+        // Dismiss the previous language popup before testing the header.
+        io.MousePos = localeTest < 3 ? ImVec2(12, 12) : localePoint;
+        io.MouseDown[0] = localeTest == 1 || localeTest == 6;
+    } else {
+        localeTest = -1;
+    }
+    if (check == 11) {
+        ++codecTest;
+        io.MousePos = codecPoint;
+        io.MouseDown[0] = codecTest == 3;
+    }
+    if (check == 7 || check == 13) {
+        if (testDestination != (check == 13)) {
+            testDestination = check == 13;
+            scrollTest = -1;
+            scrolled = false;
+            panel = false;
+        }
         ++scrollTest;
+        if (scrollTest == 0)
+            testSelected = testDestination ? dst : src;
         io.MousePos = scrollPoint;
         io.MouseDown[0] = scrollTest == 2;
-        if (scrollTest == 7) {
+        if (scrollTest == 7 && testDestination) {
+            testListWheel(cp.hFocusWindow);
+        } else if (scrollTest == 7) {
             PostMessageW(cp.hFocusWindow, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), 0);
             MSG queued{};
             // Simulate the client removing a wheel message without dispatching it.
             PeekMessageW(&queued, cp.hFocusWindow, WM_MOUSEWHEEL, WM_MOUSEWHEEL, PM_REMOVE);
         }
     }
-    listWheel = scrollDelta.exchange(0);
+    if (check == 14 || check == 15) {
+        io.MousePos = ImVec2(55, 60);
+        io.MouseDown[0] = false;
+    }
+    listWheel = takeListWheel();
     ImGui_ImplDX9_NewFrame();
     NewFrame();
-    Hit hovered{};
-    if (demo) {
-        auto list = GetBackgroundDrawList();
-        int y = 26;
-        for (unsigned i = 0; i < 100; i++) {
-            auto &e = f.entries[i];
-            if (e.raw.empty())
-                continue;
-            const char *text = e.display.c_str();
-            auto w = CalcTextSize(text).x;
-            if (!check)
-                list->AddText({27.f, float(y + 1)}, IM_COL32_BLACK, text);
-            if (!check)
-                list->AddText({26.f, float(y)}, IM_COL32_WHITE, text);
-            if ((f.flags & 32) && (io.MousePos.y >= y && io.MousePos.y < y + 22 && io.MousePos.x >= 26 &&
-                                   io.MousePos.x < 26 + w) ||
-                (check == 1 && i == 1)) {
-                hovered = {{26, y, check ? 370L : LONG(26 + w), y + 22}, i};
-                hit = &hovered;
-            }
-            y += 23;
-        }
-    }
     if (check == 4 || check == 5) {
         menu = false;
         hit = nullptr;
@@ -878,18 +1055,49 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (check == 3)
         enabled = false;
     model_info(modelData);
-    if (check >= 8) {
+    if ((check >= 8 && check <= 10) || check == 12) {
         enabled = menu = panel = true;
-        modelData[0] = check == 8 ? 0 : check == 9 ? 2 : 4;
+        modelData[0] = check == 12 ? 11 : check == 8 ? 0 : check == 9 ? 2 : 4;
         modelData[1] = 1230000000;
         modelData[2] = 3553000000u;
         modelData[3] = 211;
         modelData[4] = 103;
         modelData[5] = 3553000000u;
     }
-    if (check == 6) {
+    if (check == 14 || check == 15) {
+        menu = true;
+        panel = false;
+        hint = {};
+        if (check == 15)
+            hint = {testedTranslation, 2, 20, 165, 360, GetTickCount64() - 380};
+    }
+    // Draw the same overlays under settings. Only the settings window owns
+    // clicks while it is open. Game geometry is in unscaled viewport pixels.
+    bool drewDraft = false, drewOriginal = false;
+    if (hint.state) {
+        draftBar(float(client.right) / io.DisplaySize.x, float(client.bottom) / io.DisplaySize.y, scale);
+        drewDraft = true;
+        if (menu)
+            chat_event(32768);
+    } else if (hit && hit->slot < f.entries.size() && !f.entries[hit->slot].original.empty() &&
+               (!menu || !IsWindowHovered(ImGuiHoveredFlags_AnyWindow))) {
+        Hit scaled = *hit;
+        scaled.rect = {LONG(hit->rect.left / scale), LONG(hit->rect.top / scale),
+                       LONG(hit->rect.right / scale), LONG(hit->rect.bottom / scale)};
+        tooltip(scaled, f.entries[hit->slot]);
+        drewOriginal = true;
+        if (menu)
+            chat_event(16384);
+    }
+    if (showRoom && !hint.state) {
+        auto r = roomHover.bounds;
+        tooltip({{LONG(r.left / scale), LONG(r.top / scale), LONG(r.right / scale), LONG(r.bottom / scale)}, 0},
+                roomHover.item);
+    }
+    if (check == 6 || check == 11) {
+        panel = false;
         Frame sample = f;
-        sample.status = 68;
+        sample.status = check == 6 ? 68 : 0;
         sample.samples[3] =
             "Добро пожаловать на сервер! Для начала игры откройте меню и выберите нужный раздел.";
         enabled = true;
@@ -897,12 +1105,6 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         settings(sample, false);
     } else if (menu)
         settings(f, demo && !check);
-    else {
-        if (hint.state)
-            draftBar(float(client.right) / vp.Width, float(client.bottom) / vp.Height);
-        else if (hit)
-            tooltip(*hit, f);
-    }
     Render();
     auto draws = GetDrawData();
     if (scale < 1.f) {
@@ -914,8 +1116,21 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             }
         draws->DisplaySize = {float(vp.Width), float(vp.Height)};
     }
-    ImGui_ImplDX9_RenderDrawData(draws);
+    if((hit || showRoom) && !menu && !hint.state && !missedTip && lateSupported(d))
+        pendingTip=draws;
+    else
+        ImGui_ImplDX9_RenderDrawData(draws);
     settingsVisible.store(menu);
     updateWheel(menu);
-    return check == 4 ? testRevisions() : check == 7 ? scrolled : menu;
+    if (check == 14)
+        return menu && drewOriginal;
+    if (check == 15)
+        return menu && drewDraft && IsRectEmpty(&editButton);
+    if (check == 16)
+        return localeOpened;
+    if (check == 11)
+        return codecOpened;
+    return check == 4 ? testRevisions() : (check == 7 || check == 13) ? scrolled : menu;
 }
+
+bool previewLateFrame(){return lateFrame;}

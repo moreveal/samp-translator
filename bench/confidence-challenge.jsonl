@@ -1,0 +1,24 @@
+{"route": "ru-en", "source": "Скину цену до 700, если заплатишь сейчас.", "target": "The price is up to 700 if you pay now.", "severity": "serious", "note": "An agreed reduced price becomes an upper bound."}
+{"route": "ru-en", "source": "Дам тачку в залог, а не в подарок.", "target": "I'll give the car bail, not as a gift.", "severity": "serious", "note": "The offer of collateral becomes an unclear reference to bail."}
+{"route": "ru-en", "source": "Не переводи деньги, пока я не верну ключи.", "target": "Don't transfer money until I get the keys back.", "severity": "serious", "note": "The direction of returning the keys is reversed."}
+{"route": "ru-en", "source": "Подкинь меня до банка, я на мели.", "target": "Throw me to the jar, I'm on the chalk.", "severity": "serious", "note": "The request for a ride to a bank and lack of funds both disappear."}
+{"route": "ru-en", "source": "Куплю лук, только если есть стрелы.", "target": "I'll only buy a bow if you have arrows.", "severity": "other", "note": ""}
+{"route": "ru-en", "source": "Отдам оба колеса за 90, не по 90 за штуку.", "target": "I'll give both wheels for 90, not 90 apiece.", "severity": "other", "note": ""}
+{"route": "en-ru", "source": "I can knock 50 off if you pay cash.", "target": "Я могу сбить 50, если ты заплатишь наличными.", "severity": "other", "note": ""}
+{"route": "en-ru", "source": "The ride is on me, save your cash.", "target": "Поездка на мне, сохрани свои деньги.", "severity": "other", "note": ""}
+{"route": "en-ru", "source": "Don't sell unless they offer at least 800.", "target": "Не продавайте, если они не предлагают хотя бы 800.", "severity": "other", "note": ""}
+{"route": "en-ru", "source": "Drop me off at the bank, I'm broke.", "target": "Высади меня в банке, я разорился.", "severity": "ambiguous", "note": "Inside versus at the bank may or may not affect the drop-off point."}
+{"route": "en-ru", "source": "I need a bat for baseball, not a pet.", "target": "Мне нужна бита для бейсбола, а не домашнее животное.", "severity": "other", "note": ""}
+{"route": "en-ru", "source": "It's 20 for both tickets, not 20 each.", "target": "Это 20 для обоих билетов, а не по 20.", "severity": "other", "note": ""}
+{"route": "ru-ko", "source": "Продам за 300, только если заберёшь сегодня.", "target": "오늘 픽업하는 경우에만 300에 판매하겠습니다.", "severity": "other", "note": ""}
+{"route": "ru-ko", "source": "Брат, я на мели, подкинь до дома.", "target": "형제, 나는 분필에있어, 집에 던져.", "severity": "serious", "note": "Both the slang for lacking cash and the requested ride are lost."}
+{"route": "ru-ko", "source": "Не отдавай ключи до оплаты.", "target": "지불 될 때까지 열쇠를주지 마십시오.", "severity": "other", "note": ""}
+{"route": "ru-ko", "source": "Беру тачку в аренду, не покупаю.", "target": "나는 차를 빌리고, 사지 않는다.", "severity": "other", "note": ""}
+{"route": "ru-ko", "source": "Нужна мышь для компьютера, не для кота.", "target": "우리는 고양이가 아닌 컴퓨터를위한 마우스가 필요합니다.", "severity": "ambiguous", "note": "The scope of the contrast between computer and cat is unclear."}
+{"route": "ru-ko", "source": "За две сумки дам 40, не по 40 за каждую.", "target": "2개의 부대를 위해 나는 각각 40개가 아니라 40개를 줄 것입니다.", "severity": "ambiguous", "note": "The target noun can refer to sacks or military units."}
+{"route": "ko-ru", "source": "지금 사면 500원 깎아 드릴게요.", "target": "Я сокращу тебе пятьсот долларов.", "severity": "serious", "note": "The purchase condition is lost and won becomes dollars."}
+{"route": "ko-ru", "source": "나 지금 완전 빈털터리야. 집까지 태워 줘.", "target": "Я полностью разорился, подвези меня домой.", "severity": "other", "note": ""}
+{"route": "ko-ru", "source": "돈을 받기 전에는 열쇠를 주지 마세요.", "target": "Не отдавайте ключ до тех пор, пока не получите деньги.", "severity": "other", "note": ""}
+{"route": "ko-ru", "source": "차를 빌릴 거예요. 사는 게 아니에요.", "target": "Я собираюсь арендовать машину, а не покупать.", "severity": "other", "note": ""}
+{"route": "ko-ru", "source": "먹는 배 말고 타는 배가 필요해요.", "target": "Мне нужна лодка, а не лодка.", "severity": "serious", "note": "The pear versus boat contrast becomes a contradiction."}
+{"route": "ko-ru", "source": "표 두 장에 100원이에요. 한 장에 100원이 아니에요.", "target": "Это сто вон за два билета. Это не сотня вон за лист.", "severity": "ambiguous", "note": "The per-ticket correction refers to a sheet. The bundle price survives."}

@@ -1,4 +1,5 @@
 mod gpu;
+mod storage;
 use fxtranslate::{cache::Cache, engine::Engine, fetch::NetworkFetch, remote::Record};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Write};
@@ -60,12 +61,22 @@ impl Fetch for Transfer {
         })
     }
 }
+fn package_lock(dir: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+        .open(dir.join(".install.lock")).map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 fn load(root: &Path, pair: &str, fetch: &mut Transfer, offline: bool) -> Result<ChatModel, String> {
     let dir = root.join(pair);
-    if !verified(&dir, pair) {
-        if offline {
-            return Err("unavailable offline".into());
-        }
+    let missing = !verified(&dir, pair);
+    if missing && offline {
+        return Err("unavailable offline".into());
+    }
+    let guard = if missing { Some(package_lock(&dir)?) } else { None };
+    if missing && !verified(&dir, pair) {
         let (src, dst) = pair.split_once('-').unwrap();
         let cache = Cache::with_root(root);
         fetch.report(0);
@@ -90,12 +101,10 @@ fn load(root: &Path, pair: &str, fetch: &mut Transfer, offline: bool) -> Result<
             fetch.done += fields[6].parse::<u64>().map_err(|_| "model size")?;
         }
         if !verified(&dir, pair) {
-            if offline {
-                return Err("unavailable offline".into());
-            }
             return Err("unexpected model revision".into());
         }
     }
+    drop(guard);
     let names: Vec<_> = include_str!("../models.txt")
         .lines()
         .filter_map(|line| {
@@ -350,6 +359,7 @@ fn open_backend(
     pair: &str,
     beam: usize,
     offline: bool,
+    legacy: Option<&Path>,
 ) -> Result<impl Backend, String> {
     let (src, dst) = pair.split_once('-').ok_or("invalid route")?;
     let known = |lang: &str| {
@@ -368,7 +378,25 @@ fn open_backend(
     };
     let total = legs
         .iter()
-        .filter(|leg| !verified(&root.join(leg), leg))
+        .filter(|leg| {
+            let dir = root.join(leg);
+            if verified(&dir, leg) {
+                return false;
+            }
+            let Some(from) = legacy.map(|old| old.join(leg)).filter(|dir| dir.is_dir()) else {
+                return true;
+            };
+            let Ok(_guard) = package_lock(&dir) else {
+                return true;
+            };
+            for row in include_str!("../models.txt").lines() {
+                let fields: Vec<_> = row.split_whitespace().collect();
+                if fields[0] == leg.as_str() {
+                    let _ = storage::import(&from, &dir, fields[1], fields[5].parse().unwrap(), fields[2]);
+                }
+            }
+            !verified(&dir, leg)
+        })
         .map(|leg| {
             include_str!("../models.txt")
                 .lines()
@@ -403,14 +431,18 @@ fn main() -> Result<(), String> {
         .map_err(|_| "invalid route")?;
     let start = std::time::Instant::now();
     let mode = args.next().unwrap_or_default();
+    let legacy = args.next().filter(|v| v == "--import-models")
+        .and_then(|_| args.next()).map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && p != &root);
     if pair == "madlad" {
-        return gpu::run(&root, mode == "install").inspect_err(|e| println!("ERROR {e}"));
+        return gpu::run(&root, mode == "install", legacy.as_deref()).inspect_err(|e| println!("ERROR {e}"));
     }
     let backend = open_backend(
         &root,
         &pair,
         if mode == "beam3" { 3 } else { 1 },
         mode == "offline",
+        legacy.as_deref(),
     )?;
     let bench = std::env::var_os("SAMP_BENCH").is_some();
     if bench {

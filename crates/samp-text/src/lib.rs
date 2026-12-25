@@ -2,6 +2,9 @@
 //! Lossless boundary between server bytes and a Unicode display document.
 //! No platform locale, renderer or translation engine is required.
 
+pub mod glyphs;
+pub mod wrap;
+
 use encoding_rs::{EUC_KR, Encoding, UTF_8, WINDOWS_1251, WINDOWS_1252};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -112,7 +115,18 @@ pub struct Document {
 
 impl Document {
     pub fn new(raw: &[u8], page: Page, names: &[&str]) -> Result<Self, Error> {
-        let text = page.decode(raw)?;
+        Self::decode_with(raw, page, names, Page::decode)
+    }
+
+    /// Keep transport bytes even when a source interprets its own font codes.
+    /// The caller owns the glyph profile. A profile change must start from raw().
+    pub fn decode_with(
+        raw: &[u8],
+        page: Page,
+        names: &[&str],
+        decode: impl FnOnce(Page, &[u8]) -> Result<String, Error>,
+    ) -> Result<Self, Error> {
+        let text = decode(page, raw)?;
         let spans = parse(&text, names);
         Ok(Self {
             raw: raw.to_vec(),

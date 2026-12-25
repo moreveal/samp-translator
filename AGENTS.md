@@ -4,6 +4,10 @@
 
 Write all public repository material in English. This includes README files, documentation, release notes, screenshots of the menu, build instructions, contributor guidance, comments, diagnostic output and commit messages. Keep translations, test inputs, player dialogue, benchmark evidence and original third-party material in their source languages. Never translate fixtures to satisfy a language check. Answer the user in their language.
 
+## Build outputs
+
+Keep only the latest verified player files in `dist/` under stable names `SAMPTranslator.asi` and `SAMPTranslator.zip`. Run the DX9 fixture under `target/preview/`. Keep historical builds, test executables, checksums, models, captures, logs and intermediate files under `target/`. Never run the fixture in `dist/`, publish a failed build or clean unrelated files.
+
 ## Design and maintenance
 
 - Spend most effort on design. Treat 90% as a heuristic. Compare compatibility, setup, resource usage on low-end PCs, latency, failures and rollback before introducing dependencies. Record the decision, trade-offs, acceptance criteria and reasons to revisit it. Test the riskiest assumption first.
@@ -14,11 +18,16 @@ Write all public repository material in English. This includes README files, doc
 ## Player experience
 
 - Use natural, specific language. Match the player's intent, tone, form of address and negation. Prefer “Can you pick me up at the station?” over formal or theatrical dialogue. Avoid slogans, canned praise, forced drama, fragmented prose and AI marketing. Give controls clear verbs and errors a reason and recovery action.
-- Use [the 1.9 reference](https://www.blast.hk/attachments/148318/) and the menu in samp-translator.lua for feature coverage. Check Russian labels against languages/Russian.lang. Distinguish incoming text from outgoing chat and dialog replies. Use “Язык сервера”, “Ваш язык”, “Кодировка сервера” and “Ответы в диалоги”.
+- Check feature coverage against docs/REGRESSION.md and the [reference menu](https://www.blast.hk/attachments/148318/). For historical menu wording and Russian labels, consult Git revision `385da1a`. Distinguish incoming text from outgoing chat and dialog replies. Use “Язык сервера”, “Ваш язык”, “Кодировка сервера” and “Ответы в диалоги”.
 - Use docs/models.png and docs/draft.png as visual references. Keep the compact dark purple layout, antialiased semibold type, master switch, side-by-side language pickers and swap arrow. Apply changes immediately. Keep progress visible. Avoid clipped labels, oversized buttons and inert controls. Only lists should scroll.
 - Keep one settings shortcut, Ctrl + Alt + T. Make every setting accessible by mouse. Keep chat in place. Use ImGui for settings, draft preview and the original on hover.
 - Show a live draft under the native input. The arrow moves the final translation into the input for editing. Enter sends the translation, Alt + Enter sends the current field unchanged. Never use the clipboard. Only final results for the current revision can be sent. A backend can revise any part of a preview.
 - Preserve other plugins' selection, copying, right-click menus and moved chat positions. Observe final geometry. Do not detect peers by name, disable features because of their presence, change, rebuild or distribute Chat++. The translator must also work alone.
+
+## Adapter discovery
+
+- Gate each capability only on interfaces and layout invariants it actually uses. Never require an unrelated export, filename, launcher, version string or reference digest as a discovery shortcut. A missing optional interface must leave independent capabilities available. Cover the missing optional signal in regression tests.
+- Reject ambiguous or incompatible matches for the affected operation. Record which essential check failed without logging player text.
 
 ## Native text and translation
 

@@ -36,7 +36,13 @@ struct Item {
     std::vector<Part> parts;
     std::vector<std::pair<unsigned,std::string>> source;
 };
+struct RoomHover {
+    RECT bounds{};
+    Item item;
+};
+inline thread_local RoomHover roomHover;
 struct Frame {
+    bool external = false;
     unsigned version = 0, flags = 47;
     int page = 0, mode = 0, status = 0;
     std::array<Item, 100> entries;

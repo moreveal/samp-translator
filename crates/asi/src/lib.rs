@@ -2,10 +2,13 @@
 mod accelerator;
 mod alignment;
 mod client;
+mod interfaces;
 mod language;
 mod native;
+mod pipeline;
 mod preferences;
 mod profiles;
+mod replacement;
 mod service;
 mod structure;
 mod surfaces;
@@ -68,17 +71,18 @@ fn run() -> Option<()> {
             return None;
         }
         let root = cache_root()?;
+        service::init_player_models();
         let Some(source) = Client::open(&module_path(module)?) else {
             let _ = std::fs::write(
                 root.join("status.txt"),
-                "Unknown samp.dll. Check the client version.",
+                "Cannot identify a compatible SA-MP chat layout. Check that the client exposes the chat and frame interfaces.",
             );
             return None;
         };
 
         for _ in 0..600 {
             if source.rows(0).is_some() {
-                if !native::install(module, &root, source.1) {
+                if !native::install(module, &root, &source.1) {
                     let _ = std::fs::write(
                         root.join("status.txt"),
                         "Client initialization failed. See startup.log.",
@@ -223,3 +227,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(80));
     }
 }
+
+#[cfg(test)]
+mod menu_tests;

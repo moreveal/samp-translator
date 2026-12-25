@@ -1,0 +1,32 @@
+{"route": "ru-en", "source": "Оставь ключи у охранника.", "marks": [[1], [3]], "firefox": ["Leave the keys to the guard.", [[2], [5]]]}
+{"route": "ru-en", "source": "К мосту подъехало такси.", "marks": [[1], [3]], "firefox": ["A taxi drove to the bridge.", [[5], [1]]]}
+{"route": "ru-en", "source": "Не продавай мой дом!", "marks": [[0], [3]], "firefox": ["Don't sell my house!", [[0, 1, 2], [5]]]}
+{"route": "ru-en", "source": "Забери деньги и пересчитай деньги.", "marks": [[1], [4]], "firefox": ["Take the money and count the money.", [[2], [6]]]}
+{"route": "ru-en", "source": "Сколько стоит аренда?", "marks": [[2]], "firefox": ["How much does rent cost?", [[3]]]}
+{"route": "ru-en", "source": "Заправь машину за 50 долларов.", "marks": [[0], [3]], "firefox": ["Refuel the car for $50.", [[0], [5]]]}
+{"route": "ru-en", "source": "Здесь нельзя парковаться.", "marks": [[1]], "firefox": ["You can't park here.", [[1, 2, 3]]]}
+{"route": "ru-en", "source": "Я жду тебя за больницей.", "marks": [[1], [4]], "firefox": ["I'm waiting for you for the hospital.", [[3], [8]]]}
+{"route": "en-ru", "source": "Could you unlock the gate?", "marks": [[2], [4]], "firefox": ["Не могли бы вы открыть ворота?", [[4], [5]]]}
+{"route": "en-ru", "source": "The last bus left yesterday.", "marks": [[2], [4]], "firefox": ["Последний автобус вчера вылетел.", [[1], [2]]]}
+{"route": "en-ru", "source": "Do not press the button.", "marks": [[1], [4]], "firefox": ["Не нажимайте на кнопку.", [[0], [3]]]}
+{"route": "en-ru", "source": "Buy fuel and sell fuel.", "marks": [[1], [4]], "firefox": ["Покупайте топливо и продавайте топливо.", [[1], [4]]]}
+{"route": "en-ru", "source": "Meet me by the fountain.", "marks": [[0], [4]], "firefox": ["Встретимся у фонтана.", [[0], [2]]]}
+{"route": "en-ru", "source": "We have 3 minutes left.", "marks": [[2], [3]], "firefox": ["У нас осталось 3 минуты.", [[3], [4]]]}
+{"route": "en-ru", "source": "I lost my wallet.", "marks": [[1], [3]], "firefox": ["Я потерял свой кошелек.", [[1], [3]]]}
+{"route": "en-ru", "source": "Pick me up at the hotel.", "marks": [[0, 2], [5]], "firefox": ["Забери меня в отеле.", [[0], [3]]]}
+{"route": "ru-ko", "source": "Вызови скорую помощь.", "marks": [[0], [1, 2]], "firefox": ["구급차를 부르십시오.", [[1], [0]]]}
+{"route": "ru-ko", "source": "Банк находится рядом со школой.", "marks": [[0], [4]], "firefox": ["은행은 학교와 가깝습니다.", [[0], [1]]]}
+{"route": "ru-ko", "source": "Не трогай машину.", "marks": [[0], [2]], "firefox": ["차를 만지지 마십시오.", [[2], [0]]]}
+{"route": "ru-ko", "source": "Найди сумку и открой сумку.", "marks": [[1], [4]], "firefox": ["가방을 찾아 가방을 연다.", [[0], [2]]]}
+{"route": "ru-ko", "source": "Где ближайший магазин?", "marks": [[2]], "firefox": ["가장 가까운 상점은 어디에 있습니까?", [[2]]]}
+{"route": "ru-ko", "source": "Мне нужно 5 минут.", "marks": [[2], [3]], "firefox": ["5분이 필요합니다.", [[0], [0]]]}
+{"route": "ru-ko", "source": "У меня нет оружия.", "marks": [[2], [3]], "firefox": ["나는 총을 가지고 있지 않다.", [[4], [1]]]}
+{"route": "ru-ko", "source": "Я жду автобус у вокзала.", "marks": [[2], [4]], "firefox": ["역에서 버스를 기다리고 있습니다.", [[1], [0]]]}
+{"route": "ko-ru", "source": "택시를 불러 주세요.", "marks": [[0], [1]], "firefox": ["Пожалуйста, позвоните в такси.", [[4], [2]]]}
+{"route": "ko-ru", "source": "은행 앞에서 기다릴게요.", "marks": [[0], [2]], "firefox": ["Я подожду перед банком.", [[3], [1]]]}
+{"route": "ko-ru", "source": "차를 팔지 마세요.", "marks": [[0], [2]], "firefox": ["Не продавайте автомобиль.", [[2], [0]]]}
+{"route": "ko-ru", "source": "문을 열고 문을 닫으세요.", "marks": [[0], [2]], "firefox": ["Открой дверь и закрой дверь.", [[1], [4]]]}
+{"route": "ko-ru", "source": "병원이 어디예요?", "marks": [[0]], "firefox": ["А где же больница?", [[3]]]}
+{"route": "ko-ru", "source": "사과 3개를 주세요.", "marks": [[0], [1]], "firefox": ["Дай мне три яблока.", [[3], [2]]]}
+{"route": "ko-ru", "source": "돈이 없어요.", "marks": [[0], [1]], "firefox": ["У меня нет денег.", [[3], [2]]]}
+{"route": "ko-ru", "source": "내일 공항에서 만나요.", "marks": [[0], [1]], "firefox": ["Увидимся в аэропорту завтра.", [[3], [2]]]}

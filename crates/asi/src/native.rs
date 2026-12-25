@@ -5,6 +5,21 @@ use std::ffi::{CString, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+// Only the documented IDirect3DDevice9::EndScene method is requested here.
+// Keep the existing callback chain and publish the continuation before enabling.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn st_end_scene(target:*mut c_void,callback:*mut c_void,previous:*mut *mut c_void)->bool{
+ unsafe {
+    let Ok(next)=MinHook::create_hook(target,callback) else{return false};
+    previous.write(next);
+    if MinHook::enable_hook(target).is_err(){
+        let _=MinHook::remove_hook(target);
+        previous.write(null_mut());
+        return false;
+    }
+ }
+ true
+}
 static ACTION: AtomicU32 = AtomicU32::new(0);
 
 #[unsafe(no_mangle)]
@@ -44,22 +59,24 @@ unsafe extern "C" {
     fn st_input(process: *mut c_void, read: *mut c_void, close: *mut c_void, cursor: *mut c_void);
     fn st_callback(index: u32) -> *mut c_void;
     fn st_bind(module: HMODULE, entry: *mut c_void, draw: *mut c_void, lost: *mut c_void);
-    fn st_surfaces(a: *mut c_void, b: *mut c_void, c: *mut c_void, d: *mut c_void);
+    fn st_surfaces(a: *mut c_void, b: *mut c_void, c: *mut c_void, d: *mut c_void, pool: bool);
     fn st_publish(
         page: i32,
         mode: i32,
         status: i32,
         flags: u32,
+        external: bool,
         data: *const Message,
         count: u32,
         samples: *const *const i8,
     );
+    fn room_start() -> u32;
     fn st_check_editor() -> i32;
     fn st_demo(window: HWND, check: i32, image: *const u16) -> i32;
 }
 
 use crate::profiles::Profile;
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 13] = [
     "chat.entry",
     "chat.draw",
     "fonts.lost",
@@ -71,6 +88,8 @@ const NAMES: [&str; 11] = [
     "input.text",
     "dialog.confirm",
     "input.cursor",
+    "history.player",
+    "history.message",
 ];
 static AVAILABLE: AtomicU32 = AtomicU32::new(815);
 static CHAT_EVENTS: AtomicU32 = AtomicU32::new(0);
@@ -84,7 +103,7 @@ extern "C" fn translator_frame(width: u32, height: u32) {
     FRAME_SEEN.store((width << 16) | height, Ordering::Relaxed);
 }
 
-fn plan(mut ok: [bool; 11]) -> Result<([bool; 11], u32), &'static str> {
+fn plan(mut ok: [bool; 13]) -> Result<([bool; 13], u32), &'static str> {
     if !ok[2] {
         return Err("fonts.lost unavailable");
     }
@@ -92,6 +111,8 @@ fn plan(mut ok: [bool; 11]) -> Result<([bool; 11], u32), &'static str> {
         return Err("no frame callback");
     }
     // Keep chat entry and draw intact for late-loading row observers.
+    ok[11] &= !ok[1];
+    ok[12] &= !ok[1];
     ok[0] = false;
     ok[1] &= !ok[10];
     ok[10] = !ok[1];
@@ -133,7 +154,10 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
     let result = unsafe { connect(module, &mut log, profile) };
     match &result {
         Ok(flags) => {
-            AVAILABLE.store(*flags, Ordering::Release);
+            let room = unsafe { room_start() };
+            log += &format!("Chat room capabilities: {room:#x}\n");
+            let flags = *flags | if room & 2 != 0 { 256 } else { 0 };
+            AVAILABLE.store(flags, Ordering::Release);
             log += &format!("Active features: {flags:#x}\n");
         }
         Err(err) => log += &format!("Start failed: {err}\n"),
@@ -142,27 +166,48 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
     result.is_ok()
 }
 
+fn callbacks(profile: &Profile) -> [usize; 13] {
+    std::array::from_fn(|i| profile.methods[if i < 11 { i } else { i + 7 }])
+}
+
 unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Result<u32, String> {
     unsafe {
         st_profile(profile.methods.as_ptr(), profile.globals.as_ptr());
-        let callbacks: [usize; 11] = profile.methods[..11].try_into().unwrap();
+        let callbacks = callbacks(profile);
         let addresses = callbacks.map(|rva| (module as usize + rva) as *mut c_void);
-        let mut originals = [null_mut(); 11];
+        let mut originals = [null_mut(); 13];
         for (i, &addr) in addresses.iter().enumerate() {
             let name = NAMES[i];
+            if callbacks[i] == 0 {
+                *log += &format!("{name}: interface unavailable, skipped\n");
+                continue;
+            }
             if matches!(std::ptr::read(addr.cast::<u8>()), 0xe9 | 0xeb | 0xcc | 0xff) {
                 *log += &format!("{name}: already in use, skipped\n");
                 continue;
             }
-            match MinHook::create_hook(addr, st_callback(i as u32)) {
+            let handler = if i < 11 {
+                st_callback(i as u32)
+            } else {
+                replacement::observer(i)
+            };
+            match MinHook::create_hook(addr, handler) {
                 Ok(orig) => originals[i] = orig,
                 Err(err) => *log += &format!("{name}: {err:?}\n"),
             }
         }
         let mut owned = originals.map(|v| !v.is_null());
         let result = (|| -> Result<u32, String> {
-            let (enabled, flags) = plan(owned)?;
-            for i in 0..11 {
+            let (enabled, mut flags) = plan(owned)?;
+            // A busy callback still has a callable native entry. A missing
+            // interface does not. Do not send through unresolved addresses.
+            if callbacks[7] == 0 {
+                flags &= !256;
+            }
+            if callbacks[9] == 0 {
+                flags &= !512;
+            }
+            for i in 0..13 {
                 if owned[i] && !enabled[i] {
                     MinHook::remove_hook(addresses[i])
                         .map_err(|e| format!("{} release: {e:?}", NAMES[i]))?;
@@ -175,10 +220,11 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
             } else {
                 "chat path: font observer\n"
             };
-            st_surfaces(originals[3], originals[4], originals[5], originals[6]);
+            st_surfaces(originals[3], originals[4], originals[5], originals[6], enabled[3]);
             st_bind(module, originals[0], originals[1], originals[2]);
+            replacement::bind(originals[11], originals[12]);
             st_input(originals[7], originals[8], originals[9], originals[10]);
-            for i in 0..11 {
+            for i in 0..13 {
                 if enabled[i] {
                     MinHook::queue_enable_hook(addresses[i])
                         .map_err(|e| format!("{} enable: {e:?}", NAMES[i]))?;
@@ -189,7 +235,7 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
             Ok(flags)
         })();
         if result.is_err() {
-            for i in 0..11 {
+            for i in 0..13 {
                 if owned[i] {
                     let _ = MinHook::disable_hook(addresses[i]);
                     let _ = MinHook::remove_hook(addresses[i]);
@@ -214,16 +260,14 @@ fn plain(line: &Line) -> String {
 }
 fn prepare(
     mut row: client::Row,
-    page: Page,
-    names: &[&str],
+    doc: &samp_text::Document,
     svc: Option<&mut Service>,
     demo: bool,
 ) -> Option<Prepared> {
-    page.decode(&row.body).ok()?;
     if !demo {
         row.prefix.clear();
     }
-    let source = line(&row, page, names, None);
+    let source = decoded(&row, doc, None);
     let spans = source
         .0
         .iter()
@@ -231,7 +275,7 @@ fn prepare(
         .chain([0, 0])
         .collect();
     let original = plain(&source);
-    let translated = line(&row, page, names, svc);
+    let translated = decoded(&row, doc, svc);
     let display = plain(&translated);
     let text: Vec<Vec<_>> = translated
         .0
@@ -273,10 +317,10 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
     let mut mode = fields.next().unwrap_or_default() % MODES.len();
     let mut flags = fields.next().unwrap_or(47) as u32 & 1023;
     let legacy = (page, mode, flags);
-    let prefs = preferences::dir(&root);
+    let prefs = preferences::dir();
     let mut connection = source.connection();
     if !demo {
-        (page, mode, flags) = preferences::load(&prefs, connection.map(|x| x.1), legacy);
+        (page, mode, flags) = preferences::load(prefs.as_deref(), connection.map(|x| x.1), legacy);
     }
     if demo && saved.is_empty() {
         page = 3;
@@ -291,7 +335,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
     let mut recorded = 0;
     let mut gpu = crate::accelerator::Manager::new(&root, demo);
     let mut gpu_active = false;
-    let mut svc = None;
+    let mut svc: Option<Service> = None;
     let mut reverse = None;
     let mut start = true;
     let mut last = None;
@@ -338,6 +382,31 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     "font device lost",
                     "chat refresh after display change",
                     "translated draw after display change",
+                    "outgoing translated submit",
+                    "outgoing original submit",
+                    "client read submit bytes",
+                    "Enter handled from message queue",
+                    "original drawn at EndScene",
+                    "language list received wheel input",
+                    "language list scrolled",
+                    "original drawn alongside settings",
+                    "draft drawn alongside settings",
+                    "Enter handled on editor thread",
+                    "editor Return handler attached",
+                    "editor Return handler unavailable",
+                    "editor window belongs to a different thread",
+                    "editor window subclass unavailable",
+                    "native history populated",
+                    "native history changed",
+                    "native editor active",
+                    "history has translated rows",
+                    "replacement row matched on chat font",
+                    "replacement history active",
+                    "room text drawn",
+                    "room translation drawn",
+                    "room editor active",
+                    "room translated submit",
+                    "room edit applied",
                 ]
                 .iter()
                 .enumerate()
@@ -372,27 +441,36 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         if current != connection {
             connection = current;
             ACTION.store(0, Ordering::Release);
-            (page, mode, flags) = preferences::load(&prefs, current.map(|x| x.1), legacy);
+            (page, mode, flags) = preferences::load(prefs.as_deref(), current.map(|x| x.1), legacy);
+            replacement::reset();
+            CHAT_EVENTS.fetch_and(!(1 << 25), Ordering::Relaxed);
             previous.clear();
             svc = None;
             reverse = None;
             gpu.pair = None;
-            crate::surfaces::configure(0);
+            crate::surfaces::configure(0, page as u32);
             start = true;
         }
         let action = ACTION.swap(0, Ordering::AcqRel);
         if action > 0 {
-            let old_mode = mode;
+            let (old_mode, old_page) = (mode, page);
 
             (page, mode, flags) = unpack_action(action);
             if mode != old_mode {
                 reverse = None;
                 svc = None;
+            } else if page != old_page {
+                if let Some(worker) = &mut svc {
+                    worker.reset_decoder();
+                }
+                if let Some((worker, _)) = &mut gpu.pair {
+                    worker.reset_decoder();
+                }
             }
             if demo {
                 let _ = preferences::save(&config, &format!("{page} {mode} {flags}"));
-            } else {
-                preferences::store(&prefs, connection.map(|x| x.1), page, mode, flags);
+            } else if let Some(dir) = prefs.as_deref() {
+                preferences::store(dir, connection.map(|x| x.1), page, mode, flags);
             }
             start = true;
         }
@@ -406,7 +484,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             if !active || effective & 768 == 0 {
                 reverse = None;
             }
-            crate::surfaces::configure(if active { effective } else { 0 });
+            crate::surfaces::configure(if active { effective } else { 0 }, page as u32);
             if active && effective & 768 != 0 && reverse.is_none() {
                 reverse = crate::surfaces::Reverse::start(&root, mode, false);
             }
@@ -446,26 +524,39 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             _ => 0,
         };
         let codec = if demo { Page::Utf8 } else { PAGES[page].0 };
-        crate::surfaces::tick(codec, mode, svc.as_deref_mut(), &root, reverse);
+        crate::surfaces::tick(codec, mode, svc.as_deref_mut(), &root, reverse, &mut router);
+        let (rows, external) = replacement::snapshot(&source, mode, demo);
+        let visible = !external || events & (1 << 25) != 0;
         let state = (
             page,
             mode,
             status,
             svc.as_ref().map_or(0, |s| s.revision),
             router.poll(),
+            external,
+            visible,
         );
-        let rows = source.rows(mode).unwrap_or_default();
+        if !demo && !external && !rows.is_empty() {
+            chat_event(1 << 21);
+            if !previous.is_empty() && previous != rows {
+                chat_event(1 << 22);
+            }
+        }
+        if external {
+            chat_event(1 << 26);
+        }
         if last != Some(state) || previous != rows {
             let items: Vec<_> = rows
                 .iter()
                 .rev()
                 .filter_map(|r| {
+                    let doc = samp_text::Document::new(&r.body, codec, &[]).ok()?;
                     prepare(
                         r.clone(),
-                        codec,
-                        &[],
-                        if effective & 1 != 0 && !demo && !r.prefix.is_empty() {
-                            let doc = samp_text::Document::new(&r.body, codec, &[]).ok()?;
+                        &doc,
+                        if !visible {
+                            None
+                        } else if effective & 1 != 0 && !demo && !r.prefix.is_empty() {
                             router.select(&root, mode, &doc, svc.as_deref_mut())
                         } else if effective & 1 != 0 {
                             svc.as_deref_mut()
@@ -476,6 +567,9 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     )
                 })
                 .collect();
+            if !demo && items.iter().any(|i| i.original != i.display) {
+                chat_event(1 << 24);
+            }
             let wire: Vec<_> = items
                 .iter()
                 .map(|i| Message {
@@ -494,7 +588,18 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             let sample = rows.iter().rev().find(|r| !r.body.is_ascii());
             let previews = PAGES.map(|(codec, _)| {
                 let s = sample
-                    .and_then(|r| codec.decode(&r.body).ok())
+                    .and_then(|r| samp_text::Document::new(&r.body, codec, &[]).ok())
+                    .map(|doc| {
+                        doc.spans()
+                            .filter_map(|(k, t)| match k {
+                                samp_text::Kind::Color(_) => None,
+                                samp_text::Kind::Newline
+                                | samp_text::Kind::Tab
+                                | samp_text::Kind::Control => Some(" "),
+                                _ => Some(t),
+                            })
+                            .collect::<String>()
+                    })
                     .unwrap_or_default();
                 CString::new(s).unwrap_or_default()
             });
@@ -506,6 +611,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     mode as i32,
                     status,
                     effective | (available << 16),
+                    external,
                     wire.as_ptr(),
                     wire.len() as u32,
                     samples.as_ptr(),
@@ -531,7 +637,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     match unsafe { st_check_editor() } {
                         1 => break,
                         0 if since.elapsed() < Duration::from_secs(180) => {
-                            crate::surfaces::tick(codec, mode, svc.as_deref_mut(), &root, reverse);
+                            crate::surfaces::tick(codec, mode, svc.as_deref_mut(), &root, reverse, &mut router);
                             std::thread::sleep(Duration::from_millis(16));
                         }
                         err => {
@@ -554,6 +660,12 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     (8, "models.bmp"),
                     (9, "setup.bmp"),
                     (10, "active.bmp"),
+                    (11, "encoding.bmp"),
+                    (12, "model-error.bmp"),
+                    (13, "your-language.bmp"),
+                    (14, "menu-original.bmp"),
+                    (15, "menu-draft.bmp"),
+                    (16, "locale.bmp"),
                 ] {
                     let path: Vec<_> = root
                         .join(file)
@@ -565,7 +677,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     if result <= 0 {
                         let _ = std::fs::write(
                             root.join("status.txt"),
-                            format!("DX9 failure {id} {file} {result}"),
+                            format!("DX9 failure {id} {file} {result} ({result:#010x})"),
                         );
                         return None;
                     }
@@ -573,7 +685,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                 return std::fs::write(root.join("check.txt"), report).ok();
             }
         }
-        crate::surfaces::after_chat(codec, svc.as_deref_mut());
+        crate::surfaces::after_chat(codec, svc);
         if check && (status < 0 || since.elapsed().as_secs() > 180) {
             return None;
         }
@@ -588,12 +700,38 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
     }
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn room_attach(site: *mut c_void, callback: *mut c_void, previous: *mut *mut c_void) -> bool {
+    unsafe { st_end_scene(site,callback,previous) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn room_original(raw: *const u8, len: u32, color: u32) {
+    unsafe extern "C" {
+        fn room_span(text: *const u8, length: u32, color: u32);
+    }
+    if raw.is_null() || !(1..=4096).contains(&len) {
+        return;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+    if let Ok(doc) = samp_text::Document::new(bytes, Page::Utf8, &[]) {
+        let mut rgb = color;
+        for (kind, span) in doc.spans() {
+            if let samp_text::Kind::Color(c) = kind {
+                rgb = c;
+            } else {
+                unsafe { room_span(span.as_ptr(), span.len() as u32, rgb) };
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn independent_features() {
-        for mask in 0..2048 {
+        for mask in 0..8192 {
             let available = std::array::from_fn(|i| mask & (1 << i) != 0);
             let result = plan(available);
             assert_eq!(
@@ -605,6 +743,8 @@ mod tests {
                 assert!(used.iter().zip(available).all(|(&u, a)| !u || a));
                 assert_ne!(used[1], used[10]);
                 assert!(!used[0]);
+                assert_eq!(used[11], !available[1] && available[11]);
+                assert_eq!(used[12], !available[1] && available[12]);
                 assert_eq!(used[10], available[10]);
                 assert_eq!(features & 256 != 0, available[8]);
                 assert_eq!(features & 512 != 0, available[8]);
@@ -613,7 +753,55 @@ mod tests {
         }
     }
     #[test]
+    fn room_profile() {
+        let Some(path) = std::env::var_os("SAMP_TEST_ROOM") else { return };
+        unsafe extern "C" { fn room_layout(module: HMODULE, sites: *mut *mut c_void) -> u32; }
+        let name: Vec<_> = path.encode_wide().chain([0]).collect();
+        unsafe {
+            let image = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
+            assert!(!image.is_null());
+            let mut sites = [null_mut(); 7];
+            assert_eq!(room_layout(image, sites.as_mut_ptr()), 127);
+            for index in [0, 2, 3, 5] {
+                // Inert image only. No plugin entry point or callback is executed.
+                MinHook::create_hook(sites[index], st_callback(0)).unwrap();
+                MinHook::remove_hook(sites[index]).unwrap();
+            }
+            let mut second = [null_mut(); 7];
+            assert_eq!(room_layout(image, second.as_mut_ptr()), 127);
+            assert_eq!(sites, second);
+            // A private, non-executable copy with no export directory should
+            // resolve the same UI operations. Never change the loaded image.
+            let file = std::fs::read(path).unwrap();
+            let u32_at = |i| u32::from_le_bytes(file[i..i+4].try_into().unwrap()) as usize;
+            let pe = u32_at(60);
+            let section_table = pe + 24 + (u32_at(pe + 20) & 65535);
+            let mut copy = vec![0u8; u32_at(pe + 80)];
+            let headers = u32_at(pe + 84);
+            copy[..headers].copy_from_slice(&file[..headers]);
+            copy[pe + 120..pe + 128].fill(0);
+            for i in 0..(u32_at(pe + 4) >> 16) {
+                let header = section_table + i * 40;
+                if u32_at(header + 36) & 0x20000000 != 0 {
+                    let start = u32_at(header + 12);
+                    let len = u32_at(header + 8).min(u32_at(header + 16));
+                    let offset = u32_at(header + 20);
+                    copy[start..start + len].copy_from_slice(&file[offset..offset+len]);
+                }
+            }
+            assert_eq!(room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()), 127);
+            for (index, &site) in sites.iter().enumerate() {
+                let pos = site as usize - image as usize;
+                copy[pos] ^= 1;
+                assert_eq!(room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()), 127 ^ (1 << index));
+                copy[pos] ^= 1;
+            }
+            FreeLibrary(image);
+        }
+    }
+    #[test]
     fn client_layout() {
+        replacement::verify_delivery();
         let dir = std::env::var_os("SAMP_CLIENTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("../../target/clients"));
@@ -624,7 +812,7 @@ mod tests {
                 .canonicalize()
                 .unwrap()
                 .into_os_string();
-            let callbacks = &profile.methods[..11];
+            let callbacks = callbacks(profile);
             let w: Vec<_> = path.encode_wide().chain([0]).collect();
             unsafe {
                 // Standalone test process only. No DLL initialization or installed hooks.
@@ -645,7 +833,7 @@ mod tests {
                     MinHook::remove_hook(ptr).unwrap();
                 }
                 // Simulate an existing owner of the dialog callback on the inert image.
-                for busy in [vec![], vec![5, 9], vec![0, 1], vec![7, 8], vec![7, 9]] {
+                for busy in [vec![], vec![5, 9], vec![0, 1], vec![1, 11], vec![1, 12], vec![7, 8], vec![7, 9]] {
                     for &i in &busy {
                         MinHook::create_hook(
                             module.add(callbacks[i]).cast(),
@@ -657,6 +845,10 @@ mod tests {
                     let flags =
                         connect(module, &mut log, profile).unwrap_or_else(|e| panic!("{e}: {log}"));
                     assert_ne!(flags & 1, 0);
+                    for i in [11, 12] {
+                        assert_eq!(log.contains(&format!("{}: queued", NAMES[i])),
+                                   busy.contains(&1) && !busy.contains(&i));
+                    }
                     if busy.contains(&5) {
                         assert_eq!(flags & 2, 0);
                     }

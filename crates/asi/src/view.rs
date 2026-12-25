@@ -17,52 +17,41 @@ impl Line {
             self.0.push((c, v.into()));
         }
     }
-    pub fn one(c: u32, v: &str) -> Self {
-        Self(vec![(c, v.into())])
-    }
 }
-pub fn line(row: &Row, page: Page, names: &[&str], mut service: Option<&mut Service>) -> Line {
+#[cfg(test)]
+pub fn line(row: &Row, page: Page, names: &[&str], service: Option<&mut Service>) -> Line {
+    let doc = Document::new(&row.body, page, names).unwrap();
+    decoded(row, &doc, service)
+}
+pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line {
     let mut line = Line::default();
     if !row.prefix.is_empty() {
         line.add(
             row.prefix_color,
-            &page.decode(&row.prefix).unwrap_or_else(|_| "�".into()),
+            &doc.page()
+                .decode(&row.prefix)
+                .unwrap_or_else(|_| "�".into()),
         );
         line.add(0x9caec2, ": ");
     }
-    let Ok(doc) = Document::new(&row.body, page, names) else {
-        return Line::one(0xffbb75, "Не удалось прочитать строку · смените кодировку");
+    use crate::pipeline::{Output, render};
+    let mut add = |color, kind, part: &str| match kind {
+        Kind::Color(_) => {}
+        Kind::Tab => line.add(color, "    "),
+        Kind::Newline | Kind::Control => line.add(color, " "),
+        _ => line.add(color, part),
     };
-    if let Some(svc) = service.as_deref_mut()
-        && let Some(runs) = crate::alignment::styled(&doc, svc)
-    {
-        if runs.is_empty() {
-            service = None;
-        } else {
-            for (color, v) in runs {
-                line.add(color.unwrap_or(row.color), &v);
-            }
-            return line;
+    if let Some(Output::Final(parts)) = service.map(|s| render(doc, s, 1, false)) {
+        for p in parts {
+            add(p.color.unwrap_or(row.color), p.kind, &p.text);
         }
-    }
-    let mut color = row.color;
-    let command = doc.text().trim_start().starts_with('/');
-    for (kind, part) in doc.spans() {
-        match kind {
-            Kind::Color(c) => color = c,
-            Kind::Tab => line.add(color, "    "),
-            Kind::Newline | Kind::Control => line.add(color, " "),
-            Kind::Text
-                if !command && part.chars().any(char::is_alphabetic) && service.is_some() =>
-            {
-                let key = part.trim();
-                let svc = service.as_deref_mut().unwrap();
-                svc.request(key);
-                line.add(color, &part[..part.len() - part.trim_start().len()]);
-                line.add(color, svc.cache.get(key).map_or(key, String::as_str));
-                line.add(color, &part[part.trim_end().len()..]);
+    } else {
+        let mut color = row.color;
+        for (kind, text) in doc.spans() {
+            if let Kind::Color(c) = kind {
+                color = c;
             }
-            _ => line.add(color, part),
+            add(color, kind, text);
         }
     }
     line

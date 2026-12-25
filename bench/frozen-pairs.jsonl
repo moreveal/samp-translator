@@ -1,0 +1,10 @@
+{"route": "ru-en", "source": "Красную машину купил Алексей.", "marks": [[0], [3]], "madlad": ["Alexey bought the red car.", [[3], [0]]], "firefox": ["The red car was bought by Alexei.", [[1], [6]]]}
+{"route": "ru-en", "source": "Вам запрещено использовать эту команду.", "marks": [[1]], "madlad": ["You are not allowed to use this command.", [[2, 3]]], "firefox": ["You are not allowed to use this team.", [[2, 3]]]}
+{"route": "ru-en", "source": "Я не согласен.", "marks": [[1]], "madlad": ["I disagree.", [[1]]], "firefox": ["I disagree.", [[1]]]}
+{"route": "ru-en", "source": "Выключи его.", "marks": [[0]], "madlad": ["Turn it off.", [[0, 2]]], "firefox": ["Turn it off.", [[0, 2]]]}
+{"route": "ru-en", "source": "Открой дверь и закрой дверь.", "marks": [[1], [4]], "madlad": ["Open the door and close the door.", [[2], [6]]], "firefox": ["Open the door and close the door.", [[2], [6]]]}
+{"route": "ru-en", "source": "Возьми 2 билета.", "marks": [[1]], "madlad": ["Take two tickets.", [[1]]], "firefox": ["Take 2 tickets.", [[1]]]}
+{"route": "en-ru", "source": "Please turn off the lights.", "marks": [[1, 2]], "madlad": ["Пожалуйста, выключите свет.", [[1]]], "firefox": ["Пожалуйста, выключите свет.", [[1]]]}
+{"route": "en-ru", "source": "I need 21 tickets", "marks": [[2]], "madlad": ["Мне нужен 21 билет", [[2]]], "firefox": ["Мне нужен 21 билет", [[2]]]}
+{"route": "ru-ko", "source": "Я не согласен.", "marks": [[1]], "madlad": ["난 동의하지 않아", [[2]]], "firefox": ["나는 동의하지 않는다.", [[2]]]}
+{"route": "ko-ru", "source": "문을 닫아 주세요.", "marks": [[1]], "madlad": ["Закрой дверь.", [[0]]], "firefox": ["Пожалуйста, закройте дверь.", [[2]]]}

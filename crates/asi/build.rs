@@ -106,6 +106,8 @@ fn verify_clients() {
         .canonicalize()
         .expect("Set SAMP_CLIENTS to a folder containing R1/R3/R5/DL subdirectories");
     let mut images = Vec::new();
+    let mut entry_points = Vec::new();
+    let mut signatures = String::from("const METHODS: [&[(usize, u8)]; 20] = [");
     for p in &profiles::PROFILES {
         let path = dir.join(p.id).join("samp.dll");
         println!("cargo:rerun-if-changed={}", path.display());
@@ -119,6 +121,7 @@ fn verify_clients() {
         );
         let u32at = |n: usize| u32::from_le_bytes(bytes[n..n + 4].try_into().unwrap()) as usize;
         let pe = u32at(60);
+        entry_points.push(u32at(pe + 40));
         let mut code = Vec::new();
         let mut data = Vec::new();
         for n in 0..(u32at(pe + 4) >> 16) {
@@ -143,7 +146,7 @@ fn verify_clients() {
     }
     // Derive a common masked signature from the four independently pinned
     // SDK layouts. Keep only bytes shared by all clients. Never guess at runtime.
-    for index in 0..18 {
+    for index in 0..20 {
         let entries: Vec<_> = images
             .iter()
             .zip(&profiles::PROFILES)
@@ -161,6 +164,8 @@ fn verify_clients() {
         let mask: Vec<_> = (0..96)
             .filter(|&i| entries.iter().all(|e| e[i] == entries[0][i]))
             .collect();
+        let pattern: Vec<_> = mask.iter().map(|&i|(i,entries[0][i])).collect();
+        signatures.push_str(&format!("&{pattern:?},"));
         assert!(mask.len() >= 32, "Insufficient common signature at {index}");
         for (sections, p) in images.iter().zip(&profiles::PROFILES) {
             let mut found = Vec::new();
@@ -181,4 +186,6 @@ fn verify_clients() {
             );
         }
     }
+    signatures.push_str(&format!("];\nconst ENTRY_POINTS: [usize; {}] = {entry_points:?};", entry_points.len()));
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("interfaces.rs"),signatures).unwrap();
 }

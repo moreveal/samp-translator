@@ -16,10 +16,39 @@ const char *profileLabel() {
         return tr("Качественный", "Quality", "Якісний");
     case 5:
         return tr("На паузе", "Paused", "Призупинено");
-    case 0:
-        return tr("Быстрый", "Fast", "Швидкий");
     default:
-        return tr("Быстрый · !", "Fast · !", "Швидкий · !");
+        return tr("Быстрый", "Fast", "Швидкий");
+    }
+}
+// Vector status marks share the same scale as the card text.
+void modelMark(ImDrawList *draw, ImVec2 center, unsigned state, bool active) {
+    auto at = [&](float x, float y) { return ImVec2(center.x + x, center.y + y); };
+    constexpr ImU32 violet = IM_COL32(173, 128, 255, 255), amber = IM_COL32(252, 193, 111, 255);
+    if (active) {
+        draw->AddCircleFilled(center, 8, IM_COL32(143, 89, 240, 255), 24);
+        draw->AddLine(at(-4, 0), at(-1, 3), IM_COL32_WHITE, 1.8f);
+        draw->AddLine(at(-1, 3), at(4, -3), IM_COL32_WHITE, 1.8f);
+    } else if (state == 5) {
+        for (float dx : {-3.f, 3.f})
+            draw->AddRectFilled(at(dx - 1.6f, -6), at(dx + 1.6f, 6), violet, 1);
+    } else if (state >= 6) {
+        draw->AddTriangle(at(0, -8), at(-8, 6), at(8, 6), amber, 1.7f);
+        draw->AddLine(at(0, -3), at(0, 1), amber, 1.7f);
+        draw->AddCircleFilled(at(0, 3.5f), 1, amber, 12);
+    } else if (state) {
+        const bool known = state == 2 && modelData[2];
+        float start = known ? -1.5708f : float(fmod(ImGui::GetTime(), 2.0) * 3.14159);
+        float fill = known ? std::clamp(float(modelData[1]) / modelData[2], .03f, 1.f) : .68f;
+        draw->AddCircle(center, 7, IM_COL32(163, 128, 220, 70), 24, 2);
+        draw->PathArcTo(center, 7, start, start + 6.28318f * fill, 24);
+        draw->PathStroke(violet, 0, 2);
+    } else if (modelData[5]) {
+        draw->AddLine(at(0, -7), at(0, 2), violet, 1.6f);
+        for (float side : {-1.f, 1.f}) {
+            draw->AddLine(at(0, 2), at(4 * side, -2), violet, 1.6f);
+            draw->AddLine(at(6 * side, 3), at(6 * side, 6), violet, 1.6f);
+        }
+        draw->AddLine(at(-6, 6), at(6, 6), violet, 1.6f);
     }
 }
 void modelPanel() {
@@ -57,10 +86,8 @@ void modelPanel() {
                             active ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255), 10);
         if (active)
             draw->AddRect(at(15, y), at(width - 15, y + h), IM_COL32(144, 98, 232, 240), 10, 0, 1.25f);
-        if (active) {
-            draw->AddCircleFilled(at(width - 34, y + 19), 7, IM_COL32(154, 99, 255, 255));
-            draw->AddCircleFilled(at(width - 34, y + 19), 3, IM_COL32_WHITE);
-        }
+        if (active || y > 100)
+            modelMark(draw, at(width - 34, y + 19), phase, active);
     };
     // The cards show the active engine, not merely the last download request.
     auto chip = [&](float x, float y, ImU32 col) {
@@ -125,7 +152,12 @@ void modelPanel() {
             SetMouseCursor(ImGuiMouseCursor_Hand);
             draw->AddRect(at(15, 142), at(width - 15, 283), green, 10, 0, 1.5f);
         }
-        SetTooltip("MADLAD-400 3B · CTranslate2 4.9.5\nINT8 / FP16 · CUDA 12.8");
+        BeginTooltip();
+        TextUnformatted("MADLAD-400 3B · CTranslate2 4.9.5");
+        TextUnformatted("INT8 / FP16 · CUDA 12.8");
+        if (phase >= 6)
+            TextUnformatted(tr("Нажмите, чтобы повторить", "Click to retry", "Натисніть, щоб повторити"));
+        EndTooltip();
     }
     if (running) {
         End();
@@ -151,9 +183,7 @@ void modelPanel() {
                          "Перевіряємо файли й запускаємо модель…");
             break;
         case 5:
-            message = tr("Загрузка на паузе.",
-                         "Paused.",
-                         "Завантаження на паузі.");
+            message = tr("Загрузка на паузе.", "Paused.", "Завантаження на паузі.");
             break;
         case 6:
             message = tr("Нужна совместимая NVIDIA с драйвером и 4 ГБ памяти.",
@@ -182,8 +212,7 @@ void modelPanel() {
             message = !enabled ? tr("Сначала включите перевод.", "Enable translation first.",
                                     "Спочатку ввімкніть переклад.")
                       : modelData[5]
-                          ? tr("Загрузка продолжится в фоне.",
-                               "Downloads in the background while you play.",
+                          ? tr("Загрузка продолжится в фоне.", "Downloads in the background while you play.",
                                "Завантаження триватиме у фоні.")
                           : tr("Файлы на компьютере. Интернет не нужен.", "Installed. Works offline.",
                                "Файли на комп’ютері. Інтернет не потрібен.");
@@ -193,11 +222,13 @@ void modelPanel() {
     PopTextWrapPos();
     if (enabled && !phase && modelData[5]) {
         SetCursorPos({16, 343});
-        TextColored(muted, tr("Скачать %.2f ГБ", "Download %.2f GB", "Завантажити %.2f ГБ"), modelData[5] / 1e9);
+        TextColored(muted, tr("Скачать %.2f ГБ", "Download %.2f GB", "Завантажити %.2f ГБ"),
+                    modelData[5] / 1e9);
     }
     if (phase == 2 || phase == 5) {
         SetCursorPos({width - 100, 330});
-        if (Button(phase == 5 ? tr("Продолжить", "Resume", "Продовжити") : tr("Пауза", "Pause", "Пауза"), {87, 28}))
+        if (Button(phase == 5 ? tr("Продолжить", "Resume", "Продовжити") : tr("Пауза", "Pause", "Пауза"),
+                   {87, 28}))
             model_action(phase == 5 ? 1 : 2);
     }
     End();

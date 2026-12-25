@@ -2,9 +2,13 @@
 #include "input.h"
 #include <commctrl.h>
 #pragma comment(lib, "comctl32.lib")
+extern "C" void chat_event(unsigned);
+extern "C" unsigned translation_epoch();
+extern "C" void cancel_draft();
 extern "C" bool outgoing(const char *, unsigned);
 extern "C" int outgoing_result(char *, unsigned);
 extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr);
+#include "room.inl"
 namespace {
 using Process = void(__thiscall *)(void *);
 using Read = const char *(__thiscall *)(void *);
@@ -21,6 +25,9 @@ template <class T> T get(void *p, int n) {
         memcpy(&v, static_cast<unsigned char *>(p) + n, sizeof(v));
     return v;
 }
+// The standalone editor stores its own writable UTF-16 buffer. A live
+// client always uses the native setter and caret routines.
+bool (*fixtureSet)(void *, const std::string &) = nullptr;
 struct Field {
     void *owner = nullptr;
     void *edit = nullptr;
@@ -29,7 +36,14 @@ struct Field {
     bool operator==(const Field &o) const {
         return owner == o.owner && edit == o.edit && dialog == o.dialog && id == o.id;
     }
+    bool hosted() const { return edit && !dialog && id == 1; }
     std::string value() const {
+        if (hosted()) {
+            auto text = room::editor;
+            if (!room::ready() || text != edit || !text->valid())
+                return {};
+            return {text->data(), text->length};
+        }
         const auto s = get<const wchar_t *>(edit, 0x4d);
         if (!s)
             return {};
@@ -42,6 +56,8 @@ struct Field {
         return {buf, size_t(count)};
     }
     bool set(const std::string &str) const {
+        if (!inputBase)
+            return fixtureSet && fixtureSet(edit, str);
         wchar_t text[1025]{};
         int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str.c_str(), -1, text, 1025);
         if (count < 2)
@@ -67,6 +83,8 @@ Field selectField(unsigned flags, void *d, void *input) {
         return {d, get<void *>(d, 36), true, get<unsigned>(d, 48)};
     }
 
+    if (room::widget && (flags & 256) && get<int>(input, 0x14e0))
+        return room::ready() ? Field{input, room::editor, false, 1} : Field{};
     if ((flags & 256) && get<int>(input, 0x14e0))
         return {input, get<void *>(input, 8)};
     return {};
@@ -75,6 +93,7 @@ Field active(unsigned flags) {
     return selectField(flags, get<void *>(inputBase, api.dialog), get<void *>(inputBase, api.input));
 }
 struct Draft {
+    unsigned epoch = translation_epoch();
     Field field;
     std::string source, translated;
     int mode = 0, page = 0, state = 0;
@@ -85,6 +104,9 @@ struct Draft {
 };
 Draft draft;
 void clear() {
+    room::cancelEdit();
+    if (draft.queued)
+        cancel_draft();
     draft = {};
     hint = {};
 }
@@ -96,19 +118,19 @@ bool command(const std::string &s) {
 struct Submit {
     void *edit;
     char bytes[129];
-    bool consumed;
 };
 thread_local Submit *submitting = nullptr;
 const char *__fastcall getText(void *edit, void *) {
     if (submitting && submitting->edit == edit) {
-        submitting->consumed = true;
+        if (inputBase)
+            chat_event(512);
         return submitting->bytes;
     }
     return readText(edit);
 }
 void request(const Field &field, const Frame &f, const std::string &value, bool enter) {
     auto now = GetTickCount64();
-    if (!(draft.field == field) || draft.page != f.page || draft.mode != f.mode) {
+    if (draft.epoch != translation_epoch() || !(draft.field == field) || draft.page != f.page || draft.mode != f.mode) {
         clear();
     }
     if (draft.state != 3 && (draft.source != value || draft.state == 0)) {
@@ -118,6 +140,7 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
             keep = draft.translated;
         clear();
         draft.translated = std::move(keep);
+        draft.epoch = translation_epoch();
         draft.field = field;
         draft.source = value;
         draft.started = now;
@@ -159,22 +182,56 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
     }
 }
 void submit(const Field &field, const Frame &f, const std::string &value) {
-    if (draft.state != 2 && draft.state != 3)
+    if (draft.epoch != translation_epoch() || (draft.state != 2 && draft.state != 3))
         return;
     auto text = draft.state == 3 ? value : draft.translated;
     Submit sub{field.edit};
     char rest[4096]{};
     char first[513]{};
     int n = encode_draft(f.page, text.data(), unsigned(text.size()), sub.bytes, rest, field.dialog, first);
+    if (field.hosted()) {
+        if (!room::ready() || field.value() != value || !room::submit ||
+            !room::assign || draft.epoch != translation_epoch())
+            return;
+        // The room owns its encoding and route. Never issue a second send
+        // or silently truncate text that exceeds the client's field limit.
+        if (n <= 0 || rest[0] || command(text)) {
+            draft.error = n < 0 ? n : -1;
+            draft.errorValue = value;
+            draft.enterUntil = 0;
+            return;
+        }
+        auto editor = room::editor;
+        if (draft.state == 2) {
+            room::assign(editor, text.data(), unsigned(text.size()));
+            if (field.value() != text) {
+                room::assign(editor, value.data(), unsigned(value.size()));
+                draft.enterUntil = 0;
+                return;
+            }
+        }
+        clear();
+        room::forget();
+        room::submit(room::route);
+        chat_event(1u << 30);
+        return;
+    }
     // Other UI handlers can read the Unicode field directly, without calling GetText.
-    if (n > 0 && inputBase && !field.dialog && draft.state == 2 && !field.set(first))
-        n = -1;
+    if (n > 0 && (inputBase || fixtureSet) && !field.dialog && draft.state == 2) {
+        if (!field.set(first) || field.value() != first) {
+            if (field.value() != value)
+                field.set(value);
+            n = -1;
+        }
+    }
     if (n < 1) {
         draft.errorValue = value;
         draft.error = n;
         draft.enterUntil = 0;
         return;
     }
+    if (inputBase)
+        chat_event(draft.state == 2 ? 128 : 256);
     std::string tail(rest);
     clear();
     submitting = &sub;
@@ -183,7 +240,10 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
     else
         process(field.owner);
     submitting = nullptr;
-    if (!field.dialog && sub.consumed && !tail.empty() && get<void *>(inputBase, api.input) == field.owner) {
+    // A direct Unicode reader can close the editor without calling GetText.
+    // Reopen only the same input object, never overwrite a newly active field.
+    if (!field.dialog && !tail.empty() && inputBase && get<void *>(inputBase, api.input) == field.owner &&
+        !get<int>(field.owner, 0x14e0)) {
         reinterpret_cast<Process>(inputBase + api.open)(field.owner);
         auto next = active(f.flags);
         if (next == field && next.set(tail)) {
@@ -204,40 +264,52 @@ void submitOriginal(const Field &field, const Frame &f, const std::string &value
     draft.state = 3;
     submit(field, f, value);
 }
+bool routeEnter(const Frame &f, const Field &field, bool original, bool repeat = false) {
+    if (!f.mode || (f.flags & 16) || !field.edit)
+        return false;
+    const auto value = field.value();
+    if (command(value))
+        return false;
+    if (!repeat) {
+        if (original)
+            submitOriginal(field, f, value);
+        else {
+            request(field, f, value, true);
+            submit(field, f, value);
+        }
+    }
+    return true;
+}
+void dispatchRoom(const Frame *frame, const Field &field, unsigned char route, bool original) {
+    if (frame && frame->mode && (frame->flags & 272) == 256 && room::ready() &&
+        field.hosted() && !original && !(draft.state == 3 && draft.field == field &&
+        draft.epoch == translation_epoch() && draft.mode == frame->mode && draft.page == frame->page)) {
+        room::route = route;
+        if (routeEnter(*frame, field, false))
+            return;
+    }
+    // Preserve the host route for commands, Alt+Enter and accepted edits.
+    clear();
+    room::forget();
+    room::submit(route);
+}
+void __cdecl submitRoom(unsigned char route) {
+    auto f = current();
+    dispatchRoom(f.get(), f && room::ready() ? active(f->flags) : Field{}, route,
+                 (GetKeyState(VK_MENU) & 0x8000) != 0);
+}
 void onEnter(void *owner, bool dialog, bool original = false) {
     auto f = current();
-    if (!f) {
-        clear();
-        if (dialog)
-            closeDialog(owner, 1);
-        else
-            process(owner);
-        return;
+    if (f) {
+        const auto field = active(f->flags);
+        if (field.owner == owner && field.dialog == dialog && routeEnter(*f, field, original))
+            return;
     }
-    auto field = active(f->flags);
-    if (!f->mode || (f->flags & 16) || !field.edit || field.owner != owner || field.dialog != dialog) {
-        clear();
-        if (dialog)
-            closeDialog(owner, 1);
-        else
-            process(owner);
-        return;
-    }
-    auto value = field.value();
-    if (command(value)) {
-        clear();
-        if (dialog)
-            closeDialog(owner, 1);
-        else
-            process(owner);
-        return;
-    }
-    if (original && !dialog) {
-        submitOriginal(field, *f, value);
-        return;
-    }
-    request(field, *f, value, true);
-    submit(field, *f, value);
+    clear();
+    if (dialog)
+        closeDialog(owner, 1);
+    else
+        process(owner);
 }
 void __fastcall sendChat(void *owner, void *) { onEnter(owner, false, (GetKeyState(VK_MENU) & 0x8000) != 0); }
 void __fastcall confirm(void *owner, void *, char button) {
@@ -246,7 +318,7 @@ void __fastcall confirm(void *owner, void *, char button) {
         closeDialog(owner, button);
         return;
     }
-    onEnter(owner, true);
+    onEnter(owner, true, (GetKeyState(VK_MENU) & 0x8000) != 0);
 }
 int __fastcall cursor(void *owner, void *) {
     auto result = enableCursor(owner);
@@ -256,13 +328,119 @@ int __fastcall cursor(void *owner, void *) {
 } // namespace
 namespace {
 HWND attached = nullptr;
-// Read wheel input on the game's own UI thread while settings are open.
-// Some clients consume queued messages before dispatch to the window.
+bool enterHandled = false;
+bool routeKey(const Frame &f, const Field &field, UINT msg, LPARAM data, bool alt) {
+    if (enterHandled) {
+        if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+            enterHandled = false;
+        return true;
+    }
+    if (msg != WM_SYSKEYDOWN && msg != WM_KEYDOWN)
+        return false;
+    // The settings panel has no text editor. It must not pass a chat Enter
+    // through to a competing submit owner while a translated draft is visible.
+    if (field.dialog && !dialogViaKeys)
+        return false;
+    enterHandled = true;
+    if (routeEnter(f, field, alt, (data & (1L << 30)) != 0))
+        return true;
+    enterHandled = false;
+    return false;
+}
+bool handleEnter(UINT msg, WPARAM key, LPARAM data) {
+    if (msg < WM_KEYFIRST || msg > WM_KEYLAST || key != VK_RETURN || submitting)
+        return false;
+    if (enterHandled) {
+        if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+            enterHandled = false;
+        return true;
+    }
+    if (msg != WM_SYSKEYDOWN && msg != WM_KEYDOWN)
+        return false;
+    auto f = current();
+    if (!f || !f->mode || (f->flags & 16))
+        return false;
+    const bool alt = (data & (1L << 29)) || (GetKeyState(VK_MENU) & 0x8000);
+    const auto field = active(f->flags);
+    if (field.hosted())
+        return false; // The room must select the destination before translation.
+    return routeKey(*f, field, msg, data, alt);
+}
+// Observe the game UI thread before an input owner handles the queued
+// keystroke. A consumed Enter must not be dispatched a second time.
 HHOOK wheelQueue = nullptr;
+HHOOK enterQueue = nullptr;
+// Only the game's own foreground editor and Return key are eligible.
+// WH_KEYBOARD sees the normal UI thread event before WH_GETMESSAGE.
+LRESULT CALLBACK editorReturn(int code, WPARAM key, LPARAM data) {
+    if (code == HC_ACTION && key == VK_RETURN && attached && GetForegroundWindow() == attached) {
+        const HWND focus = GetFocus();
+        const bool released = (static_cast<ULONG_PTR>(data) & 0x80000000u) != 0;
+        if ((enterHandled || focus == attached || IsChild(attached, focus)) &&
+            handleEnter(released ? WM_KEYUP : WM_KEYDOWN, key, data)) {
+            chat_event(65536);
+            return 1;
+        }
+    }
+    return CallNextHookEx(nullptr, code, key, data);
+}
+void listenEnter(bool enabled) {
+    if (enabled && !enterQueue && attached) {
+        enterQueue = SetWindowsHookExW(WH_KEYBOARD, editorReturn, nullptr, GetCurrentThreadId());
+        chat_event(enterQueue ? 131072 : 262144);
+    }
+    if (!enabled && enterQueue) {
+        UnhookWindowsHookEx(enterQueue);
+        enterQueue = nullptr;
+        enterHandled = false;
+    }
+}
+HHOOK mouseQueue = nullptr;
+std::atomic<int> scrollDelta{0}, rawDelta{0};
+
+// Some clients consume mouse messages before DispatchMessage. Restrict
+// observation to this window's UI thread and the visible settings menu.
+bool menuWindow(HWND window) {
+    return attached && settingsVisible.load() &&
+           (window == attached || IsChild(attached, window));
+}
+LRESULT CALLBACK menuMouse(int code, WPARAM action, LPARAM data) {
+    if (code == HC_ACTION && action == WM_MOUSEWHEEL) {
+        const auto *event = reinterpret_cast<const MOUSEHOOKSTRUCTEX *>(data);
+        if (menuWindow(event->hwnd)) {
+            scrollDelta.fetch_add(GET_WHEEL_DELTA_WPARAM(event->mouseData));
+            return 1; // The same wheel must not reach the queue a second time.
+        }
+    }
+    return CallNextHookEx(nullptr, code, action, data);
+}
+void observeRawWheel(const RAWMOUSE &mouse) {
+    if (mouse.usButtonFlags & RI_MOUSE_WHEEL)
+        rawDelta.fetch_add(static_cast<SHORT>(mouse.usButtonData));
+}
+void readWheel(LPARAM data) {
+    RAWINPUT raw{};
+    UINT size = sizeof(raw);
+    if (GetRawInputData(reinterpret_cast<HRAWINPUT>(data), RID_INPUT, &raw, &size,
+                        sizeof(RAWINPUTHEADER)) == sizeof(RAWINPUT) &&
+        raw.header.dwType == RIM_TYPEMOUSE)
+        observeRawWheel(raw.data.mouse);
+}
+
 LRESULT CALLBACK menuMessages(int code, WPARAM action, LPARAM data) {
-    if (code == HC_ACTION && action == PM_REMOVE && settingsVisible.load()) {
+    if (code == HC_ACTION && action == PM_REMOVE) {
         auto msg = reinterpret_cast<MSG *>(data);
-        if (msg->message == WM_MOUSEWHEEL && msg->hwnd == attached) {
+        if (msg->hwnd == attached && msg->wParam == VK_RETURN && msg->message >= WM_KEYFIRST &&
+            msg->message <= WM_KEYLAST && handleEnter(msg->message, msg->wParam, msg->lParam)) {
+            if (inputBase)
+                chat_event(1024);
+            msg->message = WM_NULL;
+        } else if (msg->message == WM_INPUT && settingsVisible.load() &&
+                   GetForegroundWindow() == attached) {
+            // Observe existing foreground input without registering a device,
+            // consuming WM_INPUT or changing the game's raw input target.
+            readWheel(msg->lParam);
+        } else if (msg->message == WM_MOUSEWHEEL && menuWindow(msg->hwnd)) {
             scrollDelta.fetch_add(GET_WHEEL_DELTA_WPARAM(msg->wParam));
             msg->message = WM_NULL;
         }
@@ -270,6 +448,14 @@ LRESULT CALLBACK menuMessages(int code, WPARAM action, LPARAM data) {
     return CallNextHookEx(nullptr, code, action, data);
 }
 void listenWheel(bool visible) {
+    if (settingsVisible.load() && visible && attached && !mouseQueue)
+        mouseQueue = SetWindowsHookExW(WH_MOUSE, menuMouse, nullptr, GetCurrentThreadId());
+    if ((!visible || !settingsVisible.load()) && mouseQueue) {
+        UnhookWindowsHookEx(mouseQueue);
+        mouseQueue = nullptr;
+        scrollDelta.store(0);
+        rawDelta.store(0);
+    }
     if (visible && !wheelQueue && attached)
         wheelQueue = SetWindowsHookExW(WH_GETMESSAGE, menuMessages, nullptr, GetCurrentThreadId());
     if (!visible && wheelQueue) {
@@ -277,16 +463,17 @@ void listenWheel(bool visible) {
         wheelQueue = nullptr;
     }
 }
-bool altHandled = false;
+
 bool arrowDown = false;
 ULONGLONG arrowDraft = 0;
 unsigned editClicks = 0;
 LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR id, DWORD_PTR) {
     if (msg == WM_NCDESTROY) {
+        listenEnter(false);
         listenWheel(false);
         RemoveWindowSubclass(hwnd, chatKeys, id);
         attached = nullptr;
-        altHandled = false;
+        enterHandled = false;
     }
     if (msg == WM_KILLFOCUS || msg == WM_CANCELMODE || msg == WM_CAPTURECHANGED)
         arrowDown = false;
@@ -311,41 +498,21 @@ LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR
             return 0;
         }
     }
-    if (msg == WM_SETFOCUS || msg==WM_DISPLAYCHANGE || (msg==WM_SIZE && key!=SIZE_MINIMIZED) ||
-        (msg==WM_SYSKEYUP && key==VK_RETURN && !altHandled) || (msg == WM_ACTIVATEAPP && key))
+    if (msg == WM_SETFOCUS || msg == WM_DISPLAYCHANGE || (msg == WM_SIZE && key != SIZE_MINIMIZED) ||
+        (msg == WM_SYSKEYUP && key == VK_RETURN && !enterHandled) || (msg == WM_ACTIVATEAPP && key))
         restoreMenuCursor();
     if (msg == WM_KILLFOCUS) {
-        altHandled = false;
+        enterHandled = false;
         draft.enterUntil = 0;
     }
+    if (msg == WM_INPUT && !wheelQueue && settingsVisible.load() && GetForegroundWindow() == hwnd)
+        readWheel(data);
     if (msg == WM_MOUSEWHEEL && settingsVisible.load()) {
         scrollDelta.fetch_add(GET_WHEEL_DELTA_WPARAM(key));
         return 0;
     }
-    if (key == VK_RETURN) {
-        if (altHandled) {
-            if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
-                altHandled = false;
-                return 0;
-            }
-            if (msg == WM_SYSCHAR || msg == WM_CHAR || msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN)
-                return 0;
-        }
-        if ((msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) && !settingsVisible.load()) {
-            bool alt = (data & (1L << 29)) || (GetKeyState(VK_MENU) & 0x8000);
-            auto f = current();
-            if (f && f->mode && !(f->flags & 16)) {
-                auto field = active(f->flags);
-                bool take = !field.dialog || (dialogViaKeys && !alt);
-                if (field.edit && take) {
-                    altHandled = true;
-                    if (!(data & (1L << 30)))
-                        onEnter(field.owner, field.dialog, alt);
-                    return 0;
-                }
-            }
-        }
-    }
+    if (handleEnter(msg, key, data))
+        return 0;
     return DefSubclassProc(hwnd, msg, key, data);
 }
 } // namespace
@@ -360,15 +527,50 @@ bool testEditClick(HWND hwnd) {
     SendMessageW(hwnd, WM_LBUTTONUP, 0, pt);
     return editClicks == before + 1 && !arrowDown;
 }
-void updateWheel(bool visible) { listenWheel(visible); }
-void bindChatKeys(HWND hwnd) {
-    if (!attached && hwnd && GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId() &&
-        SetWindowSubclass(hwnd, chatKeys, 1, 0))
-        attached = hwnd;
+int takeListWheel() {
+    // When both paths report the same frame, prefer the legacy delta.
+    const int legacy = scrollDelta.exchange(0);
+    const int raw = rawDelta.exchange(0);
+    return legacy ? legacy : raw;
 }
-void updateDraft(const Frame &f, bool focused) {
+void testListWheel(HWND hwnd) {
+    RAWMOUSE raw{};
+    raw.usButtonFlags = RI_MOUSE_WHEEL;
+    raw.usButtonData = static_cast<USHORT>(-WHEEL_DELTA);
+    observeRawWheel(raw);
+    MOUSEHOOKSTRUCTEX event{};
+    event.hwnd = hwnd;
+    event.mouseData = MAKEWPARAM(0, -WHEEL_DELTA);
+    menuMouse(HC_ACTION, WM_MOUSEWHEEL, reinterpret_cast<LPARAM>(&event));
+}
+void updateWheel(bool visible) {
+    auto f = current();
+    const bool outgoingEnabled = inputBase && f && f->mode && !(f->flags & 16) && (f->flags & 768);
+    listenEnter(outgoingEnabled && (enterHandled || active(f->flags).edit));
+    listenWheel(visible || outgoingEnabled);
+}
+void bindChatKeys(HWND hwnd) {
+    if (!attached && hwnd) {
+        if (GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
+            chat_event(524288);
+            return;
+        }
+        // Message queue handling does not depend on window subclass support.
+        attached = hwnd;
+        if (!SetWindowSubclass(hwnd, chatKeys, 1, 0))
+            chat_event(1048576);
+    }
+}
+void updateDraft(const Frame &f, bool focused, bool settings) {
+    // Keep the draft visible, but never complete a queued send behind settings.
+    if (settings && !settingsVisible.load())
+        draft.enterUntil = 0;
     auto field = active(f.flags);
+    if (focused && field.edit && !field.dialog)
+        chat_event(1u << 23);
     if (!focused || !field.edit || !f.mode || (f.flags & 16)) {
+        if (!focused || !field.edit)
+            room::forget();
         clear();
         return;
     }
@@ -386,26 +588,49 @@ void updateDraft(const Frame &f, bool focused) {
     if (value != draft.errorValue)
         draft.error = 0;
     auto panel = get<void *>(field.owner, field.dialog ? 28 : 4);
-    int x = get<int>(panel, 0x116) + get<int>(field.edit, 8);
-    int y = get<int>(panel, 0x11a) + get<int>(field.edit, 12) + get<int>(field.edit, 20) + 5;
+    // Room editors mirror their final screen rectangle to the client control.
+    auto geometry = field.hosted() ? get<void *>(field.owner, 8) : field.edit;
+    if (!geometry)
+        return;
+    int x = get<int>(panel, 0x116) + get<int>(geometry, 8);
+    int y = get<int>(panel, 0x11a) + get<int>(geometry, 12) + get<int>(geometry, 20) + 5;
     hint = {draft.state == 3 ? draft.source : draft.translated,
             draft.error ? draft.error : draft.state,
             x,
             y,
-            get<int>(field.edit, 16),
+            get<int>(geometry, 16),
             draft.started,
-            field.dialog};
+            field.dialog,
+            !field.hosted() || (room::event && room::set),
+            !field.hosted() || (room::submit && room::assign)};
 }
 static void beginEdit() {
     draft.state = 3;
     draft.enterUntil = 0;
     draft.error = 0;
 }
+// Do not bypass translation until the room confirms the requested revision.
+void room::acceptEdit(room::Text *value) {
+    if (draft.state == 2 && draft.field.hosted() && draft.field.edit == value &&
+        draft.epoch == editEpoch && draft.source == expected && draft.translated == edit) {
+        beginEdit();
+        chat_event(1u << 31);
+    }
+}
 void editDraft() {
     auto f = current();
-    if (!f || draft.page != f->page || draft.mode != f->mode || (f->flags & 16) || draft.state != 2 ||
+    if (!f || draft.epoch != translation_epoch() || draft.page != f->page || draft.mode != f->mode || (f->flags & 16) || draft.state != 2 ||
         !(active(f->flags) == draft.field) || draft.field.value() != draft.source)
         return;
+    if (draft.field.hosted()) {
+        if (room::set && room::event) {
+            room::edit = draft.translated;
+            room::expected = draft.source;
+            room::editEpoch = draft.epoch;
+            draft.enterUntil = 0;
+        }
+        return;
+    }
     // A click below DXUT can move focus away from the native editor.
     reinterpret_cast<void(__stdcall *)(void *)>(inputBase + api.focus)(draft.field.edit);
     if (draft.field.set(draft.translated)) {
@@ -446,6 +671,17 @@ bool testDraft() {
 namespace {
 std::string captured;
 int calls = 0;
+int buttonSeen = -1;
+void __fastcall captureDialog(void *owner, void *, char button) {
+    buttonSeen = button;
+    if (submitting && get<int>(owner, 44) == 1)
+        captured = getText(get<void *>(owner, 36), nullptr);
+    ++calls;
+}
+void __fastcall captureDirect(void *owner, void *) {
+    captured = selectField(256, nullptr, owner).value();
+    ++calls;
+}
 void __fastcall captureSubmit(void *owner, void *) {
     // A client may read once to validate, then read again to send.
     auto box = get<void *>(owner, 8);
@@ -454,6 +690,150 @@ void __fastcall captureSubmit(void *owner, void *) {
     if (first != captured)
         captured.clear();
     ++calls;
+}
+} // namespace
+namespace {
+std::string roomPainted, roomSent, roomValue;
+unsigned roomSends = 0;
+void __fastcall mockRoomMeasure(room::Plain *row, void *) { row->width = 210; }
+void __fastcall mockRoomDraw(room::Plain *row, void *, float *) {
+    roomPainted.assign(row->text.data(), row->text.length);
+}
+room::Text *__fastcall mockRoomAssign(room::Text *value, void *, const char *s, unsigned len) {
+    roomValue.assign(s, len);
+    *value = room::Text::view(roomValue.c_str(), len);
+    return value;
+}
+unsigned char roomRoute = 0;
+void __cdecl mockRoomSend(unsigned char route) {
+    ++roomSends;
+    roomRoute = route;
+    roomSent = roomValue;
+}
+bool checkRoomEdit(room::Text &editor, const Field &field, const std::string &source) {
+    const std::string translation = "Где аэропорт?";
+    draft.field = field;
+    draft.source = source;
+    draft.translated = translation;
+    draft.state = 2;
+    draft.epoch = translation_epoch();
+    auto requestEdit = [&] {
+        room::expected = source;
+        room::edit = translation;
+        room::editEpoch = draft.epoch;
+    };
+    requestEdit();
+    room::finishEdit(&editor); // No widget event for this frame.
+    if (draft.state != 2 || !room::edit.empty())
+        return false;
+    requestEdit();
+    room::editAttempted = true;
+    room::finishEdit(&editor); // Host refused to replace the buffer.
+    if (draft.state != 2)
+        return false;
+    auto old = editor;
+    editor = room::Text::view(translation.c_str(), unsigned(translation.size()));
+    requestEdit();
+    room::editAttempted = true;
+    ++room::editEpoch;
+    room::finishEdit(&editor); // Settings changed during the click.
+    if (draft.state != 2)
+        return false;
+    requestEdit();
+    room::editAttempted = true;
+    room::finishEdit(&editor);
+    bool ok = draft.state == 3 && field.value() == translation && room::edit.empty();
+    editor = old;
+    clear();
+    return ok;
+}
+int checkRoom(const Frame &frame) {
+    const std::string source = "Where is the airport?";
+    room::Plain row{};
+    row.text = room::Text::view(source.c_str(), unsigned(source.size()));
+    row.color = 0xffffffff;
+    row.width = 19;
+    void *table[] = {nullptr, nullptr, nullptr};
+    row.type = table;
+    room::draw = reinterpret_cast<room::Draw>(mockRoomDraw);
+    room::measure = reinterpret_cast<room::Measure>(mockRoomMeasure);
+    float pos[] = {-1, -1};
+    room::present(&row, nullptr, pos);
+    if (roomPainted == source)
+        return 0;
+    if (roomPainted.find("аэропорт") == std::string::npos || row.width != 19 ||
+        row.text.data() != source.c_str())
+        return -__LINE__;
+    row.end = &row;
+    room::present(&row, nullptr, pos);
+    if (roomPainted != source)
+        return -__LINE__;
+    room::draw = nullptr;
+    room::measure = nullptr;
+    room::Text editor = row.text;
+    room::editor = &editor;
+    room::updated = GetTickCount64();
+    room::assign = reinterpret_cast<room::Assign>(mockRoomAssign);
+    room::submit = mockRoomSend;
+    room::route = 1;
+    Field field{&row, &editor, false, 1};
+    clear();
+    if (!checkRoomEdit(editor, field, source))
+        return -__LINE__;
+    draft.field = field;
+    draft.source = source;
+    draft.translated = testedTranslation;
+    draft.mode = frame.mode;
+    draft.page = frame.page;
+    draft.state = 1;
+    submit(field, frame, source);
+    if (roomSends)
+        return -__LINE__;
+    draft.state = 2;
+    submit(field, frame, source + "!");
+    if (roomSends)
+        return -__LINE__;
+    Frame enabled = frame;
+    enabled.flags = 256;
+    dispatchRoom(&enabled, field, 1, false);
+    submit(field, frame, source);
+    if (roomSends != 1 || roomRoute != 1 || roomSent != testedTranslation)
+        return -__LINE__;
+    auto prepare = [&](const std::string &value) {
+        roomValue = value;
+        editor = room::Text::view(roomValue.c_str(), unsigned(roomValue.size()));
+        room::editor = &editor;
+        room::updated = GetTickCount64();
+        draft.field = field;
+        draft.mode = enabled.mode;
+        draft.page = enabled.page;
+        draft.state = 2;
+        draft.source = value;
+        draft.translated = testedTranslation;
+    };
+    prepare(source);
+    dispatchRoom(&enabled, field, 0, true);
+    if (roomSends != 2 || roomRoute != 0 || roomSent != source)
+        return -__LINE__;
+    prepare("Edited text 42");
+    beginEdit();
+    dispatchRoom(&enabled, field, 1, false);
+    if (roomSends != 3 || roomRoute != 1 || roomSent != "Edited text 42")
+        return -__LINE__;
+    prepare("/room");
+    dispatchRoom(&enabled, field, 0, false);
+    if (roomSends != 4 || roomRoute != 0 || roomSent != "/room")
+        return -__LINE__;
+    prepare(source);
+    beginEdit();
+    --draft.epoch;
+    dispatchRoom(&enabled, field, 1, false);
+    bool pending = roomSends == 4 && draft.state == 1 && draft.enterUntil;
+    clear();
+    room::forget();
+    room::submit = nullptr;
+    room::assign = nullptr;
+    return pending ? 1 : -__LINE__;
 }
 } // namespace
 extern "C" int st_check_editor() {
@@ -466,7 +846,16 @@ extern "C" int st_check_editor() {
     auto f = current();
     if (!f)
         return -__LINE__;
+    if (phase == 3)
+        return checkRoom(*f);
     if (!phase) {
+        // A registered command handler carries no trusted argument schema.
+        for (auto line : {"/me waves", " /do open", "/sms 152 hello", "/sms hello 152",
+                          "\t/login secret", "/sms", "/do /me", "/me 152 waves"})
+            if (!command(line))
+                return -__LINE__;
+        if (command("Use /sms here"))
+            return -__LINE__;
         owner[0x14e0] = 1;
         memcpy(owner + 8, &box, 4);
         memcpy(edit + 0x4d, &text, 4);
@@ -525,6 +914,151 @@ extern "C" int st_check_editor() {
     draft.state = 1;
     draft.enterUntil = GetTickCount64() + 1800;
     submitOriginal(field, *f, value);
+    if (calls != 3 || captured != value || draft.enterUntil || submitting)
+        return -__LINE__;
+    // A ready English-to-Russian draft must reach the native reader as CP1251.
+    Frame russian = *f;
+    russian.mode = 2;
+    russian.page = 0;
+    draft.field = field;
+    draft.mode = russian.mode;
+    draft.page = russian.page;
+    draft.state = 2;
+    draft.source = field.value();
+    draft.translated = "Где аэропорт?";
+    request(field, russian, field.value(), true);
+    submit(field, russian, field.value());
+    if (calls != 4 || captured != "\xC3\xE4\xE5 \xE0\xFD\xF0\xEE\xEF\xEE\xF0\xF2?")
+        return -__LINE__;
+    submitOriginal(field, russian, field.value());
+    if (calls != 5 || captured != field.value() || submitting)
+        return -__LINE__;
+    // Exercise the alternate path when another UI owns input.submit.
+    const bool previousMenu = settingsVisible.exchange(true);
+    for (bool panel : {true, false}) {
+        settingsVisible.store(panel);
+        for (bool alt : {false, true}) {
+            draft.field = field;
+            draft.mode = russian.mode;
+            draft.page = russian.page;
+            draft.state = 2;
+            draft.source = field.value();
+            draft.translated = "Где аэропорт?";
+            int before = calls;
+            if (!routeKey(russian, field, WM_KEYDOWN, 0, alt) ||
+                !routeKey(russian, field, WM_KEYDOWN, 1L << 30, alt) ||
+                !routeKey(russian, field, WM_CHAR, 0, alt) ||
+                !routeKey(russian, field, WM_KEYUP, 0, alt) ||
+                calls != before + 1 || enterHandled || submitting ||
+                captured != (alt ? field.value() : std::string("\xC3\xE4\xE5 \xE0\xFD\xF0\xEE\xEF\xEE\xF0\xF2?")))
+                return -__LINE__;
+        }
+    }
+    // A competing UI may skip the byte reader entirely.
+    const std::string english = field.value();
+    static wchar_t direct[1025]{};
+    fixtureSet = [](void *box, const std::string &line) {
+        const wchar_t *ptr = direct;
+        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line.c_str(), -1, direct, 1025))
+            return false;
+        memcpy(static_cast<unsigned char *>(box) + 0x4d, &ptr, sizeof(ptr));
+        return true;
+    };
+    process = reinterpret_cast<Process>(captureDirect);
+    draft.field = field;
+    draft.mode = russian.mode;
+    draft.page = russian.page;
+    draft.state = 2;
+    draft.source = english;
+    draft.translated = "Где аэропорт?";
+    if (!routeKey(russian, field, WM_KEYDOWN, 0, false) ||
+        !routeKey(russian, field, WM_KEYUP, 0, false) || captured != "Где аэропорт?" || calls != 10)
+        return -__LINE__;
+    if (!field.set(english) || field.value() != english)
+        return -__LINE__;
+    fixtureSet = nullptr;
+    settingsVisible.store(previousMenu);
     process = saved;
-    return calls == 3 && captured == value && !draft.enterUntil && !submitting ? 1 : -__LINE__;
+    auto savedClose = closeDialog;
+    closeDialog = reinterpret_cast<Close>(captureDialog);
+    auto reply = selectField(512, dialog, owner);
+    submitOriginal(reply, *f, value);
+    bool ok = calls == 11 && buttonSeen == 1 && captured == value && !submitting;
+    draft.state = 2;
+    draft.translated = testedTranslation;
+    submit(reply, *f, value);
+    ok = ok && calls == 12 && buttonSeen == 1 && captured == testedTranslation && !submitting;
+    for (int style : {0, 1, 2, 3, 4, 5}) {
+        dialog[44] = static_cast<unsigned char>(style);
+        for (char button : {char(0), char(1)}) {
+            if (style == 1 && button == 1)
+                continue;
+            const int before = calls;
+            confirm(dialog, nullptr, button);
+            ok = ok && calls == before + 1 && buttonSeen == button && !submitting;
+        }
+    }
+    closeDialog = savedClose;
+    phase = 3;
+    return ok ? checkRoom(*f) : -__LINE__;
+}
+
+extern "C" unsigned room_start() {
+    HMODULE modules[1024]{};
+    DWORD bytes = 0;
+    if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &bytes) || bytes > sizeof(modules))
+        return 0;
+    room::Layout found;
+    HMODULE owner = nullptr;
+    for (unsigned i = 0; i < bytes / sizeof(HMODULE); ++i) {
+        HMODULE candidate{};
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                reinterpret_cast<LPCWSTR>(modules[i]), &candidate))
+            continue;
+        room::Layout layout;
+        if (!room::identify(candidate, layout) ||
+            !roomCapabilities(layout.bits())) {
+            FreeLibrary(candidate);
+            continue;
+        }
+        if (owner) {
+            FreeLibrary(candidate);
+            FreeLibrary(owner);
+            return 0;
+        }
+        owner = candidate;
+        found = layout;
+    }
+    if (!owner)
+        return 0;
+    auto m = found.entry;
+    auto mask = roomCapabilities(found.bits());
+    unsigned active = 0;
+    if (mask & 1) {
+        room::drawEntry = m[0];
+        room::measureEntry = m[1];
+        room::measure = reinterpret_cast<room::Measure>(m[1]);
+        if (room_attach(m[0], reinterpret_cast<void *>(room::present), reinterpret_cast<void **>(&room::draw)))
+            active |= 1;
+    }
+    if (mask & 2) {
+        room::chatCallback = m[3];
+        if (room_attach(m[2], reinterpret_cast<void *>(room::onWidget), reinterpret_cast<void **>(&room::widget))) {
+            active |= 2;
+            if (mask & 8) {
+                room::assign = reinterpret_cast<room::Assign>(m[6]);
+                if (room_attach(m[5], reinterpret_cast<void *>(submitRoom), reinterpret_cast<void **>(&room::submit)))
+                    active |= 8;
+            }
+            if (mask & 4) {
+                room::set = reinterpret_cast<room::Set>(m[4]);
+                if (room_attach(m[3], reinterpret_cast<void *>(room::onEvent), reinterpret_cast<void **>(&room::event)))
+                    active |= 4;
+            }
+        }
+    }
+    // Retain a reference while any callbacks can execute.
+    if (!active && !room::widget)
+        FreeLibrary(owner);
+    return active;
 }

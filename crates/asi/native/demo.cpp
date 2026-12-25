@@ -1,6 +1,9 @@
 #include "input.h"
 #include <cstdio>
 
+bool previewLateFrame();
+void releasePreview();
+bool previewChat(IDirect3DDevice9 *,const Frame &,POINT,bool,Hit &);
 bool testChatFont(IDirect3DDevice9 *, const Frame &);
 
 static bool capture(IDirect3DDevice9 *dev, const wchar_t *name) {
@@ -47,28 +50,36 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
         params.hDeviceWindow = window;
         params.BackBufferFormat = D3DFMT_X8R8G8B8;
         params.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-        if (FAILED(api->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
-                                     D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, &d)))
-            return check ? -__LINE__ : 0;
+        const HRESULT created = api->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
+                                                  D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, &d);
+        if (FAILED(created)) {
+            api->Release();
+            api = nullptr;
+            return check ? created : 0;
+        }
     }
     auto f = current();
     if (!f)
         return check ? -__LINE__ : 0;
     if (check == 2 || check == 8) {
+        releasePreview();
         lostUi();
         if (FAILED(d->Reset(&params)))
             return check ? -__LINE__ : 0;
     }
     if (d->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
+        releasePreview();
         lostUi();
         d->Reset(&params);
     }
     bindChatKeys(window);
     bool result = false;
-    for (int pass = 0; pass < (check == 7 ? 14 : check ? 3 : 1); ++pass) {
+    for (int pass = 0; pass < ((check == 7 || check == 11 || check == 13 || check == 16) ? 14 : check ? 3 : 1); ++pass) {
         if (check == 2 && pass > 0) {
-            lostUi();
-            if (FAILED(d->Reset(&params))) return check ? -__LINE__ : 0;
+            releasePreview();
+        lostUi();
+            if (FAILED(d->Reset(&params)))
+                return check ? -__LINE__ : 0;
         }
         if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)))
             return check ? -__LINE__ : 1;
@@ -78,17 +89,36 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
             d->EndScene();
             return check ? -__LINE__ : 0;
         }
+        if (check && FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0))) {
+            d->EndScene();
+            return -__LINE__;
+        }
+        Hit hovered{};
+        if (!check || check==1 || check==14 || check==15){
+            POINT mouse{};
+            GetCursorPos(&mouse);
+            ScreenToClient(window,&mouse);
+            if(!previewChat(d,*f,mouse,check==1 || check==14,hovered)){
+                d->EndScene();
+                return check ? -__LINE__ : 0;
+            }
+        }
         bool pressed = GetForegroundWindow() == window && (GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
                        (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState('T') & 0x8000);
         result =
-            renderUi(d, *f, nullptr, (check == 2 && pass == 0) || (!check && (first || (pressed && !down))),
+            renderUi(d, *f, hovered.slot<100 ? &hovered : nullptr, (check == 2 && pass == 0) || (!check && (first || (pressed && !down))),
                      true, check);
         down = pressed;
+        if(check==1){
+            D3DRECT input{44,110,730,139};
+            d->Clear(1,&input,D3DCLEAR_TARGET,0xff484853,1,0);
+        }
         d->EndScene();
+        if(check==1 && !previewLateFrame()) return -__LINE__;
     }
     if (check == 4 && (!result || !testEditClick(window)))
         return check ? -__LINE__ : 0;
-    if (check == 7 && !result)
+    if ((check == 7 || check == 11 || check == 13 || check == 16 || check == 14 || check == 15) && !result)
         return check ? -__LINE__ : 0;
     if (check)
         return capture(d, image);

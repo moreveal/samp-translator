@@ -85,7 +85,7 @@ pub struct Manager {
     remaining: u32,
 }
 fn remaining(root: &Path) -> u32 {
-    let dir = root.join("models/madlad-v1");
+    let dir = crate::service::models(root).join("madlad-v1");
     let mut total = 0;
     let mut archive = 0;
     let mut unpack = false;
@@ -125,8 +125,9 @@ impl Manager {
         let pref = if demo {
             String::new()
         } else {
-            std::fs::read_to_string(crate::preferences::dir(root).join("model"))
-                .or_else(|_| std::fs::read_to_string(root.join("model.txt")))
+            crate::preferences::dir()
+                .and_then(|dir| std::fs::read_to_string(dir.join("model")).ok())
+                .or_else(|| std::fs::read_to_string(root.join("model.txt")).ok())
                 .unwrap_or_default()
         };
         Self {
@@ -143,8 +144,8 @@ impl Manager {
         let before = self.online;
         let action = ACTION.swap(0, Relaxed);
         let save = |s: &str| {
-            if !demo {
-                let _ = crate::preferences::save(&crate::preferences::dir(root).join("model"), s);
+            if !demo && let Some(dir) = crate::preferences::dir() {
+                let _ = crate::preferences::save(&dir.join("model"), s);
             }
         };
         if action != 0 || mode != self.route || !enabled {
@@ -230,6 +231,8 @@ mod tests {
         let Some(dir) = std::env::var_os("SAMP_GPU_TEST") else {
             return;
         };
+        // Device changes invalidate the same global queue as the surface tests.
+        let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
         let root = std::path::PathBuf::from(dir);
         let mut manager = Manager::new(&root, true);
         model_action(1);
@@ -254,6 +257,18 @@ mod tests {
         }
         println!("MADLAD {} / {}", a.cache[src], b.cache[dst]);
         assert!(a.cache[src].contains("car") && b.cache[dst].contains("Где"));
+        let doc = samp_text::Document::new(
+            "Где можно {FF0000}арендовать{FFFFFF} машину?".as_bytes(),
+            samp_text::Page::Utf8,
+            &[],
+        )
+        .unwrap();
+        let before = a.revision;
+        for id in [1, 2, 4, 8] {
+            let translated = crate::pipeline::render(&doc, a, id, false).tagged(0x123456);
+            assert_eq!(translated.as_ref(), Some(&a.cache[src]));
+        }
+        assert_eq!(before, a.revision);
         model_action(3);
         assert!(!manager.tick(&root, 2, true, true));
         assert!(manager.pair.is_none());

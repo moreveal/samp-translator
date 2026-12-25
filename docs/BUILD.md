@@ -1,4 +1,4 @@
-# Build and test beta 10
+# Build and test beta 11
 
 Use Windows x64, PowerShell 7, Rust stable MSVC, Visual Studio with x86 and x64 C++ tools, a Windows SDK, curl.exe, tar.exe and DirectX 9 with d3dx9_25.dll.
 
@@ -15,7 +15,7 @@ Supply your own legally obtained client libraries under target/clients. Each sub
 
 [Profiles](../crates/asi/src/profiles.rs) pin SHA-256 digests and client layouts based on [SAMP-API multiver](https://github.com/BlastHackNet/SAMP-API/tree/multiver). The R5-1 CFonts OnLostDevice signature agrees with the other clients at RVA 0x6B180, differing from the SDK entry.
 
-The x86 build checks hashes, PE sections, data addresses and function signatures. Missing files, unknown hashes and ambiguous matches fail the build. A negative test substituted R3 for R1. At runtime an unknown client leaves the ASI inactive.
+The x86 build checks hashes, PE sections, data addresses and function signatures. Missing files, unknown hashes and ambiguous matches fail the build. A negative test substituted R3 for R1. Only development fixtures are pinned. At runtime the translator reads the installed PE layout and uses the entry point to order candidates. Shared method signatures and writable data locations determine the compatible layout. A missing optional method disables its own path. Missing core interfaces, ambiguous layouts and malformed section bounds keep the ASI inactive. The file hash and server name are not runtime selection criteria. A match does not establish in-game compatibility.
 
 ## PowerShell
 
@@ -25,7 +25,9 @@ The x86 build checks hashes, PE sections, data addresses and function signatures
 
 The first build downloads dependencies, verified CTranslate2 archives and Firefox test models. Tests load inert client images, simulate occupied callbacks and run a hidden Direct3D 9 fixture with --check. Set SAMP_GPU_TEST to an absolute path to a separate, existing test directory to run the hardware test. This can download about 3.55 GB and requires a compatible NVIDIA GPU. Without the variable the hardware test returns early.
 
-The versioned player archive in dist contains SAMPTranslator.asi, PREVIEW.md and THIRD-PARTY.txt. The preview archive adds a test executable. The fixture writes BMP captures under dist/SAMPTranslator.
+After validation, `dist/` contains the current loose `SAMPTranslator.asi` and `SAMPTranslator.zip`. The archive contains the same ASI, PREVIEW.md and THIRD-PARTY.txt. Rebuilds reuse these names. Keep the fixture executable, preview archive and SHA-256 files in `target/preview/`. The fixture writes captures and local runtime data to `target/preview/SAMPTranslator/`.
+
+If the hidden DX9 device cannot start, check `target/preview/SAMPTranslator/status.txt` for the HRESULT. A fullscreen application can hold the adapter. Retry once it is available. The build does not close other applications or replace the published package after a failed fixture.
 
 ## Release gate
 

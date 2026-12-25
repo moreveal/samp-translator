@@ -53,20 +53,47 @@ fn unpack(root: &std::path::Path) -> Option<PathBuf> {
     let bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(BIN, 8 << 20).ok()?;
     let hash = format!("{:x}", Sha256::digest(&bytes));
     let path = root.join(format!("runtime-{}.exe", &hash[..16]));
-    if !path.exists() {
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = fs::File::create_new(&temp).ok()?;
-        file.write_all(&bytes).ok()?;
-        drop(file);
-        fs::rename(temp, &path).ok()?;
+    let matches = |file: &std::path::Path| {
+        use std::io::Read;
+        let Ok(input) = fs::File::open(file) else {
+            return false;
+        };
+        let mut reader = BufReader::new(input);
+        let mut buf = [0; 8192];
+        for chunk in bytes.chunks(buf.len()) {
+            let block = &mut buf[..chunk.len()];
+            if reader.read_exact(block).is_err() || block != chunk {
+                return false;
+            }
+        }
+        reader.fill_buf().is_ok_and(|tail| tail.is_empty())
+    };
+    if matches(&path) {
+        return Some(path);
     }
-    (fs::read(&path).ok()? == bytes).then_some(path)
+    // Ignore stale partial files. Only remove a file this call created.
+    for attempt in 0..16 {
+        let temp = path.with_extension(format!("{}.{attempt}.tmp", std::process::id()));
+        let mut file = match fs::File::create_new(&temp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => break,
+        };
+        let written = file.write_all(&bytes).and_then(|_| file.sync_all()).is_ok();
+        drop(file);
+        if !written || !matches(&temp) || fs::rename(&temp, &path).is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        break;
+    }
+    // A different game process may have published the same worker first.
+    matches(&path).then_some(path)
 }
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
 };
-// Source numbers never enter the model. A target word can include digits
+// Bound integers are validated separately. A target word can include digits
 // (e.g. Korean month names). Reject standalone numbers and new markup.
 pub(crate) fn valid_translation(value: &str) -> bool {
     if value.trim().is_empty()
@@ -103,10 +130,60 @@ pub struct Service {
     pub cache: std::collections::HashMap<String, String>,
     pub revision: u64,
     pub structure: crate::structure::Observer,
+    boundaries: std::collections::HashMap<String, usize>,
     order: std::collections::VecDeque<String>,
     pending: Option<String>,
+    obsolete: bool,
     started: Instant,
 }
+// Set only when attached to a game. Standalone previews and benchmarks own
+// their model roots and must never import from or populate player storage.
+static PLAYER_MODELS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn shared_storage(base: &std::path::Path) -> Option<PathBuf> {
+    if !base.is_absolute() {
+        return None;
+    }
+    let dir = base.join("SAMPTranslator/models");
+    std::fs::create_dir_all(&dir).ok()?;
+    // A pre-existing directory can still deny writes. Probe only our own file.
+    let probe = dir.join(format!(".write-{}", std::process::id()));
+    let file = std::fs::File::create_new(&probe).ok()?;
+    drop(file);
+    let _ = std::fs::remove_file(probe);
+    Some(dir)
+}
+
+pub fn init_player_models() {
+    if let Some(base) = std::env::var_os("LOCALAPPDATA")
+        && let Some(dir) = shared_storage(std::path::Path::new(&base))
+    {
+        let _ = PLAYER_MODELS.set(dir);
+    }
+}
+
+pub fn models(root: &std::path::Path) -> PathBuf {
+    PLAYER_MODELS.get().cloned().unwrap_or_else(|| root.join("models"))
+}
+
+#[test]
+fn game_storage_is_shared_but_demos_are_isolated() {
+    let base = std::env::temp_dir().join(format!("samp-models-{}", std::process::id()));
+    std::fs::create_dir(&base).unwrap();
+    let dir = shared_storage(&base).unwrap();
+    assert_eq!(dir, base.join("SAMPTranslator/models"));
+    assert_eq!(shared_storage(&base).as_ref(), Some(&dir));
+    assert_ne!(models(&base), dir);
+    assert!(shared_storage(std::path::Path::new("relative")).is_none());
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::write(&dir, b"blocked").unwrap();
+    assert!(shared_storage(&base).is_none());
+    assert_eq!(std::fs::read(&dir).unwrap(), b"blocked");
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::remove_dir(base.join("SAMPTranslator")).unwrap();
+    std::fs::remove_dir(base).unwrap();
+}
+
 impl Service {
     pub fn launch(root: PathBuf, pair: &'static str, beam_search: bool) -> Option<Self> {
         Self::spawn(root, pair, beam_search, None, false).map(|p| p.0)
@@ -147,7 +224,8 @@ impl Service {
                 let exe = unpack(&root)?;
                 let bootstrap = weak.upgrade()?;
                 let mut cmd = Command::new(exe);
-                cmd.arg(root.join("models"));
+                let storage = models(&root);
+                cmd.arg(&storage);
                 if let Some((allow, _)) = gpu.as_ref() {
                     cmd.arg("madlad")
                         .arg(if *allow { "install" } else { "offline" });
@@ -159,6 +237,10 @@ impl Service {
                     } else {
                         "fast"
                     });
+                }
+                let legacy = root.join("models");
+                if storage != legacy && legacy.is_dir() {
+                    cmd.arg("--import-models").arg(legacy);
                 }
                 let mut child = cmd
                     .stdin(Stdio::piped())
@@ -189,10 +271,9 @@ impl Service {
                             let _ = fs::write(root.join("gpu.log"), line);
                             return None;
                         }
-                    } else if let Some(n) = line.strip_prefix("PROGRESS ") {
-                        meter.store(1 + n.parse::<u32>().ok()?.min(99), Ordering::Relaxed);
                     } else {
-                        return None;
+                        let n = line.strip_prefix("PROGRESS ")?;
+                        meter.store(1 + n.parse::<u32>().ok()?.min(99), Ordering::Relaxed);
                     }
                 }
                 let mut times = std::collections::VecDeque::new();
@@ -261,8 +342,10 @@ impl Service {
             cache: Default::default(),
             revision: 0,
             structure: Default::default(),
+            boundaries: Default::default(),
             order: Default::default(),
             pending: None,
+            obsolete: false,
             started: Instant::now(),
         };
         Some((make(rx, false), shared.then(|| make(rx2, true))))
@@ -272,6 +355,19 @@ impl Service {
             0
         } else {
             1 + self.progress.load(Ordering::Relaxed) as i32
+        }
+    }
+    // Keep an installed model loaded across an encoding change. A pending
+    // request still occupies the worker until its one final response arrives.
+    pub fn reset_decoder(&mut self) {
+        self.cache.clear();
+        self.boundaries.clear();
+        self.order.clear();
+        self.failed.clear();
+        self.structure = Default::default();
+        self.obsolete = self.pending.is_some();
+        if let Ok(mut snapshot) = self.preview.lock() {
+            *snapshot = None;
         }
     }
     pub fn poll(&mut self) -> bool {
@@ -284,9 +380,22 @@ impl Service {
             }
             Ok(value) => {
                 if let Some(key) = self.pending.take() {
+                    if std::mem::take(&mut self.obsolete) {
+                        self.revision = self.revision.wrapping_add(1);
+                        return true;
+                    }
                     if self.cache.len() >= 1024
                         && let Some(old) = self.order.pop_front()
                     {
+                        if let Some((a, b)) = old
+                            .strip_prefix(crate::alignment::ALIGNED)
+                            .and_then(|k| k.split_once('\x1f'))
+                        {
+                            let full = format!("{a}{b}");
+                            if self.boundaries.get(&full) == Some(&a.len()) {
+                                self.boundaries.remove(&full);
+                            }
+                        }
                         self.cache.remove(&old);
                         self.failed.remove(&old);
                     }
@@ -313,12 +422,43 @@ impl Service {
         }
         self.pending.is_none() || self.started.elapsed() < Duration::from_secs(4)
     }
+    // A structural suggestion must not split an already shared request.
+    // Retain the first segmentation only while its aligned key is resident.
+    pub fn plan_boundary(&mut self, source: u8, doc: &samp_text::Document) -> Option<usize> {
+        let proposed = self.structure.observe(source, doc);
+        if self.shared || doc.text().len() > 1024 {
+            return None;
+        }
+        let text = doc.text();
+        if self.cache.contains_key(text.trim()) || self.pending.as_deref() == Some(text.trim()) {
+            return None;
+        }
+        if let Some(i) = self.boundaries.get(text) {
+            return Some(*i);
+        }
+        let i = proposed?;
+        if self.boundaries.len() >= 1024
+            || !self.available()
+            || !matches!(doc.spans().next(),Some((samp_text::Kind::Text,v)) if v==text)
+        {
+            return None;
+        }
+        let (a, b) = text.split_at_checked(i)?;
+        if !a.chars().any(char::is_alphabetic) || !b.chars().any(char::is_alphabetic) {
+            return None;
+        }
+        self.boundaries.insert(text.to_owned(), i);
+        Some(i)
+    }
+    pub fn available(&self) -> bool {
+        self.ready && self.pending.is_none()
+    }
     pub fn request(&mut self, key: &str) {
         self.enqueue(key, false)
     }
     pub fn draft(&mut self, key: &str) -> Option<String> {
         self.enqueue(key, true);
-        if self.pending.as_deref() != Some(key) {
+        if self.obsolete || self.pending.as_deref() != Some(key) {
             return None;
         }
         let state = self.preview.try_lock().ok()?;
@@ -328,8 +468,7 @@ impl Service {
             .map(|(_, value)| value.clone())
     }
     fn enqueue(&mut self, key: &str, live: bool) {
-        if self.ready
-            && self.pending.is_none()
+        if self.available()
             && !self.cache.contains_key(key)
             && self
                 .tx
@@ -343,8 +482,47 @@ impl Service {
 }
 
 #[cfg(test)]
+pub(crate) static MODEL_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_worker_extraction() {
+        let root = std::env::temp_dir().join(format!(
+            "samp-unpack-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(BIN, 8 << 20).unwrap();
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let path = root.join(format!("runtime-{}.exe", &hash[..16]));
+        let stale = path.with_extension(format!("{}.0.tmp", std::process::id()));
+        fs::write(&stale, b"stale").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| assert_eq!(unpack(&root).as_ref(), Some(&path)));
+            }
+        });
+        assert_eq!(fs::read(&stale).unwrap(), b"stale");
+        let modified = path.metadata().unwrap().modified().unwrap();
+        assert_eq!(unpack(&root).as_ref(), Some(&path));
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+        fs::write(&path, b"damaged").unwrap();
+        assert_eq!(unpack(&root).as_ref(), Some(&path));
+        assert!(fs::read(&path).unwrap() == bytes);
+        assert!(unpack(&path).is_none());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(unpack(&root).is_none());
+        fs::remove_dir(&path).unwrap();
+        fs::remove_file(stale).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
     #[test]
     fn lexical_digits_do_not_authorize_unrelated_numbers() {
         for value in ["12월", "오늘 12월.", "3D"] {
@@ -366,7 +544,64 @@ mod tests {
     }
     #[test]
     #[ignore = "requires the embedded release worker and test models"]
+    fn notification_colors() {
+        use crate::{client::Row, view::line};
+        use samp_text::Page;
+        let _models = MODEL_FIXTURE.lock().unwrap();
+        let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+        let mut s = Service::installed(root, "ru-en").unwrap();
+        let original = include_str!("../../samp-text/tests/fixtures/notification.utf8");
+        for (page, blue, gold) in [
+            (Page::Utf8, 0x0088ff, 0xffcc66),
+            (Page::Cp1251, 0x5511cc, 0x22bb33),
+        ] {
+            let input = original
+                .replace("{0088FF}", &format!("{{{blue:06X}}}"))
+                .replace("{0088ff}", &format!("{{{blue:06x}}}"))
+                .replace("{ffcc66}", &format!("{{{gold:06x}}}"));
+            let row = Row {
+                body: page.encode_display(&input, 144).unwrap(),
+                prefix: vec![],
+                color: 0xaaaaaa,
+                prefix_color: 0,
+                stamp: 1,
+                slot: 0,
+            };
+            let before = s.revision;
+            let start = Instant::now();
+            let parts = loop {
+                assert!(s.poll() && start.elapsed().as_secs() < 10);
+                let parts = line(&row, page, &[], Some(&mut s)).0;
+                if parts.iter().any(|(_, v)| v.contains("unread")) {
+                    break parts;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            println!("notification {parts:x?}");
+            assert_eq!(
+                parts.iter().map(|(_, v)| v.as_str()).collect::<String>(),
+                "You have 2 unread notifications [ Y >> SMS ]"
+            );
+            for (color, part) in &parts {
+                if part.trim().is_empty() {
+                    continue;
+                }
+                let expected = if part.contains("You have") || part.contains("unread") {
+                    blue
+                } else {
+                    gold
+                };
+                assert_eq!(*color, expected, "{part}");
+            }
+            if page == Page::Cp1251 {
+                assert_eq!(s.revision, before);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires the embedded release worker and test models"]
     fn offline_routes_and_exit() {
+        let _models = MODEL_FIXTURE.lock().unwrap();
         let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
         for (pair, text) in [
             ("en-ru", "Where is the airport?"),
@@ -403,13 +638,13 @@ mod tests {
                 _ => "аэропорт",
             }));
             if pair == "ru-en" {
-                use crate::{client::Row, surfaces::translate, view::line};
+                use crate::{client::Row, pipeline::render, view::line};
                 use samp_text::{Document, Page};
                 let render = |text: &str, s: &mut Service| {
                     let doc = Document::new(text.as_bytes(), Page::Utf8, &[]).unwrap();
                     for _ in 0..500 {
                         assert!(s.poll());
-                        if let Some(result) = translate(&doc, s, None) {
+                        if let Some(result) = render(&doc, s, 2, false).tagged(0xffffff) {
                             return result;
                         }
                         std::thread::sleep(Duration::from_millis(10));
@@ -424,19 +659,26 @@ mod tests {
                     let mut highlight = String::new();
                     for _ in 0..500 {
                         assert!(s.poll());
-                        let runs =
-                            crate::alignment::styled(&doc, &mut s).expect("alignment unavailable");
-                        if !runs.is_empty() {
+                        if let crate::pipeline::Output::Final(runs) =
+                            crate::pipeline::render(&doc, &mut s, 1, false)
+                        {
                             highlight = runs
                                 .iter()
-                                .filter(|(c, _)| *c == Some(0xff0000))
-                                .map(|(_, v)| v.as_str())
+                                .filter(|p| p.color == Some(0xff0000))
+                                .map(|p| p.text.as_str())
                                 .collect();
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     assert_eq!(highlight.trim(), expected);
+                    let revision = s.revision;
+                    let result = render(input, &mut s);
+                    assert!(result.contains("{FF0000}") && result.contains(expected));
+                    let table = render(&format!("{input}\t\t99$\r\n{input}"), &mut s);
+                    assert!(table.contains("\t\t99$\r\n"));
+                    assert_eq!(table.matches(expected).count(), 2);
+                    assert_eq!(revision, s.revision);
                 }
                 let first = render("{FF0000}До старта 00:45\t$125\nСчёт 1:1", &mut s);
                 let before = s.revision;
@@ -447,6 +689,76 @@ mod tests {
                         && second.contains("00:44\t$9999\n")
                         && second.ends_with("1:2")
                 );
+                assert_eq!(before, s.revision);
+                for tick in (0..60).rev() {
+                    let timer = format!("{{FF0000}}До старта 00:{tick:02}");
+                    assert!(render(&timer, &mut s).ends_with(&format!("00:{tick:02}")));
+                }
+                assert_eq!(before, s.revision, "timer fragments must be warm");
+                let table = "Услуга\t\tЦена\r\nТакси\t\t{AA1100}99$";
+                let menu = render(table, &mut s);
+                let before = s.revision;
+                assert_eq!(render(table, &mut s), menu);
+                let changed = render("Услуга\t\tЦена\r\nТакси\t\t{AA1100}100$", &mut s);
+                assert!(changed.ends_with("\t\t{AA1100}100$"));
+                assert_eq!(s.revision, before);
+                for (first, body) in [(1, "Где находится больница?"), (4, "Когда вы приедете?")]
+                {
+                    let doc = Document::new(body.as_bytes(), Page::Utf8, &[]).unwrap();
+                    let before = s.revision;
+                    for surface in [first, 5 - first] {
+                        assert!(matches!(
+                            crate::pipeline::render(&doc, &mut s, surface, false),
+                            crate::pipeline::Output::Pending
+                        ));
+                        assert_eq!(s.pending.as_deref(), Some(body));
+                    }
+                    // Stop polling the bubble. Chat must still finish.
+                    let answer = render(body, &mut s);
+                    assert_ne!(answer, body);
+                    for surface in [1, 4] {
+                        assert_eq!(
+                            crate::pipeline::render(&doc, &mut s, surface, false)
+                                .tagged(0)
+                                .unwrap(),
+                            answer
+                        );
+                    }
+                    assert_eq!(s.revision, before + 1);
+                    assert!(s.pending.is_none());
+                }
+                for (first, beginning) in [(1, "Вы получили"), (4, "Вы нашли")] {
+                    for value in ["деревянную удочку", "железную лопату"]
+                    {
+                        let text = format!("{beginning} {value}");
+                        s.structure
+                            .observe(1, &Document::new(text.as_bytes(), Page::Utf8, &[]).unwrap());
+                    }
+                    let message = format!("{beginning} золотое кольцо");
+                    let doc = Document::new(message.as_bytes(), Page::Utf8, &[]).unwrap();
+                    let before = s.revision;
+                    for surface in [first, 5 - first] {
+                        assert!(matches!(
+                            crate::pipeline::render(&doc, &mut s, surface, false),
+                            crate::pipeline::Output::Pending
+                        ));
+                    }
+                    let translated = render(&message, &mut s);
+                    assert!(translated.to_lowercase().contains("ring"));
+                    assert_eq!(s.revision, before + 1);
+                }
+                let skills = include_str!("../../samp-text/tests/fixtures/skills.utf8");
+                let table = render(skills, &mut s);
+                let before = s.revision;
+                assert_eq!(render(skills, &mut s), table);
+                let columns = |text: &str| {
+                    Document::new(text.as_bytes(), Page::Utf8, &[])
+                        .unwrap()
+                        .columns()
+                };
+                assert_eq!(columns(skills), columns(&table));
+                let revised = skills.replace("3 [125]", "21 [100]");
+                assert_eq!(render(&revised, &mut s).matches("21 [100]").count(), 4);
                 assert_eq!(before, s.revision);
                 let rp = "[Радио] Капитан John_Smith[152]: Всем собраться у участка!";
                 let result = render(rp, &mut s);
@@ -493,6 +805,52 @@ mod tests {
                 assert!(!display.chars().any(|c| ('А'..='я').contains(&c)));
             }
             if pair == "en-ru" {
+                for (n, form) in [(1, "билет"), (2, "билета"), (5, "билетов"), (21, "билет")]
+                {
+                    let source = format!("I need {n} tickets");
+                    let doc =
+                        samp_text::Document::new(source.as_bytes(), samp_text::Page::Utf8, &[])
+                            .unwrap();
+                    let before = s.revision;
+                    let start = Instant::now();
+                    let result = loop {
+                        assert!(s.poll() && start.elapsed().as_secs() < 8);
+                        if let Some(value) =
+                            crate::pipeline::render(&doc, &mut s, 1, false).tagged(0)
+                        {
+                            break value;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    };
+                    assert!(result.ends_with(&format!("{n} {form}")), "{result}");
+                    let highlighted = format!("{{FF0000}}I need {{00FF00}}{n}{{0000FF}} tickets");
+                    let styled = samp_text::Document::new(
+                        highlighted.as_bytes(),
+                        samp_text::Page::Utf8,
+                        &[],
+                    )
+                    .unwrap();
+                    let output = crate::pipeline::render(&styled, &mut s, 2, false)
+                        .tagged(0)
+                        .unwrap();
+                    assert!(
+                        output.contains(&format!("{{00FF00}} {n}{{0000FF}}")),
+                        "{output}"
+                    );
+                    let draft = crate::pipeline::render(&doc, &mut s, 0, true);
+                    assert_eq!(draft.tagged(0).unwrap(), result);
+                    let crate::pipeline::Output::Final(parts) = draft else {
+                        panic!("missing final draft")
+                    };
+                    assert_eq!(
+                        parts
+                            .iter()
+                            .filter(|p| p.kind == samp_text::Kind::Number)
+                            .count(),
+                        1
+                    );
+                    assert_eq!(s.revision, before + 1);
+                }
                 for source in ["Where are you?", "- Where are you?"] {
                     for _ in 0..400 {
                         assert!(s.poll());
@@ -531,6 +889,19 @@ mod tests {
                         && out.contains("/donate")
                         && !out.chars().any(|c| ('А'..='я').contains(&c))
                 );
+            }
+            if pair == "en-ru" {
+                let key = "Can we meet near the station?";
+                s.request(key);
+                assert!(s.pending.is_some());
+                s.reset_decoder();
+                assert!(s.draft(key).is_none());
+                let start = Instant::now();
+                while !s.available() {
+                    assert!(s.poll() && start.elapsed().as_secs() < 10);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(s.cache.is_empty() && s.failed.is_empty());
             }
             drop(s);
         }

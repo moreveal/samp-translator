@@ -322,7 +322,7 @@ fn load() -> Result<Infer> {
         Err("bridge".into())
     }
 }
-pub fn run(root: &Path, allow: bool) -> Result<()> {
+pub fn run(root: &Path, allow: bool, legacy: Option<&Path>) -> Result<()> {
     let stdin = io::stdin();
     let mut line = String::new();
     if stdin.read_line(&mut line).map_err(fail)? == 0 || line.trim() != "START" {
@@ -339,6 +339,14 @@ pub fn run(root: &Path, allow: bool) -> Result<()> {
         .open(".lock")
         .map_err(fail)?;
     _guard.try_lock().map_err(fail)?;
+    if let Some(old) = legacy {
+        let from = old.join("madlad-v1");
+        for file in files() {
+            if !file.name.ends_with(".zip") && !file.valid(file.name) {
+                let _ = crate::storage::import(&from, Path::new("."), file.name, file.size, file.hash);
+            }
+        }
+    }
     install(allow)?;
     let infer = load()?;
     let sp = std::sync::Arc::new(SentencePieceProcessor::open("spiece.model").map_err(fail)?);

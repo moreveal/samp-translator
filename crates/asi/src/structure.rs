@@ -16,6 +16,8 @@ fn digest<T: Hash>(s: T) -> u64 {
 #[derive(Default)]
 pub struct Observer {
     entries: VecDeque<Pattern>,
+    #[cfg(test)]
+    disabled: bool,
 }
 struct Pattern {
     key: u64,
@@ -24,9 +26,12 @@ struct Pattern {
     shape: Vec<String>,
     previous: Vec<String>,
     changed: Vec<u8>,
-    recent: VecDeque<u64>,
+    recent: VecDeque<Vec<u64>>,
     seen: Instant,
     behavior: Behavior,
+    // Observed correspondence of the constant side, never a translation cache.
+    context: Option<u64>,
+    dependent: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Behavior {
@@ -45,6 +50,10 @@ impl Observer {
     // Stable document boundaries take precedence over a changing word count.
     // Find a common boundary from independent versions. Never assume a field count in prose.
     pub fn observe(&mut self, surface: u8, doc: &Document) -> Option<usize> {
+        #[cfg(test)]
+        if self.disabled {
+            return None;
+        }
         let now = Instant::now();
         if doc.text().len() > 1024 || doc.text().trim_start().starts_with('/') {
             return None;
@@ -77,9 +86,12 @@ impl Observer {
             }
         }
         flush(&mut shape, &mut fields, &mut plain);
+        if shape.len() > 32 {
+            return None;
+        }
         let first = fields.first()?;
         let key = digest((surface, &shape));
-        let observation = digest(&fields);
+        let observation: Vec<_> = fields.iter().map(digest).collect();
         self.entries.retain(|p| now.duration_since(p.seen) < TTL);
         let candidate = self
             .entries
@@ -113,6 +125,11 @@ impl Observer {
             if p.changed[0] > 0 && end < p.anchor.len() {
                 p.changed[0] = 0;
             }
+            if end < p.anchor.len() {
+                p.context = None;
+                p.dependent = false;
+                p.behavior = Behavior::Unknown;
+            }
             p.anchor.truncate(end);
             p
         } else {
@@ -124,6 +141,8 @@ impl Observer {
                 surface,
                 anchor: first.clone(),
                 behavior: Behavior::Unknown,
+                context: None,
+                dependent: false,
                 shape,
                 previous: fields.clone(),
                 changed: vec![0; fields.len()],
@@ -132,13 +151,13 @@ impl Observer {
             }
         };
         if !pattern.recent.contains(&observation) {
-            for ((last, next), n) in pattern
-                .previous
-                .iter()
-                .zip(&fields)
-                .zip(pattern.changed.iter_mut())
-            {
-                if last != next {
+            // A new combination of previously seen values is not fresh
+            // evidence for either position. Equal values in distinct slots
+            // must still have independent histories.
+            for (i, n) in pattern.changed.iter_mut().enumerate() {
+                if pattern.previous[i] != fields[i]
+                    && !pattern.recent.iter().any(|row| row[i] == observation[i])
+                {
                     *n = n.saturating_add(1);
                 }
             }
@@ -146,12 +165,17 @@ impl Observer {
                 pattern.recent.pop_front();
             }
             pattern.recent.push_back(observation);
-            pattern.behavior = Behavior::Unknown;
-            pattern.previous = fields;
             pattern.seen = now;
         }
+        // A replay contributes no new evidence. It still replaces the
+        // current value, so a different value cannot inherit its behavior.
+        if pattern.previous != fields {
+            pattern.behavior = Behavior::Unknown;
+            pattern.previous = fields;
+        }
         let boundary = pattern.anchor.len();
-        let split = (pattern.changed[0] >= 2
+        let split = (!pattern.dependent
+            && pattern.changed[0] >= 2
             && boundary < doc.text().len()
             && doc.text().starts_with(&pattern.anchor)
             && doc.text()[boundary..].starts_with(char::is_whitespace))
@@ -159,15 +183,30 @@ impl Observer {
         self.entries.push_back(pattern);
         split
     }
-    pub fn aligned(&mut self, source: &str, boundary: usize, target: Option<&str>) {
+    pub fn aligned(
+        &mut self,
+        source: &str,
+        boundary: usize,
+        target: Option<&str>,
+        context: &[&str],
+    ) {
         if let Some(p) = self.entries.back_mut()
             && p.anchor.len() == boundary
             && p.previous.first().is_some_and(|s| s == source)
         {
             let evidence = behavior(&source[boundary..], target);
-            if p.behavior != Behavior::Unknown && p.behavior != evidence {
-                p.changed.fill(0);
+            // Preserve observed variation even when agreement changes.
+            // A missing anchor or conflicting aligned translation vetoes
+            // further adaptive requests for this shape until it expires.
+            let fixed = digest(context);
+            if context.is_empty()
+                || context.iter().all(|s| s.trim().is_empty())
+                || p.context.is_some_and(|previous| previous != fixed)
+                || (p.behavior != Behavior::Unknown && p.behavior != evidence)
+            {
+                p.dependent = true;
             }
+            p.context = Some(fixed);
             p.behavior = evidence;
         }
     }
@@ -177,6 +216,178 @@ mod tests {
     use super::*;
     fn doc(s: &str) -> Document {
         Document::new(s.as_bytes(), samp_text::Page::Utf8, &[]).unwrap()
+    }
+    #[test]
+    fn changed_layout_is_local() {
+        let mut o = Observer::default();
+        for tail in ["первое слово", "два слова", "много разных слов"]
+        {
+            o.observe(1, &doc(&format!("Вы получили {tail}")));
+        }
+        let base = doc("Вы получили очень важное сообщение");
+        assert!(o.observe(1, &base).is_some());
+        for other in [
+            "Вы получили\tочень важное сообщение",
+            "Вы получили {00ff00}очень важное сообщение",
+            "[Канал] Вы получили очень важное сообщение",
+            "Вы получили\nочень важное сообщение",
+        ] {
+            assert!(o.observe(1, &doc(other)).is_none());
+        }
+        assert!(o.observe(1, &base).is_some());
+        assert!(o.observe(4, &base).is_none());
+        for entry in &mut o.entries {
+            entry.seen -= TTL;
+        }
+        assert!(o.observe(1, &base).is_none());
+        assert_eq!(o.entries.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "bounded layout comparison, synthetic fixture"]
+    fn compare_layout_candidates() {
+        // Compare an exact document shape with a permissive one-edit
+        // subsequence filter. No inferred candidate may bypass translation.
+        fn shape(d: &Document) -> Vec<Kind> {
+            d.spans().map(|(k, _)| k).take(32).collect()
+        }
+        fn similar(a: &[Kind], b: &[Kind]) -> bool {
+            let mut row = [0usize; 33];
+            for x in a {
+                let mut prev = 0;
+                for (j, y) in b.iter().enumerate() {
+                    let old = row[j + 1];
+                    row[j + 1] = if x == y { prev + 1 } else { row[j].max(old) };
+                    prev = old;
+                }
+            }
+            a.len() + b.len() - 2 * row[b.len()] <= 1
+        }
+        let first = shape(&doc("{CC0000}Итого\t99$\nЧисло\t2"));
+        let variants = [
+            ("{CC0000}Итого\t100$\nЧисло\t21", true),
+            ("{CC0000}Итого\t1$\nЧисло\t1", true),
+            ("{CC0000}Итого\t\t100$\nЧисло\t21", false),
+            ("Итого\t100$\nЧисло\t21", false),
+            ("{00CC00}Итого\t100$\nЧисло\t21", false),
+            ("{CC0000}Итого\t100$\nЧисло\t21\n", false),
+        ]
+        .map(|(s, want)| (shape(&doc(s)), want));
+        for fuzzy in [false, true] {
+            let mut errors = 0;
+            let start = Instant::now();
+            for _ in 0..10000 {
+                for (other, want) in &variants {
+                    let candidate = std::hint::black_box(other);
+                    let accept = if fuzzy {
+                        similar(&first, candidate)
+                    } else {
+                        &first == candidate
+                    };
+                    errors += usize::from(accept != *want);
+                }
+            }
+            println!(
+                "layout fuzzy={fuzzy} errors={}/6 ns_per_pair={}",
+                errors / 10000,
+                start.elapsed().as_nanos() / 60000
+            );
+            if !fuzzy {
+                assert_eq!(errors, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn replay_does_not_inherit_aligned_behavior() {
+        let mut o = Observer::default();
+        let first = "Вы получили John Smith";
+        for text in [first, "Вы получили John_Smith", "Вы получили moreveal"] {
+            o.observe(1, &doc(text));
+        }
+        let latest = "Вы получили moreveal";
+        o.aligned(
+            latest,
+            "Вы получили".len(),
+            Some("moreveal"),
+            &["You received"],
+        );
+        assert_eq!(o.entries.back().unwrap().behavior, Behavior::Preserved);
+        o.observe(1, &doc(first));
+        let p = o.entries.back().unwrap();
+        assert_eq!(p.changed, [2]);
+        assert_eq!(p.behavior, Behavior::Unknown);
+        assert_eq!(p.previous, [first]);
+        assert!(
+            o.observe(1, &doc("Вы получили очень важное сообщение"))
+                .is_some()
+        );
+        assert_eq!(o.entries.back().unwrap().behavior, Behavior::Unknown);
+    }
+    #[test]
+    fn agreement_conflict_only_disables_the_current_shape() {
+        let mut o = Observer::default();
+        for tail in ["письмо", "пакет", "коробка"] {
+            o.observe(1, &doc(&format!("Получено {tail}")));
+        }
+        let boundary = "Получено".len();
+        o.aligned("Получено коробка", boundary, Some("box"), &["Received"]);
+        assert_eq!(o.observe(1, &doc("Получено два письма")), Some(boundary));
+        o.aligned(
+            "Получено два письма",
+            boundary,
+            Some("two letters"),
+            &["Were received"],
+        );
+        assert!(o.observe(1, &doc("Получено три письма")).is_none());
+        let p = o.entries.back().unwrap();
+        assert!(p.dependent && p.changed[0] >= 2);
+        for tail in ["ключ", "пакет", "письмо"] {
+            o.observe(4, &doc(&format!("Получено {tail}")));
+        }
+        assert!(o.observe(4, &doc("Получено значение")).is_some());
+        assert!(o.observe(1, &doc("Получено значение")).is_none());
+    }
+    #[test]
+    fn disabled_observer_and_changed_channels_are_isolated() {
+        let mut disabled = Observer {
+            disabled: true,
+            ..Default::default()
+        };
+        let mut o = Observer::default();
+        let samples = [
+            "[Радио] Капитан John_Smith[152]: Всем собраться у участка!",
+            "[Радио] Капитан John Smith[152]: Встреча: у ворот!",
+            "{FF0000}[Радио] Капитан John Smith[152]: Встреча: у ворот!",
+            "[Связь] Майор Жора[152]: Всем собраться у участка!",
+            "Капитан: 서울에 도착했습니다",
+            "Без префикса: отправка: готово",
+        ];
+        for s in samples {
+            assert_eq!(disabled.observe(1, &doc(s)), None);
+            o.observe(1, &doc(s));
+            assert_eq!(o.entries.back().unwrap().behavior, Behavior::Unknown);
+        }
+        assert!(disabled.entries.is_empty());
+        assert!(o.entries.len() >= 4);
+    }
+    #[test]
+    fn combinations_do_not_confirm_independence() {
+        let mut o = Observer::default();
+        for row in [
+            "First John Smith 5 5",
+            "First John_Smith 5 5",
+            "First John Smith 7 5",
+            "First John_Smith 7 7",
+        ] {
+            assert!(o.observe(1, &doc(row)).is_none());
+        }
+        assert_eq!(o.entries.back().unwrap().changed, [1, 1, 1]);
+        let text = "First это обычная фраза 7 5";
+        let boundary = o.observe(1, &doc(text)).unwrap();
+        assert_eq!(&text[..boundary], "First");
+        assert_eq!(o.entries.back().unwrap().changed, [2, 1, 1]);
+        assert_eq!(o.entries.back().unwrap().behavior, Behavior::Unknown);
     }
     #[test]
     fn changes_do_not_set_translation_policy() {

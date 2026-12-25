@@ -1,0 +1,73 @@
+# One private R3-1 test session
+
+SAMP-23 · SAMP Translator 2.0 beta 11 · SA-MP 0.3.7 R3-1 · Windows x64
+
+The reference ASI is `dist/SAMPTranslator.asi` from `dist/SAMPTranslator.zip`. Record the file hash before starting. For SAMP-32, capture the detected client profile in startup.log before checking any surface. The reference SHA-256 is `E7352F680BDD2C5B86C382E3B6881402E4E69467D26FA6016FB53FDDBD8EDC7A`. Use the actual hash in reports if testing a newer build.
+
+## Prepare the private server
+
+In PowerShell 7 from the repository root, point ServerRoot at your local open.mp folder with qawno. Keep the terminal open. Press Enter there to stop the server when finished.
+
+    Get-FileHash dist/SAMPTranslator.asi
+    ./tests/loopback/run.ps1 -ServerRoot E:/GitHub/Pears-Samp -Port 17777 -Serve
+
+For the profile check, run the same command in a second terminal with **17778**. The first server is A and the second is B. Use only **127.0.0.1**. The terminal prints the folder containing `log.txt`. Never use these commands or send test messages on a public server.
+
+Use your own disposable R3-1 setup with an ASI loader and one copy of the test ASI. Start with standard chat. If you already have a separate setup with moved chat, repeat the chat and input checks there without changing the other plugin. A second local player is useful for observing bubbles. Mark unavailable setups as untested.
+
+## At spawn
+
+Open **Ctrl + Alt + T**. Enable translation, select Russian as the server language, English as your language, Windows-1251 and Fast. Enable chat, original on hover, dialogs, bubbles and 3D labels. Allow the language packs to finish downloading.
+
+| Screen and tasks | Action and expected result | If it fails, capture |
+| --- | --- | --- |
+| Settings · SAMP-5, 28, 29 | Check the centered 2.0 badge, by moreveal credit and interface flags. Open each language list. Scroll both ways away from the ends without clicking. Rows move and the selection stays put. Close the list. Hover over the translated spawn line outside the panel. Chat stays visible and the original retains its colors. Repeat at a small resolution. | Video with the pointer, resolution and the wheel or hover entries in startup.log. |
+| Replacement chat · SAMP-35 | With the room UI loaded before joining, receive a plain line, a repeated line and a colored line. Scroll back, change the target language, then disable translation. Check the same messages in place, hover and copy the originals and open a context menu. Confirm linked items remain clickable. Repeat the input checks below in the room editor with a second private player. | Record the host build and startup.log room capabilities, text drawn, translation drawn, editor active, edit applied and translated submit. Compare the recipient's text, channel and count against the draft. |
+| Chat · SAMP-1, 4, 5, 15, 19 | Compare the colored disagreement at spawn with its original. Check whether highlighting follows the negation. Run `/burst`, scroll history, cycle F7 and return. Toggle translation off and on. Look for clipped, doubled or overlapping rows. Repeat hover, selection, copying and right click with moved chat. | Original and translated screenshots at the same scroll position, font size and chat position. |
+| Load and bubbles · SAMP-12, 14, 17 | Run `/burst` then `/say`. The latter posts the same sentence to chat and a short bubble. Have the other player watch within 40 units. Compare wording and order. The bubble should expire after about 1.5 seconds without reappearing. Check that the language settings stayed put. | A short recording on the receiving side with the chat and speaker in view. |
+| 3D labels · SAMP-6, 8, 9, 16 | Turn around, walk toward the 48 labels and watch the countdown for a minute. Check nearby labels first, changing digits and missing or stale text. Run `/reuse` once. The cash desk should become a pharmacy, with no old translation returning. | Before and after shots, approximate wait and the **Label replacement** log line. |
+
+## Input and dialogs
+
+Use harmless test text only. Turn on **My chat messages** and **Dialog replies** separately. Leave the password field empty.
+
+| Screen and tasks | Action and expected result | If it fails, capture |
+| --- | --- | --- |
+| Chat input · SAMP-4, 5, 11, 14, 29, 30 | Type “Meet me at the station”, then change the destination before the draft settles. Toggle settings during typing. The draft stays visible and nothing sends. Wait for the final translation and press Enter once. Verify one translated message on the receiving side. Repeat with Alt+Enter for one unchanged message. Then use the up arrow, edit and send once. Repeat with moved chat. | Video of the field, draft, pressed key and received message count. |
+| Dialogs · SAMP-2, 3, 4, 13 | Open `/d0` for a message, `/d1` for input, `/d2` for a list, `/d3` for an empty password, `/d4` for columns and `/d5` for columns with a header. Compare on and off. Check the empty middle cell, prices, row selection and both buttons. Reopen to check warm display. | Screenshot and one **Dialog** log line with dialog ID, button and row per action. |
+| Reply · SAMP-3, 5, 14 | In `/d1`, try a short reply with translation disabled, enabled and bypassed with Alt+Enter. Confirm once each. Cancel a fourth attempt. The log should show one response per action. In `/d3` no draft should appear. | Record the draft and response counts. The fixture does not log the reply text, so counts alone cannot prove its contents. |
+
+## Native displays and reconnect
+
+These native display checks establish a baseline. Translation of TextDraw, GameText and classic Menu is unconfirmed in this build.
+
+| Screen and tasks | Action and expected result | If it fails, capture |
+| --- | --- | --- |
+| TextDraw · SAMP-20 | Use `/draw` and click the global prompt and personal score. Reopen if needed. Run `/change`, then `/hide`. Check the sprint key, TAXI line break, personal OK, click targets and complete disappearance. | Before and after images and **Global click** or **Player click** IDs. |
+| GameText and Menu · SAMP-21, 22 | Run `/game`. The two-line message should disappear after about 1.2 seconds without restarting. Open `/menu`. Check two columns and 12 items. Item 2 is disabled and Item 3 has no price. Select a row, reopen and exit. | Video, **Selected row** and **Menu exit** log entries. |
+| Reset · SAMP-5, 27, 28, 29 | With chat and settings visible, Alt+Tab out and back. Change resolution and return. Reopen a language list and a dialog. Check the cursor, scrolling, text and one copy of each surface. | Resolution before and after, display mode, video and startup.log. |
+| Reconnect · SAMP-7, 8, 19 | Leave A during a burst. On B choose a different server language and encoding, then change your language to a third language. Return to A. Its Russian and Windows-1251 settings should return with the new player language. Check for late rows from B. Repeat after restarting if possible. | Port order, settings on A/B/A and any stale rows. |
+| Exit · SAMP-5, 24 | Close GTA normally. Check that its translation workers exit. Stop the fixture terminals with Enter. | Time to exit and remaining runtime process names and paths. |
+
+Send the build hash, task number, steps, expected and actual behavior, and the indicated evidence. Hide private data. Use `SAMPTranslator/startup.log` beside the game or under `%LOCALAPPDATA%/SAMPTranslator`.
+
+## Evidence limits
+
+The [fixture](../tests/loopback/translator.pwn) compiled, bound only to 127.0.0.1 on port 17777 and released that port. No player connected. The [automated checks](VALIDATION.md) measure fixture work. Actual frame times, physical input, device resets, network delivery and other plugins require the game. The stock fixture cannot prove wrapping beyond 144 bytes in one native entry, all Unicode encodings or custom GTA font mappings. Do not join messages or bypass server limits to simulate these cases.
+
+## Room adapter checks
+
+Run `/room` on the private fixture. Compare both copies of each colored line before and after a target language change. Check that the count is gold and the words after it are blue. Return to Russian server language and English player language. Type “Where is the airport?” for each attempt. Wait for the final draft and use Enter, then repeat with Alt+Enter. On the third attempt, transfer the translation to the field, edit it to “Где аэропорт 42?” and press Enter. Check the recipient and three numbered room receipts in the server log. Expect the model result, the unchanged English source and the edited text in order. The fixture recognizes “А где же аэропорт?” from the local CPU test. A different model may produce a different translation. Compare any “other” receipt against the actual preview at the recipient. Repeat with Enter during draft generation. No extra receipts should appear. Use only disposable test messages.
+
+The adapter identifies UI operations by normalized code signatures. It does not need an API export, a particular filename, SAMPFUNCS or a launcher. Never require an incidental signal when the operation does not use it. A modified implementation can leave a single operation unavailable. See the adapter discovery rule in AGENTS.md.
+
+The chat room capabilities line in startup.log combines four values. Add 1 for plain message drawing, 2 for draft preview, 4 for transferring a draft to the editor and 8 for translated submit. A value of 0xf means all four paths were installed. Confirm the corresponding events and visual behavior separately. Existing rich messages with interactive children retain their original rendering. Hover currently assumes an 18-pixel row. Check small and large fonts. Oversize translated drafts stay in the editor without automatic splitting.
+
+The optional SAMP_TEST_ROOM variable points to an inert x86 room plugin image for the room_profile test. It checks matching, callback creation without activation, removal, an image without exports and individual method mismatches. It never runs the host plugin. The DX9 check uses fixture callbacks, local models and a mock recipient. Neither test establishes live compatibility.
+
+
+### Recorded room evidence
+
+The owner confirmed manual testing and in-place translations on R3 at 2560×1440 with Translator A168A925 and room build E5D6C9F6 (SHA-256 prefixes). The log independently recorded room translation drawing, an active room editor, the preview alongside settings, translated submit and an original at EndScene. All available room binaries had the same digest. This observation covers one distinct room build.
+
+The later E7352F68 package passed the isolated DX9 dispatch cases for translation, original, edited text, commands and an expired edit revision. The offline worker translated the same Russian source to English, Korean and English again. Repeated presentation requests used the current result. The recipient counts in these checks came from the fixture, not a connected game client.

@@ -108,6 +108,21 @@ extern "C" void st_bind(void *module, Entry entry, Draw draw, Draw lost) {
 extern "C" void chat_event(unsigned);
 // Keep the client's own buffer intact. The direct path knows the slot from
 // its address. Another renderer can pass a bounded temporary span instead.
+// Only called from the chat sprite's font callback. A replacement may
+// supply a complete bounded row without ever populating CChat::entries.
+static unsigned replacementSlot(const Frame &frame, const char *src, size_t n) {
+    unsigned slot = 100;
+    for (unsigned i = 0; i < frame.entries.size(); ++i) {
+        const auto &raw = frame.entries[i].raw;
+        if (raw.empty() || raw.size() != n || memcmp(raw.data(), src, n))
+            continue;
+        if (slot != 100)
+            return 100;
+        slot = i;
+    }
+    return slot;
+}
+
 static int __cdecl tryEntry(void *chat, const char *src, RECT rect, unsigned color, int length = -1) {
     if (!chat || !src || length >= 144 || length < -1)
         return 0;
@@ -119,7 +134,16 @@ static int __cdecl tryEntry(void *chat, const char *src, RECT rect, unsigned col
     const size_t n = length < 0 ? strnlen_s(src, 144) : size_t(length);
     if (!n || n >= 144)
         return 0;
-    if (offset < stride * 100) {
+    if (frame->external) {
+        if (offset < stride * 100 || originalEntry)
+            return 0;
+        slot = replacementSlot(*frame, src, n);
+        if (slot < 100) {
+            chat_event(1u << 25);
+            if (frame->entries[slot].display == frame->entries[slot].original)
+                return 0;
+        }
+    } else if (offset < stride * 100) {
         if (offset % stride != 32)
             return 0;
         slot = unsigned(offset / stride);
@@ -174,7 +198,7 @@ void __cdecl openMenu(const char *) { menuRequested = true; }
 void registerMenu() {
     auto input = field<void *>(base, api.input);
     static void *registered = nullptr;
-    if (!input || registered == input)
+    if (!input || registered == input || !api.findCommand || !api.addCommand)
         return;
     auto findCommand = reinterpret_cast<void *(__thiscall *)(void *, const char *)>(base + api.findCommand);
     using Add = void(__thiscall *)(void *, const char *, void(__cdecl *)(const char *));
@@ -250,14 +274,18 @@ static int __cdecl finishChat(void *chat, int busy) {
         auto bar = field<void *>(chat, 278 + 8);
         int start = bar ? field<int>(bar, 142) : 0;
         int count = std::clamp(field<int>(chat, 0), 0, 100);
+        if (f->external) {
+            start = 0;
+            count = 100;
+        }
         if (start >= 0 && start < 100) {
             for (int i = start; i < std::min(100, start + count); i++) {
                 if (hits[i].slot != unsigned(i) || !PtInRect(&hits[i].rect, p))
                     continue;
                 auto &item = f->entries[i];
                 auto raw = static_cast<const char *>(chat) + entries + i * stride + 32;
-                if (!item.raw.empty() && item.raw.size() == strnlen_s(raw, 144) &&
-                    !memcmp(raw, item.raw.data(), item.raw.size()))
+                if (f->external || (!item.raw.empty() && item.raw.size() == strnlen_s(raw, 144) &&
+                                    !memcmp(raw, item.raw.data(), item.raw.size())))
                     hit = &hits[i];
                 break;
             }
@@ -273,8 +301,11 @@ static int __cdecl finishChat(void *chat, int busy) {
         }
         hit = &anchor;
     }
-    updateDraft(*f, focused && !toggle);
+    updateDraft(*f, focused, toggle || settingsVisible.load());
     bool open = renderUi(dev, *f, hit, toggle);
+    roomHover = {};
+    if (f->external)
+        hits.fill(Hit{});
     if (focused && g && refreshCursor.exchange(false) && open && ownsCursor && mode == 2) {
         setCursor(g, 0);
         setCursor(g, 2);
@@ -445,8 +476,11 @@ struct Scope {
 };
 } // namespace
 extern "C" unsigned surface_text(unsigned page, int kind, const char *text, unsigned length, char *result,
-                                 unsigned capacity);
-extern "C" void st_surfaces(Draw a, Draw b, Draw c, Little draw) {
+                                 unsigned capacity, unsigned base);
+extern "C" void sample_labels(void *pool);
+static bool samplePool = false;
+extern "C" void st_surfaces(Draw a, Draw b, Draw c, Little draw, bool pool) {
+    samplePool = pool;
     labels = a;
     bubbles = b;
     dialog = c;
@@ -454,6 +488,8 @@ extern "C" void st_surfaces(Draw a, Draw b, Draw c, Little draw) {
 }
 static void __fastcall drawLabels(void *self, void *) {
     Scope guard(8);
+    if (samplePool)
+        sample_labels(self);
     labels(self);
     beforeChat();
 }
@@ -469,7 +505,7 @@ static void __fastcall drawDialog(void *self, void *) {
 // ID3DXFont::DrawTextW on the client's small font. Measure all runs before
 // drawing so a failed layout can still use the unchanged native call.
 static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RECT bounds, int format,
-                       unsigned color, int shadow) {
+                       unsigned color, int shadow, std::vector<int> *stops = nullptr) {
     auto wrapper = field<void *>(self, 4);
     auto font = wrapper ? field<void *>(wrapper, 4) : nullptr;
     auto outline = field<void *>(self, 12);
@@ -495,14 +531,11 @@ static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RE
     int h = 0;
     unsigned ink = color;
     for (int i = 0; i < size;) {
-        if (str[i] == L'\n') {
+        if (str[i] == L'\n' || str[i] == L'\r') {
+            if (str[i] == L'\r' && i + 1 < size && str[i + 1] == L'\n') ++i;
             lines.push_back(0);
             column = 0;
             cell = 0;
-            ++i;
-            continue;
-        }
-        if (str[i] == L'\r') {
             ++i;
             continue;
         }
@@ -546,6 +579,16 @@ static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RE
             width = total;
             total = next;
         }
+        // Fall through before drawing any pixels if the translated grid
+        // would escape the bounds supplied by the owner.
+        if (bounds.right > bounds.left && total - std::max(h, 8) > bounds.right - bounds.left)
+            return false;
+        // A zero-height guide or an explicit unclipped draw supplies only an
+        // anchor. For a finite box, decline the whole grid before any row leaks.
+        if (!(format & DT_NOCLIP) && bounds.bottom > bounds.top &&
+            h * int(lines.size()) > bounds.bottom - bounds.top)
+            return false;
+        if (stops) *stops = widths;
         for (auto &piece : pieces)
             piece.x += widths[piece.column];
         std::fill(lines.begin(), lines.end(), total - std::max(h, 8));
@@ -584,7 +627,7 @@ static void __fastcall drawLittle(void *self, void *, void *sprite, const char *
             char output[8192];
             auto frame = current();
             unsigned n =
-                frame ? surface_text(frame->page, surface, text, unsigned(length), output, sizeof(output))
+                frame ? surface_text(frame->page, surface, text, unsigned(length), output, sizeof(output), color)
                       : 0;
             if (n & 0x80000000u) {
                 if (wideLittle(self, sprite, output, int(n & 0x7fffffffu), rect, format, color, shadow))
@@ -622,16 +665,180 @@ int __fastcall captureStyle(void *chat, void *, const char *text, RECT rect, uns
     auto mode = field<int>(chat, 8);
     return text && *text && rect.left == 41 && color == 0x80aabbcc && mode >= 1 && mode <= 2 ? mode : 0;
 }
+
+// Deterministic coordinates for the hidden DX9 fixture. The real D3DX font
+// checks below exercise the same renderer with device-dependent metrics.
+struct TableProbe {
+    struct Cell {
+        std::wstring text;
+        LONG x, y;
+        DWORD ink;
+    };
+    DrawTextWide *methods;
+    std::vector<Cell> drawn;
+    const char *original = nullptr;
+    int calls = 0;
+    static int WINAPI draw(void *self, void *, const wchar_t *text, int len, RECT *r, DWORD flags, DWORD ink) {
+        if (flags & DT_CALCRECT) {
+            r->right = r->left + len * 8;
+            r->bottom = r->top + 14;
+        } else {
+            auto probe = static_cast<TableProbe *>(self);
+            probe->drawn.push_back({std::wstring(text, len), r->left, r->top, ink});
+        }
+        return 14;
+    }
+    static void __fastcall native(void *self, void *, void *, const char *text, RECT, int, unsigned, int) {
+        auto probe = static_cast<TableProbe *>(self);
+        probe->original = text;
+        ++probe->calls;
+    }
+};
+
+static bool testTableLayout() {
+    DrawTextWide methods[16]{};
+    methods[15] = TableProbe::draw;
+    TableProbe probe{methods};
+    void *wrapper[] = {nullptr, &probe};
+    void *fm[] = {nullptr, wrapper, nullptr, &probe, nullptr, nullptr};
+    const unsigned baseInk = 0x80543210;
+    const RECT bounds{10, 20, 498, 100};
+    // With no active translation surface, forward the exact native buffer once.
+    const char original[] = "\xD2\xEE\xE2\xE0\xF0\t\t99$";
+    {
+        Scope disabled(0);
+        auto saved = little;
+        little = reinterpret_cast<Little>(TableProbe::native);
+        drawLittle(&probe, nullptr, nullptr, original, bounds, DT_CENTER, baseInk, 0);
+        little = saved;
+    }
+    if (probe.calls != 1 || probe.original != original || !probe.drawn.empty())
+        return false;
+    // Unicode original and translated presentations. A missing middle cell
+    // must not move the price, even when the translation widens column zero.
+    for (auto sample : {"Товар\tОписание\tЦена\r\n{FF0000}Чай\t\t99$\r\nA\t{00AAFF}B\t",
+                        "Item\tDescription\tPrice\r\n{FF0000}Hot green tea\t\t99$\r\nA\t{00AAFF}B\t",
+                        "항목\t설명\t가격\r\n{FF0000}녹차\t\t99$\r\nA\t{00AAFF}B\t"}) {
+        auto draw = [&](RECT rect, int flags) {
+            probe.drawn.clear();
+            return wideLittle(fm, nullptr, sample, int(strlen(sample)), rect, flags, baseInk, 0);
+        };
+        for (int align : {0, int(DT_RIGHT), int(DT_CENTER)}) {
+            for (int vertical : {0, int(DT_BOTTOM), int(DT_VCENTER)}) {
+                if (!draw(bounds, align | vertical) || probe.drawn.size() != 7)
+                    return false;
+                const auto &c = probe.drawn;
+                auto width = [&](int i) { return int(c[i].text.size()) * 8; };
+                int second = std::max(width(0), width(3)) + 14;
+                int third = second + std::max(width(1), width(6)) + 14;
+                int pad = bounds.right - bounds.left - third - std::max(width(2), width(4));
+                int left = bounds.left + (align == DT_RIGHT ? pad : align == DT_CENTER ? pad / 2 : 0);
+                int top = bounds.top + (vertical == DT_BOTTOM ? 38 : vertical == DT_VCENTER ? 19 : 0);
+                if (c[0].x != left || c[3].x != left || c[5].x != left || c[1].x != left + second ||
+                    c[6].x != c[1].x || c[2].x != left + third || c[4].x != c[2].x ||
+                    c[0].y != top || c[3].y != top + 14 || c[5].y != top + 28 || c[4].text != L"99$" ||
+                    c[0].ink != baseInk || c[3].ink != 0x80ff0000 || c[6].ink != 0x8000aaff)
+                    return false;
+            }
+            if (draw({10, 20, 498, 61}, align) || !probe.drawn.empty())
+                return false;
+            if (!draw({10, 20, 498, 62}, align) || probe.drawn.size() != 7)
+                return false;
+            if (!draw({10, 20, 498, 20}, align) || !draw({10, 20, 498, 61}, align | DT_NOCLIP))
+                return false;
+            if (draw({-500, -100, -490, -20}, align) || !probe.drawn.empty())
+                return false;
+            if (!draw({-500, -100, -12, -20}, align) || probe.drawn.size() != 7 ||
+                probe.drawn.front().x >= 0 || probe.drawn.front().y != -100)
+                return false;
+        }
+    }
+    return true;
+}
 } // namespace
+namespace {
+    using MakeFont = HRESULT(WINAPI *)(IDirect3DDevice9 *, int, UINT, UINT, UINT, BOOL, DWORD, DWORD, DWORD,
+                                       DWORD, LPCWSTR, void **);
+    using MakeSprite = HRESULT(WINAPI *)(IDirect3DDevice9 *, void **);
+
+struct PreviewFonts {
+    HMODULE library=nullptr;
+    void *font=nullptr,*batch=nullptr;
+    void reset(){
+        if(batch) static_cast<IUnknown *>(batch)->Release();
+        if(font) static_cast<IUnknown *>(font)->Release();
+        if(library)FreeLibrary(library);
+        batch=nullptr;font=nullptr;library=nullptr;
+    }
+    bool ready(IDirect3DDevice9 *d){
+        if(font && batch)return true;
+        library=LoadLibraryExW(L"d3dx9_25.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!library)return false;
+        auto create=reinterpret_cast<MakeFont>(GetProcAddress(library,"D3DXCreateFontW"));
+        auto sprite=reinterpret_cast<MakeSprite>(GetProcAddress(library,"D3DXCreateSprite"));
+        if(create && sprite && SUCCEEDED(create(d,-16,0,FW_BOLD,1,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Arial",&font)) && SUCCEEDED(sprite(d,&batch)))return true;
+        reset();return false;
+    }
+} preview;
+}
+void releasePreview(){preview.reset();}
+bool previewChat(IDirect3DDevice9 *d,const Frame &frame,POINT mouse,bool force,Hit &hover){
+    if(!preview.ready(d))return false;
+    auto batch=preview.batch;
+    auto table=*static_cast<void ***>(batch);
+    auto begin=reinterpret_cast<HRESULT(WINAPI *)(void *,DWORD)>(table[8]);
+    auto end=reinterpret_cast<HRESULT(WINAPI *)(void *)>(table[11]);
+    if(FAILED(begin(batch,16)))return false;
+    void *wrapper[]={*static_cast<void ***>(preview.font),preview.font};
+    void *fm[]={wrapper,nullptr,preview.font};
+    auto manager=fm;
+    std::array<unsigned char,25600> sample{};
+    int mode=2;
+    memcpy(sample.data()+fonts,&manager,4);
+    memcpy(sample.data()+sprite,&batch,4);
+    memcpy(sample.data()+device,&d,4);
+    memcpy(sample.data()+8,&mode,4);
+    if (force) {
+        Frame replacement;
+        replacement.entries[99].raw = "100% {ffcc00}test";
+        auto &raw = replacement.entries[99].raw;
+        if (replacementSlot(replacement, raw.data(), raw.size()) != 99 ||
+            replacementSlot(replacement, raw.data(), raw.size() - 1) != 100)
+            return false;
+        replacement.entries[98].raw = raw;
+        if (replacementSlot(replacement, raw.data(), raw.size()) != 100)
+            return false;
+    }
+    int top=33;
+    LONG right=44;
+    bool ok=true;
+    for(unsigned i=0;i<frame.entries.size();++i){
+        const auto &e=frame.entries[i];
+        if(e.parts.empty())continue;
+        wchar_t stamp[16]{};
+        swprintf_s(stamp,L"[16:36:%02u] ",9+i*2);
+        Item clock;
+        clock.parts.push_back({0xd0d5da,stamp});
+        RECT r{44,top,740,top+20};
+        LONG margin=0,width=0;
+        ok=paint(sample.data(),clock,r,0xffffffff,margin)>0 && ok;
+        r.left+=margin;
+        ok=paint(sample.data(),e,r,0xffffffff,width)>0 && ok;
+        RECT row{44,top,r.left+width,top+20};
+        right=std::max(right,row.right);
+        if(force ? i==1 : PtInRect(&row,mouse))hover={row,i};
+        top+=20;
+    }
+    if(hover.slot<100)hover.rect.right=right;
+    return SUCCEEDED(end(batch)) && ok;
+}
 bool testChatFont(IDirect3DDevice9 *d, const Frame &f) {
-    if (!testDraft())
+    if (!testDraft() || !testTableLayout())
         return false;
     auto dx = LoadLibraryExW(L"d3dx9_25.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!dx)
         return false;
-    using MakeFont = HRESULT(WINAPI *)(IDirect3DDevice9 *, int, UINT, UINT, UINT, BOOL, DWORD, DWORD, DWORD,
-                                       DWORD, LPCWSTR, void **);
-    using MakeSprite = HRESULT(WINAPI *)(IDirect3DDevice9 *, void **);
     auto create = reinterpret_cast<MakeFont>(GetProcAddress(dx, "D3DXCreateFontW"));
     auto spriteFactory = reinterpret_cast<MakeSprite>(GetProcAddress(dx, "D3DXCreateSprite"));
     void *font = nullptr, *batch = nullptr;
@@ -653,6 +860,21 @@ bool testChatFont(IDirect3DDevice9 *d, const Frame &f) {
             const char *wideSample = "한글\t\t{FF0000}текст\n표\t42\tABC";
             ok = wideLittle(fm, batch, wideSample, int(strlen(wideSample)), {5, 120, 420, 190}, 0, 0xffffffff,
                             1);
+            std::vector<int> stops;
+            const char *tableSample = "Заголовок\t\tЦена\r\n{FF0000}긴 이름\t\t100$\r\nA\tB\t";
+            if (!wideLittle(fm, batch, tableSample, int(strlen(tableSample)), {5, 200, 540, 300},
+                            DT_CENTER, 0xffffffff, 1, &stops) ||
+                stops.size() != 3 || stops[0] != 0 || stops[1] <= 0 || stops[2] <= stops[1])
+                ok = false;
+            for (int align : {0, int(DT_RIGHT), int(DT_CENTER)}) {
+                std::vector<int> measured;
+                if (wideLittle(fm, batch, tableSample, int(strlen(tableSample)), {5, 200, 15, 300},
+                               align, 0xffffffff, 1, &measured) || !measured.empty())
+                    ok = false;
+                if (wideLittle(fm, batch, tableSample, int(strlen(tableSample)), {5, 200, 540, 201},
+                               align | DT_BOTTOM, 0xffffffff, 1, &measured) || !measured.empty())
+                    ok = false;
+            }
             observeFonts(sample.data());
             if (!displayChanged.exchange(false))
                 ok = false;
