@@ -468,6 +468,7 @@ using Little = void(__thiscall *)(void *, void *, const char *, RECT, int, unsig
 namespace {
 Draw labels = nullptr, bubbles = nullptr, dialog = nullptr;
 Little little = nullptr;
+thread_local void *activePanel = nullptr;
 thread_local int surface = 0;
 struct Scope {
     int previous;
@@ -500,7 +501,11 @@ static void __fastcall drawBubbles(void *self, void *) {
 }
 static void __fastcall drawDialog(void *self, void *) {
     Scope guard(field<int>(self, 44) == 3 ? 0 : 2);
+    auto previous = activePanel;
+    activePanel = surface && base && field<void *>(base, api.dialog) == self && field<int>(self, 40)
+                      ? field<void *>(self, 28) : nullptr;
     dialog(self);
+    activePanel = previous;
 }
 // ID3DXFont::DrawTextW on the client's small font. Measure all runs before
 // drawing so a failed layout can still use the unchanged native call.
@@ -619,6 +624,8 @@ static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RE
     }
     return true;
 }
+#include "dxut.inl"
+
 static void __fastcall drawLittle(void *self, void *, void *sprite, const char *text, RECT rect, int format,
                                   unsigned color, int shadow) {
     if (surface && text && *text) {
@@ -876,6 +883,8 @@ bool testChatFont(IDirect3DDevice9 *d, const Frame &f) {
                     ok = false;
             }
             observeFonts(sample.data());
+            if (!testPanelRow(font, batch))
+                ok = false;
             if (!displayChanged.exchange(false))
                 ok = false;
             observeFonts(sample.data());

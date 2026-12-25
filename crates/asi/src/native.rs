@@ -5,7 +5,7 @@ use std::ffi::{CString, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-// Only the documented IDirect3DDevice9::EndScene method is requested here.
+// Shared by EndScene and the optional DXUT text callback.
 // Keep the existing callback chain and publish the continuation before enabling.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn st_end_scene(target:*mut c_void,callback:*mut c_void,previous:*mut *mut c_void)->bool{
@@ -59,6 +59,8 @@ unsafe extern "C" {
     fn st_input(process: *mut c_void, read: *mut c_void, close: *mut c_void, cursor: *mut c_void);
     fn st_callback(index: u32) -> *mut c_void;
     fn st_bind(module: HMODULE, entry: *mut c_void, draw: *mut c_void, lost: *mut c_void);
+    fn st_dxut() -> *mut c_void;
+    static mut dxut_original: *mut c_void;
     fn st_surfaces(a: *mut c_void, b: *mut c_void, c: *mut c_void, d: *mut c_void, pool: bool);
     fn st_publish(
         page: i32,
@@ -103,7 +105,7 @@ extern "C" fn translator_frame(width: u32, height: u32) {
     FRAME_SEEN.store((width << 16) | height, Ordering::Relaxed);
 }
 
-fn plan(mut ok: [bool; 13]) -> Result<([bool; 13], u32), &'static str> {
+fn plan(mut ok: [bool; 13], dxut_available: bool) -> Result<([bool; 13], u32), &'static str> {
     if !ok[2] {
         return Err("fonts.lost unavailable");
     }
@@ -129,7 +131,11 @@ fn plan(mut ok: [bool; 13]) -> Result<([bool; 13], u32), &'static str> {
             features |= 2;
         }
     } else {
-        ok[5] = false;
+        if ok[5] && dxut_available {
+            features |= 2;
+        } else {
+            ok[5] = false;
+        }
         if ok[0] {
             ok[3] = false;
             ok[4] = false;
@@ -143,6 +149,30 @@ fn plan(mut ok: [bool; 13]) -> Result<([bool; 13], u32), &'static str> {
         features |= 768;
     }
     Ok((ok, features))
+}
+
+// CDXUTDialog::DrawText and its GetFont call, checked independently of small text.
+unsafe fn dxut(module: HMODULE, profile: &Profile) -> Option<*mut c_void> {
+    let (offset, distance) = match profile.id {
+        "R1" => (0x88a30, 0x5f90),
+        "R3" => (0x8c950, 0x5fa0),
+        "R5" => (0x8d060, 0x5fa0),
+        "DL" => (0x8cae0, 0x5fa0),
+        _ => return None,
+    };
+    unsafe {
+        let entry = module.cast::<u8>().add(offset);
+        let code = std::slice::from_raw_parts(entry, 0x34c);
+        let get = std::slice::from_raw_parts(entry.sub(distance), 35);
+        (code.starts_with(&[0x55,0x8b,0xec,0x83,0xe4,0xf0,0x83,0xec,0x74])
+            && code[0x11c] == 0xe8
+            && i32::from_le_bytes(code[0x11d..0x121].try_into().ok()?) == -(distance as i32)-0x121
+            && get == b"\x8b\x81\x3a\x01\x00\x00\x85\xc0\x75\x03\xc2\x04\x00\x8b\x54\x24\x04\x8b\x89\x52\x01\x00\x00\x8b\x0c\x91\x8b\x50\x14\x8b\x04\x8a\xc2\x04\x00"
+            && code[0x163..0x169] == [0x8b,0x88,4,1,0,0]
+            && code[0x1a9..0x1ac] == [0xff,0x53,0x38]
+            && code[0x334..0x337] == [0xff,0x52,0x38]
+            && code[0x349..] == [0xc2,0x14,0]).then_some(entry.cast())
+    }
 }
 
 pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile) -> bool {
@@ -198,7 +228,8 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
         }
         let mut owned = originals.map(|v| !v.is_null());
         let result = (|| -> Result<u32, String> {
-            let (enabled, mut flags) = plan(owned)?;
+            let panel = dxut(module, profile);
+            let (enabled, mut flags) = plan(owned, panel.is_some())?;
             // A busy callback still has a callable native entry. A missing
             // interface does not. Do not send through unresolved addresses.
             if callbacks[7] == 0 {
@@ -232,6 +263,20 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
                 }
             }
             MinHook::apply_queued().map_err(|e| format!("activate: {e:?}"))?;
+            if enabled[5] {
+                if let Some(entry) = panel {
+                    if st_end_scene(entry, st_dxut(), &raw mut dxut_original) {
+                        *log += "DXUT text active\n";
+                    } else {
+                        *log += "DXUT text hook unavailable\n";
+                        if !enabled[6] {
+                            flags &= !2;
+                        }
+                    }
+                } else {
+                    *log += "DXUT text or font layout mismatch\n";
+                }
+            }
             Ok(flags)
         })();
         if result.is_err() {
@@ -733,7 +778,7 @@ mod tests {
     fn independent_features() {
         for mask in 0..8192 {
             let available = std::array::from_fn(|i| mask & (1 << i) != 0);
-            let result = plan(available);
+            let result = plan(available, false);
             assert_eq!(
                 result.is_ok(),
                 available[2] && (available[1] || available[10])
@@ -749,6 +794,9 @@ mod tests {
                 assert_eq!(features & 256 != 0, available[8]);
                 assert_eq!(features & 512 != 0, available[8]);
                 assert_eq!(features & 2 != 0, available[5] && available[6]);
+                let (with_dxut, flags) = plan(available, true).unwrap();
+                assert_eq!(with_dxut[5], available[5]);
+                assert_eq!(flags & 2 != 0, available[5]);
             }
         }
     }
@@ -822,6 +870,10 @@ mod tests {
                     Client::open(std::path::Path::new(&path)).unwrap().1.id,
                     profile.id
                 );
+                let entry = dxut(module, profile).expect("DXUT profile");
+                MinHook::create_hook(entry, st_dxut()).unwrap();
+                assert!(dxut(module, profile).is_some());
+                MinHook::remove_hook(entry).unwrap();
                 for (i, rva) in callbacks.iter().enumerate() {
                     let ptr = (module as usize + rva) as *mut c_void;
                     assert!(
@@ -833,7 +885,7 @@ mod tests {
                     MinHook::remove_hook(ptr).unwrap();
                 }
                 // Simulate an existing owner of the dialog callback on the inert image.
-                for busy in [vec![], vec![5, 9], vec![0, 1], vec![1, 11], vec![1, 12], vec![7, 8], vec![7, 9]] {
+                for busy in [vec![], vec![5, 9], vec![0, 1], vec![1, 11], vec![1, 12], vec![7, 8], vec![6], vec![7, 9]] {
                     for &i in &busy {
                         MinHook::create_hook(
                             module.add(callbacks[i]).cast(),
@@ -848,6 +900,10 @@ mod tests {
                     for i in [11, 12] {
                         assert_eq!(log.contains(&format!("{}: queued", NAMES[i])),
                                    busy.contains(&1) && !busy.contains(&i));
+                    }
+                    if !busy.contains(&5) {
+                        assert!(log.contains("DXUT text active"), "{log}");
+                        MinHook::remove_hook(entry).unwrap();
                     }
                     if busy.contains(&5) {
                         assert_eq!(flags & 2, 0);

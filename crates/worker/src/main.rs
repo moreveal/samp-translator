@@ -168,6 +168,44 @@ fn byte_fallback() {
     }
     assert_eq!(String::from_utf8(bytes).unwrap(), "Quests 한");
 }
+fn aligned_bytes(text: String, styles: Vec<usize>, spans: &[(usize, usize)]) -> Option<(String, Vec<usize>)> {
+    if spans.is_empty() {
+        return Some((text, styles));
+    }
+    let units: Vec<_> = text.encode_utf16().collect();
+    let mut result = Vec::new();
+    let mut colors = Vec::new();
+    let mut cursor = 0;
+    for &(begin, end) in spans {
+        result.extend_from_slice(units.get(cursor..begin)?);
+        colors.extend_from_slice(styles.get(cursor..begin)?);
+        let mut bytes = Vec::new();
+        let mut at = begin;
+        loop {
+            let piece = String::from_utf16(units.get(at..at + 6)?).ok()?;
+            append_piece(&mut bytes, &piece);
+            at += 6;
+            if at >= end { break; }
+        }
+        let decoded = std::str::from_utf8(&bytes).ok()?;
+        for c in decoded.encode_utf16() {
+            result.push(c);
+            colors.push(*styles.get(begin)?);
+        }
+        cursor = end;
+    }
+    result.extend_from_slice(units.get(cursor..)?);
+    colors.extend_from_slice(styles.get(cursor..)?);
+    Some((String::from_utf16(&result).ok()?, colors))
+}
+
+#[test]
+fn aligned_byte_token() {
+    let (text, colors) = aligned_bytes("A<0x5F>B".into(), vec![0,1,1,1,1,1,1,2], &[(1,7)]).unwrap();
+    assert_eq!(text, "A_B");
+    assert_eq!(colors, [0,1,2]);
+}
+
 impl ChatModel {
     // Constrain the next token, before it enters the recurrent state. Never
     // slice the translation or repair its punctuation after detokenization.
@@ -325,8 +363,23 @@ impl Backend for FirefoxCpu {
                 }
                 mapped.get_mut(tok.begin..tok.end)?.fill(Some(i));
             }
-            style = mapped.into_iter().collect::<Option<Vec<_>>>()?;
-            text = a.target_text;
+            let styles = mapped.into_iter().collect::<Option<Vec<_>>>()?;
+            let units: Vec<_> = a.target_text.encode_utf16().collect();
+            let mut spans: Vec<(usize, usize)> = Vec::new();
+            for tok in &a.target_tokens {
+                if tok.end == tok.begin + 6 {
+                    let piece = String::from_utf16(units.get(tok.begin..tok.end)?).ok()?;
+                    if piece.starts_with("<0x") && piece.ends_with('>') && piece.is_ascii()
+                        && u8::from_str_radix(&piece[3..5], 16).is_ok() {
+                        if let Some(last) = spans.last_mut().filter(|last| last.1 == tok.begin && styles[last.0] == styles[tok.begin]) {
+                            last.1 = tok.end;
+                        } else {
+                            spans.push((tok.begin, tok.end));
+                        }
+                    }
+                }
+            }
+            (text, style) = aligned_bytes(a.target_text, styles, &spans)?;
         }
         let mut parts = Vec::<String>::new();
         let mut last = None;

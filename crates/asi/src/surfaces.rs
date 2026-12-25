@@ -245,8 +245,10 @@ unsafe extern "C" fn surface_text(
         return 0;
     };
     let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+    // DXUT needs a ready UTF-8 result so it can measure before replacing the native call.
+    let ready_only = kind == 0x102;
     let kind = match kind {
-        2 => Surface::Dialog,
+        2 | 0x102 => Surface::Dialog,
         4 => Surface::Bubble,
         8 => Surface::Label,
         _ => return 0,
@@ -256,6 +258,9 @@ unsafe extern "C" fn surface_text(
         .ok()
         .filter(|q| q.page == page)
         .and_then(|mut q| q.presentation(kind, bytes, base));
+    if ready_only {
+        return translated.map_or(0, |text| unsafe { write_display(text.as_bytes(), out, cap) });
+    }
     if translated.is_none() && (Some(codec) == local || bytes.is_ascii()) {
         return 0;
     }
@@ -1229,6 +1234,26 @@ pub(crate) mod tests {
         assert!(q.result(Surface::Bubble, b"speech").is_none());
         assert!(q.result(Surface::Dialog, &0u32.to_le_bytes()).is_some());
     }
+    #[test]
+    fn dxut_waits_for_a_ready_dialog_row() {
+        let _lock = FIXTURE.lock().unwrap();
+        configure(2, 0);
+        let mut out = [0; 32];
+        let raw = b"Station";
+        let lookup = |out: &mut [u8; 32]| unsafe {
+            surface_text(0, 0x102, raw.as_ptr(), 7, out.as_mut_ptr(), 32, 0xffffff)
+        };
+        assert_eq!(lookup(&mut out), 0);
+        let mut q = QUEUE.lock().unwrap();
+        assert_eq!(q.pending.len(), 1);
+        q.complete(Surface::Dialog, raw.to_vec(), Ready::Text("Gare".into()));
+        drop(q);
+        assert_eq!(lookup(&mut out), 4);
+        assert_eq!(&out[..5], b"Gare\0");
+        configure(0, 0);
+        assert_eq!(lookup(&mut out), 0);
+    }
+
     #[test]
     fn opt_in_and_input_validation() {
         let _lock = FIXTURE.lock().unwrap();
