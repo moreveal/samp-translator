@@ -1,7 +1,7 @@
 //! A service owns one session, direction and model. The engine receives
 //! only decoded natural text or a structured alignment request.
 use crate::{service::Service, structure::Observer};
-use samp_text::{Document, Kind};
+use samp_text::{Document, Kind, conversation::Turn};
 
 pub enum Answer<'a> {
     Pending,
@@ -11,6 +11,11 @@ pub enum Answer<'a> {
 }
 pub trait Engine {
     fn query(&mut self, text: &str, live: bool) -> Answer<'_>;
+    /// Only engines with a validated single-reply context input may opt in.
+    /// A contextual cache includes the scope and the current source text.
+    fn query_turn(&mut self, turn: &Turn<'_>) -> Answer<'_> {
+        self.query(turn.current, false)
+    }
     fn boundary(&mut self, _source: u8, _doc: &Document) -> Option<usize> {
         None
     }
@@ -84,6 +89,33 @@ pub fn render(doc: &Document, engine: &mut impl Engine, source: u8, live: bool) 
     render_with(doc, engine, source, live, None)
 }
 
+/// One complete unstyled utterance can carry separate conditioning data.
+/// Structured fields and outgoing text keep the protected document path.
+pub fn incoming(doc: &Document, engine: &mut impl Engine, turn: &Turn<'_>) -> Output {
+    if turn.scope.is_none() {
+        return render(doc, engine, 1, false);
+    }
+    let mut spans = doc.spans();
+    if let Some((Kind::Text, body)) = spans.next()
+        && spans.next().is_none()
+        && body == turn.current
+        && body.trim() == body
+        && !body.starts_with('/')
+        && body.chars().any(char::is_alphabetic)
+    {
+        return match engine.query_turn(turn) {
+            Answer::Final(text) => Output::Final(vec![Part {
+                kind: Kind::Text,
+                color: None,
+                text: text.to_owned(),
+            }]),
+            Answer::Failed => Output::Failed,
+            _ => Output::Pending,
+        };
+    }
+    render(doc, engine, 1, false)
+}
+
 // An independent provider consumes only the final pair. Supplying one
 // bypasses decoder attention for styled phrases on every device.
 fn render_with(
@@ -114,6 +146,7 @@ fn render_with(
     let mut color = None;
     let mut pos = 0;
     let mut end = 0;
+    let mut protected_until = 0;
     while pos < spans.len() {
         // A cell may contain several styles. Protected nodes terminate the
         // model request and retain the source color regardless of reordering.
@@ -132,16 +165,23 @@ fn render_with(
             end = pos;
             while end < spans.len()
                 && (matches!(spans[end].0, Kind::Text | Kind::Color(_))
-                    || (align
+                    || ((align || (!live && provider.is_some()))
+                        && end >= protected_until
                         && spans[end].0 == Kind::Number
                         && crate::alignment::contextual_integer(&spans, end)))
             {
                 end += 1;
             }
-            // Leave trailing structural spaces for the next iteration.
-            while end > pos && spans[end - 1].0 == Kind::Text && spans[end - 1].1.trim().is_empty()
-            {
-                end -= 1;
+            // A color change for a protected value can follow a space
+            // with its own style. Keep both outside the translated phrase.
+            let mut boundary = end;
+            while boundary > pos {
+                match spans[boundary - 1] {
+                    (Kind::Color(_), _) => {}
+                    (Kind::Text, s) if s.trim().is_empty() => end = boundary - 1,
+                    _ => break,
+                }
+                boundary -= 1;
             }
             let group = &spans[pos..end];
             let mut last = color;
@@ -161,7 +201,8 @@ fn render_with(
                 }
             }
             if align
-                && ((mixed && provider.is_none()) || numbered || split.is_some())
+                && provider.is_none()
+                && (mixed || numbered || split.is_some())
                 && let Some(runs) = crate::alignment::styled(doc, engine, group, color, split)
             {
                 if runs.is_empty() {
@@ -172,16 +213,24 @@ fn render_with(
                 pos = end;
                 continue;
             }
+            if numbered && provider.is_none() {
+                // An invalid or unsupported numeric link protects the numbers
+                // in this group. Retry the surrounding phrases with normal
+                // style alignment instead of translating each color separately.
+                protected_until = end;
+                end = pos;
+                continue;
+            }
             // Never translate independent fragments just because styles changed.
             // A string-only backend can display a whole sentence in the native
             // base color. Outgoing text cannot silently lose authored styles.
-            if fields > 1 && !numbered {
+            if fields > 1 {
                 if mixed && live {
                     return Output::Failed;
                 }
                 let phrase: String = group
                     .iter()
-                    .filter(|(k, _)| *k == Kind::Text)
+                    .filter(|(k, _)| matches!(k, Kind::Text | Kind::Number))
                     .map(|(_, v)| *v)
                     .collect();
                 if phrase.chars().any(char::is_alphabetic) {
@@ -192,10 +241,17 @@ fn render_with(
                             value,
                             &phrase[phrase.trim_end().len()..]
                         ),
+                        Answer::Failed if numbered => {
+                            protected_until = end;
+                            end = pos;
+                            continue;
+                        }
                         Answer::Failed => return Output::Failed,
                         _ => return Output::Pending,
                     };
-                    if mixed && let Some(provider) = provider {
+                    if (mixed || numbered)
+                        && let Some(provider) = provider
+                    {
                         let mut styles = Vec::new();
                         let mut values = Vec::new();
                         let mut current = color;
@@ -215,6 +271,11 @@ fn render_with(
                             pos = end;
                             continue;
                         }
+                    }
+                    if numbered {
+                        protected_until = end;
+                        end = pos;
+                        continue;
                     }
                     parts.push(Part {
                         kind: Kind::Text,
@@ -263,7 +324,99 @@ fn render_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refused_alignment_falls_back_and_stops_probing() {
+        #[derive(Default)]
+        struct Refusal(Observer, usize);
+        impl Engine for Refusal {
+            fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+                if text.starts_with(crate::alignment::ALIGNED) {
+                    self.1 += 1;
+                    return Answer::Failed;
+                }
+                assert!(text.starts_with("Вы получили "));
+                Answer::Final("You received the item")
+            }
+            fn boundary(&mut self, source: u8, doc: &Document) -> Option<usize> {
+                self.0.observe(source, doc)
+            }
+            fn observer(&mut self) -> Option<&mut Observer> {
+                Some(&mut self.0)
+            }
+            fn alignment(&self) -> bool {
+                true
+            }
+        }
+        let mut engine = Refusal::default();
+        for value in ["ключ", "пакет", "часы", "письмо", "карту"] {
+            let raw = format!("Вы получили {value}");
+            let doc = Document::new(raw.as_bytes(), samp_text::Page::Utf8, &[]).unwrap();
+            assert_eq!(
+                render(&doc, &mut engine, 1, false).tagged(0).as_deref(),
+                Some("You received the item")
+            );
+        }
+        assert_eq!(engine.1, 1);
+    }
     use samp_text::Page;
+    #[test]
+    fn scoped_reply_keeps_one_body_for_two_independent_conversations() {
+        use samp_text::conversation::{History, Identity, Scope};
+        use std::{collections::HashMap, time::Instant};
+
+        #[derive(Default)]
+        struct ContextFixture(HashMap<(Scope, String), String>);
+        impl Engine for ContextFixture {
+            fn query(&mut self, _: &str, _: bool) -> Answer<'_> {
+                Answer::Final("Обычный перевод")
+            }
+            fn query_turn(&mut self, turn: &Turn<'_>) -> Answer<'_> {
+                let key = (turn.scope.unwrap(), turn.current.to_owned());
+                let result = self
+                    .0
+                    .entry(key)
+                    .or_insert_with(|| match turn.previous.as_slice() {
+                        ["The window is here."] => "Я его вижу.".into(),
+                        ["The car is here."] => "Я её вижу.".into(),
+                        _ => panic!("Cross-channel evidence"),
+                    });
+                Answer::Final(result)
+            }
+        }
+        let mut history = History::default();
+        let mut engine = ContextFixture::default();
+        let now = Instant::now();
+        let a = Identity {
+            speaker: 20,
+            channel: 3,
+            generation: 1,
+        };
+        let b = Identity {
+            speaker: 21,
+            channel: 4,
+            generation: 1,
+        };
+        let body = "I can see it.";
+        let doc = Document::new(body.as_bytes(), Page::Utf8, &[]).unwrap();
+        history.begin(now, Some(a), "The car is here.", true);
+        history.begin(now, Some(b), "The window is here.", true);
+        for (person, expected) in [(b, "Я его вижу."), (a, "Я её вижу.")] {
+            let turn = history.begin(now, Some(person), body, true);
+            for _ in 0..2 {
+                assert_eq!(
+                    incoming(&doc, &mut engine, &turn).tagged(0).as_deref(),
+                    Some(expected)
+                );
+            }
+        }
+        assert_eq!(engine.0.len(), 2);
+        let unknown = history.begin(now, None, body, true);
+        assert_eq!(
+            incoming(&doc, &mut engine, &unknown).tagged(0).as_deref(),
+            Some("Обычный перевод")
+        );
+        assert_eq!(doc.raw(), body.as_bytes());
+    }
     struct Echo(bool);
     impl Engine for Echo {
         fn query(&mut self, text: &str, live: bool) -> Answer<'_> {
@@ -276,6 +429,25 @@ mod tests {
         }
     }
     #[test]
+    fn compact_commands_keep_exact_boundaries() {
+        struct Prose;
+        impl Engine for Prose {
+            fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+                assert_eq!(text, "cmd");
+                Answer::Final("word")
+            }
+        }
+        let source = "cmd (/cmd)tail /cmd(arg) /(arg)cmd /cmd /cmd cmd";
+        let doc = Document::new(source.as_bytes(), Page::Utf8, &[]).unwrap();
+        let commands: Vec<_> = doc.spans().filter(|s| s.0 == Kind::Command).map(|s| s.1).collect();
+        assert_eq!(commands, ["(/cmd)tail", "/cmd(arg)", "/(arg)cmd", "/cmd", "/cmd"]);
+        for live in [false, true] {
+            assert_eq!(render(&doc, &mut Prose, 1, live).tagged(0xffffff).unwrap(),
+                       "word (/cmd)tail /cmd(arg) /(arg)cmd /cmd /cmd word");
+        }
+    }
+
+    #[test]
     fn protected_commands_do_not_reach_the_engine() {
         for value in ["/sms 11 hello", "  /me waves", "{FF0000} /do secret"] {
             let doc = Document::new(value.as_bytes(), Page::Utf8, &[]).unwrap();
@@ -287,6 +459,58 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn two_highlights_move_across_a_verified_integer() {
+        struct Linked;
+        impl Engine for Linked {
+            fn alignment(&self) -> bool {
+                true
+            }
+            fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+                assert_eq!(text, "\x1eСиние\x1f машины купили \x1f2\x1f \x1fбрата\x1f.");
+                Answer::Final("2:2\x1f4: brothers\x1f1: bought\x1f0: blue\x1f1: cars\x1f5:.")
+            }
+        }
+        let line = "{0000FF}Синие{FFFFFF} машины купили 2 {00FF00}брата{FFFFFF}.";
+        let doc = Document::new(line.as_bytes(), Page::Utf8, &[]).unwrap();
+        let out = render(&doc, &mut Linked, 2, false);
+        assert_eq!(
+            out.tagged(0x123456).unwrap(),
+            "{FFFFFF}2{00FF00} brothers{FFFFFF} bought{0000FF} blue{FFFFFF} cars."
+        );
+    }
+
+    #[test]
+    fn failed_numeric_link_keeps_reordered_styles_on_both_sides() {
+        struct NumericFailure(Vec<String>);
+        impl Engine for NumericFailure {
+            fn alignment(&self) -> bool {
+                true
+            }
+            fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+                self.0.push(text.to_owned());
+                match text {
+                    "\x1eКлюч \x1fнашёл \x1f2\x1f двери \x1fоткрыл" => {
+                        Answer::Failed
+                    }
+                    "\x1eКлюч \x1fнашёл" => Answer::Final("1:Found\x1f0: the key"),
+                    "\x1eдвери \x1fоткрыл" => Answer::Final("1:opened\x1f0: doors"),
+                    _ => panic!("Unexpected fragment"),
+                }
+            }
+        }
+        let line = "Ключ {FF0000}нашёл {FFFFFF}2{00FF00} двери {FFFFFF}открыл";
+        let doc = Document::new(line.as_bytes(), Page::Utf8, &[]).unwrap();
+        let mut engine = NumericFailure(Vec::new());
+        let out = render(&doc, &mut engine, 1, false);
+        assert_eq!(engine.0.len(), 3);
+        assert_eq!(
+            out.tagged(0x123456).unwrap(),
+            "{FF0000}Found{123456} the key{FF0000} {FFFFFF}2{00FF00} {FFFFFF}opened{00FF00} doors"
+        );
+        assert_eq!(doc.raw(), line.as_bytes());
+    }
+
     #[test]
     fn alignment_restores_each_subscribers_base() {
         struct Reordered;
@@ -410,3 +634,8 @@ mod tests {
         );
     }
 }
+
+// Offline scorer replay also runs without an installed model or CUDA.
+#[cfg(test)]
+#[path = "score_replay.rs"]
+mod score_replay;

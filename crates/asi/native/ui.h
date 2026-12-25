@@ -43,7 +43,7 @@ struct RoomHover {
 inline thread_local RoomHover roomHover;
 struct Frame {
     bool external = false;
-    unsigned version = 0, flags = 47;
+    unsigned version = 0, profile = 0, flags = 47;
     int page = 0, mode = 0, status = 0;
     std::array<Item, 100> entries;
     std::array<std::string,5> samples;
@@ -56,4 +56,4 @@ using Snapshot = std::shared_ptr<const Frame>;
 Snapshot current();
 bool renderUi(IDirect3DDevice9 *, const Frame &, const Hit *, bool, bool = false, int = 0);
 void lostUi();
-extern "C" void apply_settings(int page, int mode, unsigned flags);
+extern "C" void apply_settings(int page, int mode, unsigned flags, unsigned profile);

@@ -26,6 +26,9 @@ Keep only the latest verified player files in `dist/` under stable names `SAMPTr
 
 ## Adapter discovery
 
+- Prefer the lowest shared rendering interface that still exposes the text, its owner and the layout needed for a safe replacement. Trace where several surfaces converge before adding a hook. A new surface using that path should inherit translation without a separate renderer.
+- Use higher-level callbacks only for missing evidence such as source encoding, object lifetime, selection or password exclusion. Keep this metadata scoped to the original draw. Preserve the native call when ownership is ambiguous. Never translate unrelated draws on a shared font or draw the same text twice.
+- Test each shared path with multiple sources, translation on and off, and an unrelated draw that must pass through unchanged. Document which information a lower layer loses before adding a surface-specific exception.
 - Gate each capability only on interfaces and layout invariants it actually uses. Never require an unrelated export, filename, launcher, version string or reference digest as a discovery shortcut. A missing optional interface must leave independent capabilities available. Cover the missing optional signal in regression tests.
 - Reject ambiguous or incompatible matches for the affected operation. Record which essential check failed without logging player text.
 

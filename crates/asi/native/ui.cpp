@@ -14,6 +14,25 @@ int codecTest = -1;
 int localeTest = -1;
 ImVec2 localePoint{};
 bool localeOpened = false;
+// Preview frames use the real item rectangles and ImGui hover state.
+struct TipProbe {
+    int item = -1;
+    int step = 0;
+    ImVec2 point{};
+    const char *shown = nullptr;
+} tipProbe;
+bool hoverTip(int item) {
+    if (tipProbe.item == item) {
+        const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        tipProbe.point = {(a.x+b.x)*.5f, (a.y+b.y)*.5f};
+    }
+    return ImGui::IsItemHovered();
+}
+void showTip(int item, const char *text) {
+    if (tipProbe.item == item)
+        tipProbe.shown = text;
+    ImGui::SetTooltip("%s", text);
+}
 bool codecOpened = false;
 ImVec2 codecPoint{};
 int listWheel = 0;
@@ -26,6 +45,8 @@ IDirect3DDevice9 *device = nullptr;
 bool menu = false, enabled = false;
 int choice = 0, codec = 0, src = 0, dst = 1, locale = 0;
 unsigned options = 47;
+constexpr unsigned screenTextOff = 1024;
+constexpr unsigned optionMask = 815 | screenTextOff;
 
 auto accent = ImVec4(.80f, .70f, 1.f, 1);
 auto muted = ImVec4(.76f, .72f, .83f, 1);
@@ -42,6 +63,33 @@ const char *languages[][14] = {
      "Німецька", "Польська", "Сербська", "Французька", "Румунська", "Португальська", "Корейська"}};
 const char *pages[] = {"Windows-1251", "Windows-1252", "Windows-949", "UTF-8", "Windows-1250"};
 const char *locales[] = {"RU", "EN", "UA"};
+void selectLanguage(int &selected, int &other, int next) {
+    if (next == other)
+        other = selected;
+    selected = next;
+}
+bool testLanguageSelection(bool destination) {
+    for (int from = 0; from < IM_ARRAYSIZE(languages[0]); ++from) {
+        for (int to = 0; to < IM_ARRAYSIZE(languages[0]); ++to) {
+            if (from == to)
+                continue;
+            int left = from, right = to;
+            if (destination)
+                selectLanguage(right, left, from);
+            else
+                selectLanguage(left, right, to);
+            if (left != to || right != from)
+                return false;
+            int third = (from + 1) % IM_ARRAYSIZE(languages[0]);
+            if (third != to) {
+                selectLanguage(right, left, third);
+                if (left != to || right != third)
+                    return false;
+            }
+        }
+    }
+    return true;
+}
 int route() {
     for (int i = 1; i < IM_ARRAYSIZE(routes); ++i)
         if (routes[i].src == src && routes[i].dst == dst)
@@ -130,7 +178,7 @@ void toggleRow(const char *label, unsigned mask, float width) {
     auto pos = GetCursorScreenPos();
     if (InvisibleButton("switch", {width, 24}))
         options ^= mask;
-    bool on = (options & mask) != 0;
+    bool on = ((options ^ screenTextOff) & mask) != 0;
     float t = ease(GetID("on"), on), hover = ease(GetID("hover"), IsItemHovered());
     auto d = GetWindowDrawList();
     float x = pos.x + width - 32, y = pos.y + 3;
@@ -311,7 +359,7 @@ void settings(const Frame &f, bool demo) {
     }
     SetNextWindowPos({size.x * .5f - (panel ? (sideWidth() + sideGap) * .5f : 0), size.y * .5f},
                      ImGuiCond_Always, {.5f, .5f});
-    const bool tight = size.y < 450 || (enabled && f.status != 0 && size.y < 512);
+    const bool tight = size.y < 490 || (enabled && f.status != 0 && size.y < 550);
     const float pad = tight ? 13.f : 20.f;
     PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, tight ? 10.f : 16.f});
     PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, tight ? 5.f : 8.f});
@@ -380,8 +428,8 @@ void settings(const Frame &f, bool demo) {
     else
         options &= ~16u;
     toggleRow("##power", 16, 32);
-    if (IsItemHovered())
-        SetTooltip("%s", enabled ? tr("Выключить перевод", "Turn off translation", "Вимкнути переклад")
+    if (hoverTip(0))
+        showTip(0, enabled ? tr("Выключить перевод", "Turn off translation", "Вимкнути переклад")
                                  : tr("Включить перевод", "Enable translation", "Увімкнути переклад"));
     enabled = (options & 16) != 0;
     options &= ~16u;
@@ -403,9 +451,9 @@ void settings(const Frame &f, bool demo) {
     TextColored(muted, "%s", tr("Ваш язык", "Your language", "Ваша мова"));
     if (!testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
-    if (pick("##src", src, languages[locale], 14, half)) {
-        if (src == dst)
-            dst = src == 0 ? 1 : 0;
+    int nextSource = src;
+    if (pick("##src", nextSource, languages[locale], 14, half)) {
+        selectLanguage(src, dst, nextSource);
         enabled = true;
     }
     SameLine();
@@ -416,8 +464,8 @@ void settings(const Frame &f, bool demo) {
     }
     float glow = ease(GetID("swapGlow"), IsItemHovered());
     d->AddCircleFilled({a.x + 16, a.y + h * .5f}, h * .5f, IM_COL32(147, 92, 241, int(35 + 70 * glow)));
-    if (IsItemHovered())
-        SetTooltip("%s", tr("Поменять языки местами", "Swap languages", "Поміняти мови місцями"));
+    if (hoverTip(1))
+        showTip(1, tr("Поменять языки местами", "Swap languages", "Поміняти мови місцями"));
     auto col = IsItemHovered() ? IM_COL32_WHITE : lilac;
     for (float k : {1.f, -1.f}) {
         float r = a.x + 16 + (7 + glow * 2) * k, t = a.y + h * .5f - 4 * k;
@@ -427,9 +475,9 @@ void settings(const Frame &f, bool demo) {
     SameLine();
     if (testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
-    if (pick("##dst", dst, languages[locale], 14, half)) {
-        if (src == dst)
-            src = dst == 0 ? 1 : 0;
+    int nextDestination = dst;
+    if (pick("##dst", nextDestination, languages[locale], 14, half)) {
+        selectLanguage(dst, src, nextDestination);
         enabled = true;
     }
     if (!demo) {
@@ -457,8 +505,8 @@ void settings(const Frame &f, bool demo) {
             d->AddLine({bx - 2, by + k}, {bx + 2, by}, GetColorU32(accent), 1.7f);
         if (modelData[0] > 0 && modelData[0] <= 5 && modelData[0] != 4)
             modelMark(d, {bx - 21, by}, modelData[0], false);
-        if (IsItemHovered())
-            SetTooltip("%s", modelData[0] >= 6
+        if (hoverTip(2))
+            showTip(2, modelData[0] >= 6
                                  ? tr("Работает быстрый режим. Откройте список моделей для подробностей.",
                                       "Fast is active. Open the model list for details.",
                                       "Працює швидкий режим. Відкрийте список моделей.")
@@ -492,7 +540,11 @@ void settings(const Frame &f, bool demo) {
     auto feature = [&](const char *label, unsigned bit, float width, const char *help) {
         BeginDisabled(!(f.flags >> 16 & bit));
         toggleRow(label, bit, width);
+        if (bit == screenTextOff && tipProbe.item == 3)
+            hoverTip(3);
         if (IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+            if (bit == screenTextOff && tipProbe.item == 3)
+                tipProbe.shown = help;
             BeginTooltip();
             PushTextWrapPos(300);
             TextUnformatted(help);
@@ -516,6 +568,10 @@ void settings(const Frame &f, bool demo) {
     feature(tr("3D-надписи", "3D labels", "3D-написи"), 8, cell,
             tr("Переводить надписи у зданий, машин и других объектов.",
                "Translate labels near buildings and vehicles.", "Перекладати написи біля будівель і машин."));
+    feature(tr("Экранные надписи", "On-screen text", "Екранні написи"), screenTextOff, cell,
+            tr("Переводить текст в TextDraw, GameText и классических меню SA-MP. Если в шрифте GTA нет нужных символов, останется исходный текст.",
+               "Translate text in TextDraws, GameText and classic SA-MP menus. If the GTA font lacks the required characters, the original text stays visible.",
+               "Перекладати текст у TextDraw, GameText і класичних меню SA-MP. Якщо у шрифті GTA немає потрібних символів, залишиться оригінальний текст."));
     feature(tr("Показывать оригинал при наведении", "Show original when hovering over chat",
                "Оригінал при наведенні на рядок чату"),
             32, w,
@@ -535,7 +591,7 @@ void settings(const Frame &f, bool demo) {
     choice = route();
     if (oldSrc != src || oldDst != dst || oldEnabled != enabled || oldLocale != locale || oldCodec != codec ||
         oldOptions != options) {
-        apply_settings(codec, choice, (enabled ? 0 : 16) | (options & 815) | (unsigned(locale) << 6));
+        apply_settings(codec, choice, (enabled ? 0 : 16) | (options & optionMask) | (unsigned(locale) << 6), f.profile);
     }
     if (enabled && choice == f.mode && f.status != 0) {
         Separator();
@@ -544,7 +600,7 @@ void settings(const Frame &f, bool demo) {
                         tr("Не удалось загрузить модель", "Download failed", "Помилка завантаження"));
             SameLine();
             if (Button(tr("Повторить", "Retry", "Повторити")))
-                apply_settings(codec, choice, (options & 815) | (unsigned(locale) << 6));
+                apply_settings(codec, choice, (options & optionMask) | (unsigned(locale) << 6), f.profile);
         } else {
             bool reverse = f.status > 128;
             int progress = f.status - (reverse ? 128 : 0) - 2;
@@ -880,12 +936,13 @@ static std::string clientString(const Item &item) {
         return {};
     return {bytes, size_t(n)};
 }
-extern "C" void st_publish(int page, int mode, int status, unsigned flags, bool external, const Message *data,
+extern "C" void st_publish(unsigned profile, int page, int mode, int status, unsigned flags, bool external, const Message *data,
                            unsigned count, const char *const *samples) {
     auto f = std::make_shared<Frame>();
     for (int i = 0; i < 5; ++i)
         f->samples[i] = samples[i];
     f->external = external;
+    f->profile = profile;
     f->flags = flags;
     f->page = page;
     f->mode = mode;
@@ -915,7 +972,12 @@ extern "C" void st_publish(int page, int mode, int status, unsigned flags, bool 
     std::atomic_store(&latest, Snapshot(std::move(f)));
 }
 Snapshot current() { return std::atomic_load(&latest); }
+// Only copy transforms while the device belongs to the current render call.
+// The label scheduler never holds a device reference or alters its state.
+extern "C" void sample_world();
+extern "C" void label_view(const float *, const float *);
 void lostUi() {
+    label_view(nullptr, nullptr);
     pendingTip=nullptr;
     if (ctx && device) {
         ImGui::SetCurrentContext(ctx);
@@ -924,16 +986,29 @@ void lostUi() {
 }
 bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, bool demo, int check) {
     using namespace ImGui;
+    if (!demo && d && f.mode && (f.flags & 12) && !(f.flags & 16))
+        sample_world();
+    if (!demo && d && f.mode && (f.flags & 8) && !(f.flags & 16)) {
+        D3DMATRIX view{}, projection{};
+        if (SUCCEEDED(d->GetTransform(D3DTS_PROJECTION, &projection)) &&
+            SUCCEEDED(d->GetTransform(D3DTS_VIEW, &view)))
+            label_view(&view._11, &projection._11);
+        else
+            label_view(nullptr, nullptr);
+    }
     const bool missedTip=pendingTip!=nullptr;
     pendingTip=nullptr;
     lateFrame=false;
-    if (toggle) {
-        panel = false;
+    static unsigned menuProfile = 0;
+    if (toggle)
         menu = !menu;
+    if (toggle || (menu && menuProfile != f.profile)) {
+        menuProfile = f.profile;
+        panel = false;
         choice = (demo && !check && !f.mode) ? 1 : f.mode;
         codec = f.page;
 
-        options = f.flags & 815;
+        options = f.flags & optionMask;
         locale = std::min(2u, (f.flags >> 6) & 3);
         enabled = choice != 0 && !(f.flags & 16);
         src = routes[choice].src;
@@ -1036,8 +1111,27 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MousePos = ImVec2(55, 60);
         io.MouseDown[0] = false;
     }
+    const bool screenTip = check >= 33 && check <= 35;
+    const bool checkTip = check >= 18 && check <= 35;
+    const int tipCase = (check - 18) % 5;
+    if (checkTip) {
+        menu = true;
+        panel = false;
+        enabled = screenTip || tipCase != 3;
+        locale = screenTip ? check - 33 : (check - 18) / 5;
+        hint = {};
+        tipProbe.item = screenTip ? 3 : tipCase == 3 ? 0 : tipCase == 4 ? 2 : tipCase;
+        tipProbe.shown = nullptr;
+        // Dismiss the previous language list outside the settings panel.
+        io.MousePos = tipProbe.step < 2 ? ImVec2(12, 12) : tipProbe.point;
+        io.MouseDown[0] = tipProbe.step++ == 0;
+    } else {
+        tipProbe = {};
+    }
     listWheel = takeListWheel();
     ImGui_ImplDX9_NewFrame();
+    if (screenTip)
+        io.DeltaTime = 0.1f;
     NewFrame();
     if (check == 4 || check == 5) {
         menu = false;
@@ -1055,6 +1149,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (check == 3)
         enabled = false;
     model_info(modelData);
+    if (checkTip)
+        modelData[0] = tipCase == 4 ? 11 : 0;
     if ((check >= 8 && check <= 10) || check == 12) {
         enabled = menu = panel = true;
         modelData[0] = check == 12 ? 11 : check == 8 ? 0 : check == 9 ? 2 : 4;
@@ -1122,6 +1218,15 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         ImGui_ImplDX9_RenderDrawData(draws);
     settingsVisible.store(menu);
     updateWheel(menu);
+    if (checkTip) {
+        if (!tipProbe.shown || !*tipProbe.shown)
+            return false;
+        for (auto list : draws->CmdLists)
+            if (list->_OwnerName && !strncmp(list->_OwnerName, "##Tooltip_", 10) &&
+                list->VtxBuffer.Size > 4)
+                return true;
+        return false;
+    }
     if (check == 14)
         return menu && drewOriginal;
     if (check == 15)
@@ -1130,7 +1235,9 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         return localeOpened;
     if (check == 11)
         return codecOpened;
-    return check == 4 ? testRevisions() : (check == 7 || check == 13) ? scrolled : menu;
+    if (check == 7 || check == 13)
+        return scrolled && testLanguageSelection(check == 13);
+    return check == 4 ? testRevisions() : menu;
 }
 
 bool previewLateFrame(){return lateFrame;}

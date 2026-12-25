@@ -34,14 +34,17 @@ pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line
         );
         line.add(0x9caec2, ": ");
     }
-    use crate::pipeline::{Output, render};
+    use crate::pipeline::{Output, incoming};
     let mut add = |color, kind, part: &str| match kind {
         Kind::Color(_) => {}
         Kind::Tab => line.add(color, "    "),
         Kind::Newline | Kind::Control => line.add(color, " "),
         _ => line.add(color, part),
     };
-    if let Some(Output::Final(parts)) = service.map(|s| render(doc, s, 1, false)) {
+    // This source supplies only a display slot and prefix. Neither identifies
+    // an author or a channel, even when two adjacent prefixes match.
+    let turn = samp_text::conversation::Turn::isolated(doc.text());
+    if let Some(Output::Final(parts)) = service.map(|s| incoming(doc, s, &turn)) {
         for p in parts {
             add(p.color.unwrap_or(row.color), p.kind, &p.text);
         }

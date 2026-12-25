@@ -35,23 +35,81 @@ static bool capture(IDirect3DDevice9 *dev, const wchar_t *name) {
     src->Release();
     return ok;
 }
+// CreateDevice and Reset both mutate their presentation parameters. A later
+// reset must start from the fixture's original window and back buffer format.
+static D3DPRESENT_PARAMETERS previewParameters(HWND window) {
+    D3DPRESENT_PARAMETERS params{};
+    params.Windowed = TRUE;
+    params.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    params.hDeviceWindow = window;
+    params.BackBufferFormat = D3DFMT_X8R8G8B8;
+    params.BackBufferCount = 1;
+    params.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    return params;
+}
+
+// A fullscreen device on the same display can briefly own the adapter.
+// Retry only a lost device in the hidden fixture, never in the game.
+static HRESULT createPreviewDevice(IDirect3D9 *api, HWND window, IDirect3DDevice9 **out, bool check) {
+    for (unsigned attempt = 0;; ++attempt) {
+        auto params = previewParameters(window);
+        auto result = api->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
+                                        D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, out);
+        if (!check || result != D3DERR_DEVICELOST || attempt >= 120)
+            return result;
+        Sleep(250);
+    }
+}
+
+bool previewList(IDirect3DDevice9 *, const char *const *, bool);
+extern "C" bool st_check_list(const char *const *cells, const wchar_t *path, bool whole) {
+    HWND window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 442, 346,
+                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!window)
+        return false;
+    auto api = Direct3DCreate9(D3D_SDK_VERSION);
+    IDirect3DDevice9 *device = nullptr;
+    bool ok = false;
+    if (api && SUCCEEDED(createPreviewDevice(api, window, &device, true))) {
+        D3DRECT selection{11, 11, 426, 29};
+        if (SUCCEEDED(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff161519, 1, 0)) &&
+            SUCCEEDED(device->Clear(1, &selection, D3DCLEAR_TARGET, 0xff450b10, 1, 0)) &&
+            SUCCEEDED(device->BeginScene())) {
+            bool fit = previewList(device, cells, whole);
+            ok = SUCCEEDED(device->EndScene()) && capture(device, path) && fit;
+        }
+        device->Release();
+    }
+    if (api)
+        api->Release();
+    DestroyWindow(window);
+    return ok;
+}
+
+static HRESULT resetPreview(IDirect3DDevice9 *d, HWND window) {
+    releasePreview();
+    lostUi();
+    // This device belongs entirely to the fixture. Drop the last submitted
+    // bindings as well as the renderer's references before the reset.
+    if (SUCCEEDED(d->TestCooperativeLevel())) {
+        d->SetTexture(0, nullptr);
+        d->SetStreamSource(0, nullptr, 0, 0);
+        d->SetIndices(nullptr);
+    }
+    auto params = previewParameters(window);
+    return d->Reset(&params);
+}
+
 extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     static IDirect3D9 *api = nullptr;
     static IDirect3DDevice9 *d = nullptr;
-    static D3DPRESENT_PARAMETERS params{};
     static bool down = false;
     bool first = !d;
     if (first) {
         api = Direct3DCreate9(D3D_SDK_VERSION);
         if (!api)
             return check ? -__LINE__ : 0;
-        params.Windowed = TRUE;
-        params.SwapEffect = D3DSWAPEFFECT_DISCARD;
-        params.hDeviceWindow = window;
-        params.BackBufferFormat = D3DFMT_X8R8G8B8;
-        params.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-        const HRESULT created = api->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
-                                                  D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, &d);
+        const HRESULT created = createPreviewDevice(api, window, &d, check != 0);
         if (FAILED(created)) {
             api->Release();
             api = nullptr;
@@ -61,40 +119,35 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     auto f = current();
     if (!f)
         return check ? -__LINE__ : 0;
-    if (check == 2 || check == 8) {
-        releasePreview();
-        lostUi();
-        if (FAILED(d->Reset(&params)))
-            return check ? -__LINE__ : 0;
-    }
-    if (d->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
-        releasePreview();
-        lostUi();
-        d->Reset(&params);
+    if (check == 2 || check == 8 || d->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
+        const HRESULT reset = resetPreview(d, window);
+        if (FAILED(reset))
+            return check ? reset : 0;
     }
     bindChatKeys(window);
     bool result = false;
-    for (int pass = 0; pass < ((check == 7 || check == 11 || check == 13 || check == 16) ? 14 : check ? 3 : 1); ++pass) {
+    const bool tip = check >= 18 && check <= 35;
+    for (int pass = 0; pass < (tip ? 9 : (check == 7 || check == 11 || check == 13 || check == 16) ? 14 : check ? 3 : 1); ++pass) {
         if (check == 2 && pass > 0) {
-            releasePreview();
-        lostUi();
-            if (FAILED(d->Reset(&params)))
-                return check ? -__LINE__ : 0;
+            const HRESULT reset = resetPreview(d, window);
+            if (FAILED(reset))
+                return reset;
         }
         if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)))
             return check ? -__LINE__ : 1;
         if (FAILED(d->BeginScene()))
             return check ? -__LINE__ : 0;
-        if (check && !testChatFont(d, *f)) {
+        // Case 17 measures one frame submission without preflight or capture.
+        if (check && check != 17 && !tip && !testChatFont(d, *f)) {
             d->EndScene();
             return check ? -__LINE__ : 0;
         }
-        if (check && FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0))) {
+        if (check && check != 17 && FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0))) {
             d->EndScene();
             return -__LINE__;
         }
         Hit hovered{};
-        if (!check || check==1 || check==14 || check==15){
+        if (!check || check==1 || check==14 || check==15 || check==17){
             POINT mouse{};
             GetCursorPos(&mouse);
             ScreenToClient(window,&mouse);
@@ -118,8 +171,14 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     }
     if (check == 4 && (!result || !testEditClick(window)))
         return check ? -__LINE__ : 0;
+    if (tip && !result) {
+        capture(d, image);
+        return -__LINE__;
+    }
     if ((check == 7 || check == 11 || check == 13 || check == 16 || check == 14 || check == 15) && !result)
         return check ? -__LINE__ : 0;
+    if (check == 17)
+        return result && SUCCEEDED(d->Present(nullptr, nullptr, nullptr, nullptr)) ? 1 : -__LINE__;
     if (check)
         return capture(d, image);
     d->Present(nullptr, nullptr, nullptr, nullptr);

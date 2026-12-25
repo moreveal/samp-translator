@@ -1,0 +1,32 @@
+{"route": "ru-en", "source": "Оставь ключи у охранника.", "marks": [[1], [3]], "madlad": ["Leave the keys with the guard.", [[2], [5]]]}
+{"route": "ru-en", "source": "К мосту подъехало такси.", "marks": [[1], [3]], "madlad": ["A taxi came to the bridge.", [[5], [1]]]}
+{"route": "ru-en", "source": "Не продавай мой дом!", "marks": [[0], [3]], "madlad": ["Don't sell my house!", [[0, 1, 2], [5]]]}
+{"route": "ru-en", "source": "Забери деньги и пересчитай деньги.", "marks": [[1], [4]], "madlad": ["Take the money and re-count the money.", [[2], [8]]]}
+{"route": "ru-en", "source": "Сколько стоит аренда?", "marks": [[2]], "madlad": ["How much does it cost to rent?", [[6]]]}
+{"route": "ru-en", "source": "Заправь машину за 50 долларов.", "marks": [[0], [3]], "madlad": ["Fill up the car for $50.", [[0, 1], [6]]]}
+{"route": "ru-en", "source": "Здесь нельзя парковаться.", "marks": [[1]], "madlad": ["You can't park here.", [[1, 2, 3]]]}
+{"route": "ru-en", "source": "Я жду тебя за больницей.", "marks": [[1], [4]], "madlad": ["I'll wait for you outside the hospital.", [[3], [8]]]}
+{"route": "en-ru", "source": "Could you unlock the gate?", "marks": [[2], [4]], "madlad": ["Вы можете открыть ворота?", [[2], [3]]]}
+{"route": "en-ru", "source": "The last bus left yesterday.", "marks": [[2], [4]], "madlad": ["Последний автобус отправился вчера.", [[1], [3]]]}
+{"route": "en-ru", "source": "Do not press the button.", "marks": [[1], [4]], "madlad": ["Не нажимайте кнопку.", [[0], [2]]]}
+{"route": "en-ru", "source": "Buy fuel and sell fuel.", "marks": [[1], [4]], "madlad": ["Купите топливо и продайте топливо.", [[1], [4]]]}
+{"route": "en-ru", "source": "Meet me by the fountain.", "marks": [[0], [4]], "madlad": ["Встретимся у фонтана.", [[0], [2]]]}
+{"route": "en-ru", "source": "We have 3 minutes left.", "marks": [[2], [3]], "madlad": ["У нас осталось 3 минуты.", [[3], [4]]]}
+{"route": "en-ru", "source": "I lost my wallet.", "marks": [[1], [3]], "madlad": ["Я потерял кошелек.", [[1], [2]]]}
+{"route": "en-ru", "source": "Pick me up at the hotel.", "marks": [[0, 2], [5]], "madlad": ["Забери меня в отеле.", [[0], [3]]]}
+{"route": "ru-ko", "source": "Вызови скорую помощь.", "marks": [[0], [1, 2]], "madlad": ["구급차 불러", [[1], [0]]]}
+{"route": "ru-ko", "source": "Банк находится рядом со школой.", "marks": [[0], [4]], "madlad": ["학교 근처에 은행이 있다.", [[2], [0]]]}
+{"route": "ru-ko", "source": "Не трогай машину.", "marks": [[0], [2]], "madlad": ["차에 손대지 마", [[2], [0]]]}
+{"route": "ru-ko", "source": "Найди сумку и открой сумку.", "marks": [[1], [4]], "madlad": ["가방을 찾아서 열어봐", [[0], []]]}
+{"route": "ru-ko", "source": "Где ближайший магазин?", "marks": [[2]], "madlad": ["가까운 상점은 어디예요?", [[1]]]}
+{"route": "ru-ko", "source": "Мне нужно 5 минут.", "marks": [[2], [3]], "madlad": ["5분이 필요해요", [[0], [0]]]}
+{"route": "ru-ko", "source": "У меня нет оружия.", "marks": [[2], [3]], "madlad": ["난 총이 없어", [[2], [1]]]}
+{"route": "ru-ko", "source": "Я жду автобус у вокзала.", "marks": [[2], [4]], "madlad": ["버스를 기다리고 있어요.", [[0], []]]}
+{"route": "ko-ru", "source": "택시를 불러 주세요.", "marks": [[0], [1]], "madlad": ["Вызови такси.", [[1], [0]]]}
+{"route": "ko-ru", "source": "은행 앞에서 기다릴게요.", "marks": [[0], [2]], "madlad": ["Я подожду у банка.", [[3], [1]]]}
+{"route": "ko-ru", "source": "차를 팔지 마세요.", "marks": [[0], [2]], "madlad": ["Не продайте машину.", [[2], [0]]]}
+{"route": "ko-ru", "source": "문을 열고 문을 닫으세요.", "marks": [[0], [2]], "madlad": ["Откройте дверь и закройте дверь.", [[1], [4]]]}
+{"route": "ko-ru", "source": "병원이 어디예요?", "marks": [[0]], "madlad": ["Где больница?", [[1]]]}
+{"route": "ko-ru", "source": "사과 3개를 주세요.", "marks": [[0], [1]], "madlad": ["Три яблока, пожалуйста.", [[1], [0]]]}
+{"route": "ko-ru", "source": "돈이 없어요.", "marks": [[0], [1]], "madlad": ["У меня нет денег.", [[3], [2]]]}
+{"route": "ko-ru", "source": "내일 공항에서 만나요.", "marks": [[0], [1]], "madlad": ["Увидимся завтра в аэропорту.", [[1], [3]]]}

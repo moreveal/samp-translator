@@ -29,6 +29,8 @@ After validation, `dist/` contains the current loose `SAMPTranslator.asi` and `S
 
 If the hidden DX9 device cannot start, check `target/preview/SAMPTranslator/status.txt` for the HRESULT. A fullscreen application can hold the adapter. Retry once it is available. The build does not close other applications or replace the published package after a failed fixture.
 
+The hidden DX9 check times 100 chat and menu frames after the screenshot checks. `frame-times-us.txt` lists elapsed microseconds in submission order. `frame-times.txt` reports median, p95 and maximum. The interval includes Present and excludes screenshot readback, file writes and font preflight. Compare runs at the same resolution on the same adapter. Game frame times require a separate client run.
+
 ## Release gate
 
 Run the [regression checklist](REGRESSION.md) on every client using a private local server. Record cold and warm starts, resolution, Unicode and IME, F7, dialogs, tables, bubbles, 3D labels, single delivery, scrolling, device reset, Alt+Tab, model switches, network loss, reconnect, shutdown and frame times. Repeat with another plugin moving the chat and handling right clicks. Fixture checks alone do not establish client support.

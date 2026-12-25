@@ -509,15 +509,9 @@ static void __fastcall drawDialog(void *self, void *) {
 }
 // ID3DXFont::DrawTextW on the client's small font. Measure all runs before
 // drawing so a failed layout can still use the unchanged native call.
-static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RECT bounds, int format,
-                       unsigned color, int shadow, std::vector<int> *stops = nullptr) {
-    auto wrapper = field<void *>(self, 4);
-    auto font = wrapper ? field<void *>(wrapper, 4) : nullptr;
-    auto outline = field<void *>(self, 12);
-    if (!font || !outline || (format & DT_CALCRECT))
-        return false;
-    if (!sprite)
-        sprite = field<void *>(self, 20);
+static int drawRuns(void *font, void *outline, void *sprite, const char *utf8, int bytes,
+                    RECT bounds, int format, unsigned color, int shadow,
+                    std::vector<int> *stops, bool panelRow) {
     std::wstring str(bytes, L'\0');
     int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, bytes, str.data(), bytes);
     if (size <= 0)
@@ -576,6 +570,9 @@ static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RE
     }
     if (pieces.empty() || h <= 0)
         return false;
+    if (panelRow && (lines.size() != 1 ||
+                     widths.front() > bounds.right - bounds.left || h > bounds.bottom - bounds.top))
+        return 0;
     if (widths.size() > 1) {
         // Empty cells consume a gap too. Header and body share the measured stops.
         int total = 0;
@@ -622,25 +619,44 @@ static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RE
         }
         wide(font)(font, sprite, str.data() + p.begin, p.len, &r, DT_NOCLIP | DT_SINGLELINE, p.ink);
     }
-    return true;
+    return h * int(lines.size());
+}
+
+static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RECT bounds, int format,
+                       unsigned color, int shadow, std::vector<int> *stops = nullptr) {
+    auto wrapper = field<void *>(self, 4);
+    auto font = wrapper ? field<void *>(wrapper, 4) : nullptr;
+    auto outline = field<void *>(self, 12);
+    if (!font || !outline || (format & DT_CALCRECT))
+        return false;
+    if (!sprite)
+        sprite = field<void *>(self, 20);
+    return drawRuns(font, outline, sprite, utf8, bytes, bounds, format, color, shadow, stops, false) > 0;
 }
 #include "dxut.inl"
+#include "gta.inl"
 
+extern "C" void world_event(unsigned);
+extern "C" int world_kind(const char *, unsigned);
 static void __fastcall drawLittle(void *self, void *, void *sprite, const char *text, RECT rect, int format,
                                   unsigned color, int shadow) {
-    if (surface && text && *text) {
+    if (text && *text) {
         size_t length = strnlen_s(text, 4097);
         if (length && length <= 4096) {
+            const int kind = surface ? surface : world_kind(text, unsigned(length));
             char output[8192];
             auto frame = current();
             unsigned n =
-                frame ? surface_text(frame->page, surface, text, unsigned(length), output, sizeof(output), color)
+                frame && kind ? surface_text(frame->page, kind, text, unsigned(length), output, sizeof(output), color)
                       : 0;
             if (n & 0x80000000u) {
-                if (wideLittle(self, sprite, output, int(n & 0x7fffffffu), rect, format, color, shadow))
+                if (wideLittle(self, sprite, output, int(n & 0x7fffffffu), rect, format, color, shadow)) {
+                    if (!surface) world_event(32);
                     return;
+                }
             } else if (n) {
                 little(self, sprite, output, rect, format, color, shadow);
+                if (!surface) world_event(32);
                 return;
             }
         }
@@ -721,6 +737,28 @@ static bool testTableLayout() {
     }
     if (probe.calls != 1 || probe.original != original || !probe.drawn.empty())
         return false;
+    // A colored DXUT cell fits exactly. A shorter box must keep the entire native row.
+    const char tagged[] = "A{FF0000}한B";
+    auto cell = [&](int width, int height) {
+        return paintRow(&probe, nullptr, tagged, sizeof(tagged) - 1, {0, 0, width, height},
+                        DT_SINGLELINE, baseInk);
+    };
+    if (cell(23, 14) || cell(24, 13) || !probe.drawn.empty() || cell(24, 14) != 14 ||
+        probe.drawn.size() != 2 || probe.drawn[0].ink != baseInk || probe.drawn[1].ink != 0x80ff0000 ||
+        probe.drawn[1].x != 8 || probe.drawn[1].text != L"한B")
+        return false;
+    // The full LIST row must fit, including a blank cell and the command.
+    probe.drawn.clear();
+    const char tabbed[] = "{FF9900}A\t\t{00FF00}B";
+    auto inlineRow = [&](int width, int height) {
+        return paintRow(&probe, nullptr, tabbed, sizeof(tabbed) - 1, {0, 0, width, height},
+                        DT_EXPANDTABS | DT_NOCLIP, baseInk, true);
+    };
+    if (inlineRow(43, 14) || inlineRow(44, 13) || !probe.drawn.empty() ||
+        inlineRow(44, 14) != 14 || probe.drawn.size() != 2 ||
+        probe.drawn[0].x != 0 || probe.drawn[1].x != 36 ||
+        probe.drawn[0].ink != 0x80ff9900 || probe.drawn[1].ink != 0x8000ff00)
+        return false;
     // Unicode original and translated presentations. A missing middle cell
     // must not move the price, even when the translation widens column zero.
     for (auto sample : {"Товар\tОписание\tЦена\r\n{FF0000}Чай\t\t99$\r\nA\t{00AAFF}B\t",
@@ -777,19 +815,82 @@ struct PreviewFonts {
         if(library)FreeLibrary(library);
         batch=nullptr;font=nullptr;library=nullptr;
     }
-    bool ready(IDirect3DDevice9 *d){
+    bool ready(IDirect3DDevice9 *d, int fontHeight = -16){
         if(font && batch)return true;
         library=LoadLibraryExW(L"d3dx9_25.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!library)return false;
         auto create=reinterpret_cast<MakeFont>(GetProcAddress(library,"D3DXCreateFontW"));
         auto sprite=reinterpret_cast<MakeSprite>(GetProcAddress(library,"D3DXCreateSprite"));
-        if(create && sprite && SUCCEEDED(create(d,-16,0,FW_BOLD,1,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+        if(create && sprite && SUCCEEDED(create(d,fontHeight,0,FW_BOLD,1,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
             ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Arial",&font)) && SUCCEEDED(sprite(d,&batch)))return true;
         reset();return false;
     }
 } preview;
 }
+// Exercise the real cell planner with the offline worker's entire tagged
+// document. The font has a known advance so that row geometry is deterministic.
+extern "C" bool st_check_translated_grid(const char *text, int length) {
+    if (!text || length < 1 || length > 8192)
+        return false;
+    DrawTextWide methods[16]{};
+    methods[15] = TableProbe::draw;
+    TableProbe probe{methods};
+    void *wrapper[] = {nullptr, &probe};
+    void *manager[] = {nullptr, wrapper, nullptr, &probe, nullptr, nullptr};
+    std::vector<int> stops;
+    if (!wideLittle(manager, nullptr, text, length, {0, 0, 1024, 200}, 0, 0xffffffff, 0, &stops) ||
+        stops.size() != 4 || probe.drawn.empty())
+        return false;
+    unsigned cells[8]{};
+    for (const auto &piece : probe.drawn) {
+        if (piece.y < 0 || piece.y >= 8 * 14 || piece.y % 14 || piece.x < 0)
+            return false;
+        int col = 0;
+        while (col < 3 && piece.x >= stops[col + 1])
+            ++col;
+        if (col >= 3 || piece.x + int(piece.text.size()) * 8 > stops[col + 1])
+            return false;
+        auto &mask = cells[piece.y / 14];
+        if (!(mask & (1u << col)) && piece.x != stops[col])
+            return false;
+        mask |= 1u << col;
+    }
+    for (int i = 0; i < 8; ++i) {
+        if (cells[i] != (i == 0 || i % 2 ? 7u : 0u))
+            return false;
+    }
+    return true;
+}
+
 void releasePreview(){preview.reset();}
+// One captured geometry, with the caller supplying translated fixture cells.
+// The display strings are never used as game data.
+bool previewList(IDirect3DDevice9 *d, const char *const *cells, bool whole) {
+    PreviewFonts list;
+    if (!list.ready(d, 18)) {
+        list.reset();
+        return false;
+    }
+    auto table = *static_cast<void ***>(list.batch);
+    auto begin = reinterpret_cast<HRESULT(WINAPI *)(void *,DWORD)>(table[8]);
+    auto end = reinterpret_cast<HRESULT(WINAPI *)(void *)>(table[11]);
+    bool ok = SUCCEEDED(begin(list.batch, 16));
+    if (ok) {
+        for (int i = 0; i < (whole ? 18 : 36); ++i) {
+            if (!*cells[i])
+                continue;
+            LONG top = 11 + (whole ? i : i / 2) * 18;
+            RECT r{i % 2 ? 292L : 16L, top, i % 2 ? 426L : 292L, top + 18};
+            if (whole) r = {16, top, 382, top + 18};
+            if (!paintRow(list.font, list.batch, cells[i], unsigned(strlen(cells[i])),
+                          r, DT_EXPANDTABS, 0xffffffff, whole))
+                ok = false;
+        }
+        ok = SUCCEEDED(end(list.batch)) && ok;
+    }
+    list.reset();
+    return ok;
+}
 bool previewChat(IDirect3DDevice9 *d,const Frame &frame,POINT mouse,bool force,Hit &hover){
     if(!preview.ready(d))return false;
     auto batch=preview.batch;

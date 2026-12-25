@@ -1,3 +1,9 @@
+#[cfg(test)]
+#[path = "context_test.rs"]
+mod context_test;
+#[cfg(test)]
+mod contrast_test;
+mod fixed;
 mod gpu;
 mod storage;
 use fxtranslate::{cache::Cache, engine::Engine, fetch::NetworkFetch, remote::Record};
@@ -125,6 +131,7 @@ fn load(root: &Path, pair: &str, fetch: &mut Transfer, offline: bool) -> Result<
         })
         .collect();
     Ok(ChatModel {
+        scorer: Weights::load_mmapped(&names[0]).ok(),
         engine: Engine::new(weights, vocab()?, vocab()?),
         output,
         dash_tokens,
@@ -134,6 +141,7 @@ fn load(root: &Path, pair: &str, fetch: &mut Transfer, offline: bool) -> Result<
 }
 
 struct ChatModel {
+    scorer: Option<Weights>,
     engine: Engine,
     output: SpmVocab,
     dash_tokens: Vec<u32>,
@@ -326,6 +334,14 @@ impl Backend for FirefoxCpu {
             text.push_str(run);
         }
         for model in std::iter::once(&self.engine).chain(self.second.iter()) {
+            if self.beam != 1 {
+                let target = model.decode(&text, self.beam, None);
+                if target.is_empty() || target.chars().any(char::is_control) { return None; }
+                style = fixed::transfer(model, &text, &target, &style)
+                    .unwrap_or_else(|| vec![32; target.encode_utf16().count()]);
+                text = target;
+                continue;
+            }
             let a = model.engine.translate_aligned(&text);
             let normalized = a.source_normalized.replace('▁', " ");
             if normalized.strip_prefix(' ') == Some(text.as_str()) {
@@ -407,6 +423,48 @@ impl Backend for FirefoxCpu {
         }
     }
 }
+#[cfg(test)]
+fn test_models() -> std::path::PathBuf {
+    std::env::var_os("SAMP_TEST_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .join("models")
+}
+
+#[test]
+#[ignore = "requires installed offline Firefox packages"]
+fn beam_links_preserve_final_translation() {
+    let root = test_models();
+    let beam = open_backend(&root, "en-ru", 3, true, None).unwrap();
+    let greedy = open_backend(&root, "en-ru", 1, true, None).unwrap();
+    let mut matched = 0;
+    let mut diverged = 0;
+    for marked in [
+        "Do \x1fnot\x1f wait at the station.",
+        "Turn \x1fit\x1f off.",
+        "Where is the \x1fairport\x1f?",
+        "I \x1fdisagree\x1f.",
+    ] {
+        let plain = marked.replace('\x1f', "");
+        let colored = beam.aligned(marked).unwrap();
+        let final_text = beam.translate(&plain, None);
+        assert_eq!(colored.split('\x1f').map(|p|p.split_once(':').unwrap().1).collect::<String>(), final_text);
+        assert!(!final_text.is_empty());
+        if let Some(value) = greedy.aligned(marked) {
+            let linked: String = value
+                .split('\x1f')
+                .map(|part| part.split_once(':').unwrap().1)
+                .collect();
+            if linked == final_text {
+                matched += 1;
+            } else {
+                diverged += 1;
+            }
+        }
+    }
+    assert!(matched > 0 && diverged > 0);
+}
+
 fn open_backend(
     root: &Path,
     pair: &str,
@@ -493,8 +551,8 @@ fn main() -> Result<(), String> {
     let backend = open_backend(
         &root,
         &pair,
-        if mode == "beam3" { 3 } else { 1 },
-        mode == "offline",
+        if mode == "beam3" || mode == "offline-beam3" { 3 } else { 1 },
+        mode == "offline" || mode == "offline-beam3",
         legacy.as_deref(),
     )?;
     let bench = std::env::var_os("SAMP_BENCH").is_some();
@@ -525,4 +583,24 @@ fn main() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires installed offline Firefox packages"]
+fn beam_reordered_colors_follow_words() {
+    let root = test_models();
+    let backend = open_backend(&root, "ru-en", 3, true, None).unwrap();
+    let value = backend.aligned("Синий\x1f фургон забрал \x1fмеханик\x1f.").unwrap();
+    let mut translated = String::new();
+    let mut fields = [const { String::new() }; 4];
+    for run in value.split('\x1f') {
+        let (index, text) = run.split_once(':').unwrap();
+        translated.push_str(text);
+        if index != "32" {
+            fields[index.parse::<usize>().unwrap()].push_str(text);
+        }
+    }
+    assert_eq!(translated, backend.translate("Синий фургон забрал механик.", None));
+    assert_eq!(fields[0].to_lowercase(), "blue");
+    assert_eq!(fields[2].to_lowercase(), "mechanic");
 }

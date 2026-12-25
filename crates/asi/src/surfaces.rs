@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -28,8 +28,8 @@ impl Surface {
     fn priority(self) -> u8 {
         match self {
             Self::Dialog => 0,
-            Self::Chat => 1,
-            Self::Bubble => 2,
+            Self::Bubble => 1,
+            Self::Chat => 2,
             Self::Label => 3,
         }
     }
@@ -44,7 +44,7 @@ extern "C" fn cancel_draft() {
 
 static EPOCH: AtomicU32 = AtomicU32::new(1);
 #[unsafe(no_mangle)]
-extern "C" fn translation_epoch() -> u32 {
+pub(crate) extern "C" fn translation_epoch() -> u32 {
     EPOCH.load(Ordering::Acquire)
 }
 
@@ -58,28 +58,76 @@ enum Ready {
 struct Queue {
     flags: u32,
     labels: labels::Labels,
+    world: World,
     page: u32,
     revision: u32,
-    ready: HashMap<Surface, HashMap<Vec<u8>, Ready>>,
+    ready: HashMap<Surface, HashMap<Arc<[u8]>, Ready>>,
     pending: VecDeque<Job>,
-    ready_order: VecDeque<(Surface, Vec<u8>)>,
+    foreground_due: bool,
+    ready_order: VecDeque<(Surface, Arc<[u8]>)>,
     outgoing: Option<String>,
     reply: Option<String>,
     preview: Option<String>,
 }
 #[derive(Clone)]
 struct Job {
-    raw: Vec<u8>,
+    raw: Arc<[u8]>,
     kind: Surface,
     seen: Instant,
     born: Instant,
+    promoted: bool,
+}
+// Keep the allocation alive until publication. Equal bytes can belong to
+// a later subscription after eviction, expiry or reuse of a label slot.
+#[derive(Clone)]
+struct Work {
+    raw: Arc<[u8]>,
+    kind: Surface,
+    epoch: u32,
+    pooled: bool,
 }
 impl Queue {
+    fn front_work(&self) -> Option<Work> {
+        let job = self.pending.front()?;
+        let pool = (job.kind == Surface::Label).then(|| self.labels.ticket(&job.raw)).flatten();
+        Some(Work {
+            pooled: pool.is_some(),
+            raw: pool.unwrap_or_else(|| job.raw.clone()),
+            kind: job.kind,
+            epoch: translation_epoch(),
+        })
+    }
+
+    fn deliver(&mut self, work: Work, ready: Ready) -> bool {
+        if work.epoch != translation_epoch() {
+            return false;
+        }
+        let Work { kind, raw, pooled, .. } = work;
+        if pooled {
+            if self.labels.complete(&raw, Some(&raw), ready).is_ok() {
+                self.finish(kind, &raw);
+                return true;
+            }
+            return false;
+        }
+        if !self.pending.iter().any(|j| j.kind == kind && Arc::ptr_eq(&j.raw, &raw)) {
+            return false;
+        }
+        // A visible label can acquire a pool subscription during inference.
+        if kind == Surface::Label && self.labels.ticket(&raw).is_some() {
+            let _ = self.labels.complete(&raw, None, ready);
+            self.finish(kind, &raw);
+        } else {
+            self.complete(kind, raw, ready);
+        }
+        true
+    }
+
     fn observe(&mut self, kind: Surface, raw: &[u8], now: Instant) {
         if let Some(job) = self
             .pending
             .iter_mut()
-            .find(|j| j.kind == kind && j.raw.first() == raw.first() && j.raw == raw)
+            .find(|j| j.kind == kind && j.raw.as_ref() == raw)
         {
             if now.saturating_duration_since(job.seen) < Duration::from_millis(750) {
                 job.seen = now;
@@ -94,10 +142,16 @@ impl Queue {
                 .retain(|j| now.saturating_duration_since(j.seen) < Duration::from_millis(750));
         }
         if self.pending.len() >= 32 {
-            let Some(i) = self.pending.iter().rposition(|j| {
-                j.kind.priority() > kind.priority()
-                    && now.saturating_duration_since(j.born) < Duration::from_secs(2)
-            }) else {
+            // A slow worker can age the entire queue. Still admit a new window
+            // or speaker by evicting the newest lowest-priority request.
+            let urgent = matches!(kind, Surface::Dialog | Surface::Bubble);
+            let Some((i, _)) = self.pending.iter().enumerate()
+                .filter(|(_, j)| {
+                    j.kind.priority() > kind.priority()
+                        && (urgent || now.saturating_duration_since(j.born) < Duration::from_secs(2))
+                })
+                .max_by_key(|(_, j)| (j.kind.priority(), j.born))
+            else {
                 return;
             };
             self.pending.remove(i);
@@ -113,32 +167,43 @@ impl Queue {
         self.pending.insert(
             i,
             Job {
-                raw: raw.to_vec(),
+                raw: Arc::from(raw),
                 kind,
                 seen: now,
                 born: now,
+                promoted: false,
             },
         );
     }
-    fn next(&mut self, now: Instant) -> Option<Vec<u8>> {
+    fn next(&mut self, now: Instant) -> Option<Arc<[u8]>> {
         self.pending
             .retain(|j| now.duration_since(j.seen) < Duration::from_millis(750));
-        if let Some((i, _)) = self
-            .pending
-            .iter()
-            .enumerate()
-            .filter(|(_, job)| now.saturating_duration_since(job.born) >= Duration::from_secs(2))
-            .min_by_key(|(_, job)| job.born)
-            && let Some(old) = self.pending.remove(i)
+        // Alternate aged work and normal priority on completion, never on a
+        // poll. An in-flight job can span hundreds of draws.
+        let next = self.pending.iter().enumerate().min_by_key(|(_, job)| {
+            if !self.foreground_due
+                && now.saturating_duration_since(job.born) >= Duration::from_secs(2)
+            {
+                (0, job.born)
+            } else {
+                (1 + job.kind.priority(), job.born)
+            }
+        });
+        if let Some((i, _)) = next
+            && i != 0
+            && let Some(job) = self.pending.remove(i)
         {
-            self.pending.push_front(old);
+            self.pending.push_front(job);
         }
-        self.pending.front().map(|j| j.raw.clone())
+        let job = self.pending.front_mut()?;
+        job.promoted = !self.foreground_due
+            && now.saturating_duration_since(job.born) >= Duration::from_secs(2);
+        Some(job.raw.clone())
     }
     fn sample(&mut self, id: usize, raw: Option<&[u8]>) {
         if let Some(old) = self.labels.update(id, raw) {
             self.pending
-                .retain(|j| j.kind != Surface::Label || j.raw.as_slice() != old.as_ref());
+                .retain(|j| j.kind != Surface::Label || j.raw.as_ref() != old.as_ref());
         }
         // Visible text may have finished before the first incremental sweep.
         if let Some(key) = raw
@@ -148,7 +213,7 @@ impl Queue {
                 .and_then(|c| c.remove(key))
         {
             self.ready_order
-                .retain(|(kind, v)| *kind != Surface::Label || v != key);
+                .retain(|(kind, v)| *kind != Surface::Label || v.as_ref() != key);
             let _ = self.labels.complete(key, None, value);
         }
     }
@@ -170,11 +235,35 @@ impl Queue {
             Some(Ready::RetryAt(deadline)) if Instant::now() < *deadline => return None,
             _ => {}
         }
+        if kind == Surface::Label
+            && let Some(&(page, _)) = crate::view::PAGES.get(self.page as usize)
+            && let Some(result) = labels::replay(page, bytes)
+            && let Some(text) = result.tagged(base).filter(|s| s.len() < 8192)
+        {
+            // Install the exact current revision before the pool or the
+            // visible queue can submit it to the worker a second time.
+            if self.labels.ticket(bytes).is_some() {
+                let _ = self.labels.complete(bytes, None, Ready::Styled(result));
+                self.finish(kind, bytes);
+            } else {
+                self.complete(kind, bytes, Ready::Styled(result));
+            }
+            return Some(text);
+        }
         self.observe(kind, bytes, Instant::now());
         None
     }
-    fn complete(&mut self, kind: Surface, raw: Vec<u8>, value: Ready) {
-        self.pending.retain(|j| j.kind != kind || j.raw != raw);
+    fn finish(&mut self, kind: Surface, raw: &[u8]) {
+        if let Some(i) = self.pending.iter().position(|j| j.kind == kind && j.raw.as_ref() == raw)
+            && let Some(job) = self.pending.remove(i)
+            && i == 0
+        {
+            self.foreground_due = job.promoted;
+        }
+    }
+    fn complete(&mut self, kind: Surface, raw: impl Into<Arc<[u8]>>, value: Ready) {
+        let raw = raw.into();
+        self.finish(kind, &raw);
         // A retry replaces a previous deadline without duplicating FIFO keys.
         if let Some(slot) = self.ready.get_mut(&kind).and_then(|c| c.get_mut(&raw)) {
             *slot = value;
@@ -193,6 +282,16 @@ impl Queue {
 static QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(Default::default);
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn label_view(view: *const [f32; 16], projection: *const [f32; 16]) {
+    // Both matrices are copied synchronously from the current D3D9 pass.
+    let eye = unsafe { view.as_ref().zip(projection.as_ref()) }
+        .and_then(|(v, p)| labels::camera(v, p));
+    if let Ok(mut q) = QUEUE.try_lock() {
+        q.labels.eye = eye.map(|position| (position, Instant::now()));
+    }
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn sample_labels(pool: usize) {
     use crate::client::{BATCH, label_slice};
     let (cursor, epoch) = {
@@ -203,20 +302,179 @@ extern "C" fn sample_labels(pool: usize) {
         (q.labels.cursor(), translation_epoch())
     };
     let mut batch = Vec::with_capacity(BATCH);
-    let _ = label_slice(pool, cursor, |id, raw| batch.push((id, raw)));
+    let _ = label_slice(pool, cursor, |id, raw, position| batch.push((id, raw, position)));
     if let Ok(mut q) = QUEUE.try_lock()
         && epoch == translation_epoch()
     {
-        for (id, raw) in batch {
+        for (id, raw, position) in batch {
+            if raw.is_some() && WORLD_MASK.load(Ordering::Relaxed) & 8 != 0 {
+                crate::native::world_event(1 << 1);
+            }
             q.sample(id, raw.as_deref());
+            q.labels.rank(id, position);
         }
         q.labels.advance(BATCH);
     }
 }
 
+// In the absence of a draw scope, accept only an exact live SDK subscription.
+static WORLD_BASE: AtomicU32 = AtomicU32::new(0);
+static WORLD_MASK: AtomicU32 = AtomicU32::new(0);
+
+pub fn world_path(base: usize, mask: u32) {
+    WORLD_BASE.store(base as u32, Ordering::Release);
+    WORLD_MASK.store(mask & 12, Ordering::Release);
+}
+
+#[derive(Default)]
+struct World {
+    pool: usize,
+    bubbles: usize,
+    next: usize,
+    active: HashMap<usize, (Vec<u8>, u32, u32)>,
+}
+
+impl World {
+    fn membership(&self, labels: &labels::Labels, bytes: &[u8], now: u32) -> (bool, bool) {
+        let label = self.pool != 0 && labels.ticket(bytes).is_some();
+        let bubble = self.active.values().any(|(s, start, duration)| {
+            now.wrapping_sub(*start) < *duration && s == bytes
+        });
+        (label, bubble)
+    }
+}
+
+fn world_source(labels: bool, bubbles: bool) -> i32 {
+    match (labels, bubbles) {
+        (true, false) => 8,
+        (false, true) => 4,
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn world_room_probe(text: *const u8, len: u32) {
+    if WORLD_MASK.load(Ordering::Relaxed) == 0 || text.is_null() || !(1..=4096).contains(&len) {
+        return;
+    }
+    let Ok(q) = QUEUE.try_lock() else { return };
+    let bytes = unsafe { std::slice::from_raw_parts(text, len as usize) };
+    let (label, bubble) = q.world.membership(&q.labels, bytes, unsafe { GetTickCount() });
+    if label { crate::native::world_event(1 << 7); }
+    if bubble { crate::native::world_event(1 << 8); }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn world_kind(text: *const u8, len: u32) -> i32 {
+    let mask = WORLD_MASK.load(Ordering::Acquire);
+    if mask == 0 || text.is_null() || !(1..=4096).contains(&len) {
+        return 0;
+    }
+    crate::native::world_event(1 << 0);
+    let Ok(q) = QUEUE.try_lock() else { return 0 };
+    let bytes = unsafe { std::slice::from_raw_parts(text, len as usize) };
+    let (label, bubble) = q.world.membership(&q.labels, bytes, unsafe { GetTickCount() });
+    let kind = world_source(label, bubble) & (mask & q.flags) as i32;
+    match kind {
+        8 => crate::native::world_event(1 << 3),
+        4 => crate::native::world_event(1 << 4),
+        _ => {}
+    }
+    kind
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetTickCount() -> u32;
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sample_world() {
+    use crate::client::copy;
+    let mask = WORLD_MASK.load(Ordering::Acquire);
+    if mask == 0 { return; }
+    crate::native::world_event(1 << 6);
+    let base = WORLD_BASE.load(Ordering::Acquire) as usize;
+    let (flags, cursor, epoch) = {
+        let Ok(q) = QUEUE.try_lock() else { return };
+        (q.flags & mask, q.world.next, translation_epoch())
+    };
+    if flags == 0 { return; }
+    let ptr = |at: usize| copy::<4>(at).map(u32::from_le_bytes).map(|p| p as usize).filter(|p| *p >= 65536);
+    // Packed R3-1 CNetGame::Pools and CChatBubble::Player from SAMP-API.
+    let pool = (|| {
+        let net = ptr(base.checked_add(0x26e8dc)?)?;
+        let pools = ptr(net.checked_add(990)?)?;
+        ptr(pools.checked_add(28)?)
+    })().unwrap_or_default();
+    let bubbles = ptr(base + 0x26e8c0).unwrap_or_default();
+    const STEP: usize = 32;
+    const STRIDE: usize = 280;
+    let mut batch = Vec::new();
+    if flags & 4 != 0 && bubbles != 0 {
+        let end = (cursor + STEP).min(1004);
+        for id in cursor..end {
+            let at = bubbles + id * STRIDE;
+            if copy::<4>(at) != Some(1u32.to_le_bytes()) { continue; }
+            let Some(data) = copy::<STRIDE>(at) else { continue };
+            if data[..4] != 1u32.to_le_bytes() { continue; }
+            let Some(n) = data[4..260].iter().position(|&b| b == 0) else { continue };
+            let start = u32::from_le_bytes(data[260..264].try_into().unwrap());
+            let life = u32::from_le_bytes(data[264..268].try_into().unwrap());
+            if n > 0 && life <= i32::MAX as u32 && unsafe { GetTickCount() }.wrapping_sub(start) < life {
+                batch.push((id, (data[4..4+n].to_vec(), start, life)));
+            }
+        }
+    }
+    {
+        let Ok(mut q) = QUEUE.try_lock() else { return };
+        if translation_epoch() != epoch { return; }
+        if q.world.pool != pool {
+            q.labels = Default::default();
+            q.world.pool = pool;
+        }
+        if q.world.bubbles != bubbles {
+            q.world.active.clear();
+            q.world.bubbles = bubbles;
+        }
+        q.world.active.retain(|id, _| !(cursor..cursor+STEP).contains(id));
+        if !batch.is_empty() { crate::native::world_event(1 << 2); }
+        q.world.active.extend(batch);
+        q.world.next = if cursor + STEP >= 1004 { 0 } else { cursor + STEP };
+    }
+    if pool != 0 && flags & 8 != 0 {
+        sample_labels(pool);
+    }
+}
+
+#[test]
+fn world_font_requires_unique_membership() {
+    assert_eq!(world_source(false, false), 0);
+    assert_eq!(world_source(true, true), 0);
+    assert_eq!(world_source(true, false), 8);
+    assert_eq!(world_source(false, true), 4);
+}
+
+#[test]
+fn world_font_tracks_expiry_replacement_and_clock_wrap() {
+    let mut world = World { pool: 1, ..Default::default() };
+    let mut labels = labels::Labels::default();
+    labels.update(0, Some(b"Taxi rental"));
+    world.active.insert(7, (b"Hello".to_vec(), u32::MAX - 4, 10));
+    assert_eq!(world.membership(&labels, b"Hello", 4), (false, true));
+    assert_eq!(world.membership(&labels, b"Hello", 5), (false, false));
+    assert_eq!(world.membership(&labels, b"Taxi", 4), (false, false));
+    assert_eq!(world.membership(&labels, b"Taxi rental", 4), (true, false));
+    labels.update(0, Some(b"Hello"));
+    assert_eq!(world.membership(&labels, b"Taxi rental", 4), (false, false));
+    assert_eq!(world.membership(&labels, b"Hello", 4), (true, true));
+    assert_eq!(world.membership(&labels, b"Hello", 5), (true, false));
+}
+
 pub fn configure(flags: u32, page: u32) {
     if let Ok(mut q) = QUEUE.lock() {
         EPOCH.fetch_add(1, Ordering::AcqRel);
+        labels::clear_replay();
         *q = Queue {
             flags,
             page,
@@ -245,28 +503,29 @@ unsafe extern "C" fn surface_text(
         return 0;
     };
     let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
-    // DXUT needs a ready UTF-8 result so it can measure before replacing the native call.
-    let ready_only = kind == 0x102;
+    // DXUT measures the final UTF-8 string before replacing a native call.
+    let panel = kind == 0x102;
     let kind = match kind {
         2 | 0x102 => Surface::Dialog,
         4 => Surface::Bubble,
         8 => Surface::Label,
         _ => return 0,
     };
-    let translated = QUEUE
-        .try_lock()
-        .ok()
-        .filter(|q| q.page == page)
-        .and_then(|mut q| q.presentation(kind, bytes, base));
-    if ready_only {
-        return translated.map_or(0, |text| unsafe { write_display(text.as_bytes(), out, cap) });
-    }
+    let translated = match QUEUE.try_lock() {
+        Ok(mut q) if q.page == page => q.presentation(kind, bytes, base),
+        // A transient queue lock must not flash the original for a warm timer.
+        Err(_) if kind == Surface::Label => labels::replay(codec, bytes).and_then(|v| v.tagged(base)),
+        _ => None,
+    };
     if translated.is_none() && (Some(codec) == local || bytes.is_ascii()) {
         return 0;
     }
     let Some(text) = translated.or_else(|| codec.decode(bytes).ok()) else {
         return 0;
     };
+    if panel {
+        return unsafe { write_display(text.as_bytes(), out, cap) };
+    }
     let (data, wide) = if let Some(v) = local
         .filter(|_| !text.contains('\t'))
         .and_then(|p| p.encode_display(&text, cap.saturating_sub(1) as usize).ok())
@@ -384,6 +643,7 @@ pub struct Reverse {
 pub fn invalidate_translations() {
     if let Ok(mut q) = QUEUE.lock() {
         EPOCH.fetch_add(1, Ordering::AcqRel);
+        labels::clear_replay();
         *q = Queue {
             flags: q.flags,
             page: q.page,
@@ -448,23 +708,15 @@ pub fn tick(
             q.reply = None;
             q.preview = None;
         }
-        let mut work = q.next(now);
-        if q.pending.front().is_some_and(|job| {
-            job.kind == Surface::Label
+        let task = q.next(now).and_then(|_| {
+            let job = q.pending.front()?;
+            if job.kind == Surface::Label
                 && now.saturating_duration_since(job.born) < Duration::from_secs(2)
-        }) {
-            work = None;
-        }
-        let task = work
-            .zip(q.pending.front().map(|j| j.kind))
-            .map(|(raw, kind)| {
-                let ticket = if kind == Surface::Label {
-                    q.labels.ticket(&raw)
-                } else {
-                    None
-                };
-                (raw, kind, ticket)
-            });
+            {
+                return None;
+            }
+            q.front_work()
+        });
         (q.outgoing.clone(), task, q.revision, translation_epoch())
     };
     if draft.is_none() && reverse.as_mut().is_some_and(|r| !r.service.poll()) {
@@ -521,16 +773,15 @@ pub fn tick(
             q.outgoing = None;
         }
     }
-    // Give the pool a turn before foreground work even under continuous chat.
-    background(page, svc, true);
-    if let Some((task, surface, ticket)) = task {
+    if let Some(task) = task {
+        let surface = task.kind;
         let codec = if surface == Surface::Chat {
             Page::Utf8
         } else {
             page
         };
         if matches!(surface, Surface::Chat | Surface::Bubble)
-            && let Ok(doc) = Document::new(&task, codec, &[])
+            && let Ok(doc) = Document::new(&task.raw, codec, &[])
         {
             use crate::language::Route;
             let output = match router.route_for(root, mode, &doc, svc) {
@@ -540,29 +791,64 @@ pub fn tick(
                     if let Ok(mut q) = QUEUE.lock()
                         && epoch == translation_epoch()
                     {
-                        q.complete(surface, task, Ready::RetryAt(deadline));
+                        q.deliver(task, Ready::RetryAt(deadline));
                     }
                     return;
                 }
             };
-            publish(output, task, surface, epoch, None);
+            publish(output, task);
         } else {
-            run_surface(codec, svc, task, surface, epoch, ticket.as_ref())
+            run_surface(codec, svc, task)
         }
     }
 }
-pub fn after_chat(page: Page, svc: Option<&mut Service>) {
+pub fn labels_tick(page: Page, svc: Option<&mut Service>) {
     let Some(svc) = svc else { return };
-    let task = QUEUE.lock().ok().and_then(|q| {
-        q.pending
-            .front()
-            .filter(|j| j.kind == Surface::Label)
-            .map(|j| (j.raw.clone(), q.labels.ticket(&j.raw), translation_epoch()))
-    });
-    if let Some((task, ticket, epoch)) = task {
-        run_surface(page, svc, task, Surface::Label, epoch, ticket.as_ref());
-    } else {
-        background(page, svc, false);
+    // The global scheduler already reserves time for labels. Within this
+    // lane, keep the incremental pool moving even with constant visible work.
+    background(page, svc, true);
+    // This loop runs on the worker thread. A 16–32 ms sleep per cache hit
+    // would leave thirty simultaneous clocks out of date for up to a second.
+    // Only the first item may start inference. Stop at a miss or urgent work.
+    let start = Instant::now();
+    for index in 0..8 {
+        let task = QUEUE.lock().ok().and_then(|q| {
+            q.pending.front().filter(|j| j.kind == Surface::Label
+                && j.seen.elapsed() < Duration::from_millis(750))?;
+            q.front_work()
+        });
+        let Some(task) = task else {
+            if index == 0 {
+                background(page, svc, false);
+            }
+            break;
+        };
+        if index == 0 {
+            run_surface(page, svc, task);
+        } else {
+            let Ok(doc) = Document::new(&task.raw, page, &[]) else { break };
+            if !render_label(&doc, &mut Cached(svc), task) {
+                break;
+            }
+        }
+        if !svc.available() || start.elapsed() >= Duration::from_micros(250) {
+            break;
+        }
+    }
+}
+
+struct Cached<'a>(&'a Service);
+impl crate::pipeline::Engine for Cached<'_> {
+    fn query(&mut self, key: &str, _: bool) -> crate::pipeline::Answer<'_> {
+        use crate::pipeline::Answer;
+        if self.0.failed.contains(key) {
+            return Answer::Pending;
+        }
+        self.0.cache.get(key).map_or(Answer::Pending, |v| Answer::Final(v))
+    }
+
+    fn alignment(&self) -> bool {
+        !self.0.shared
     }
 }
 fn background(page: Page, svc: &mut Service, reserved: bool) {
@@ -576,50 +862,43 @@ fn background(page: Page, svc: &mut Service, reserved: bool) {
     }) else {
         return;
     };
-    run_surface(page, svc, key.to_vec(), Surface::Label, epoch, Some(&key));
+    run_surface(page, svc, Work { raw: key, kind: Surface::Label, epoch, pooled: true });
 }
-fn run_surface(
-    page: Page,
-    svc: &mut Service,
-    task: Vec<u8>,
-    surface: Surface,
-    epoch: u32,
-    ticket: Option<&std::sync::Arc<[u8]>>,
-) {
-    let result = match Document::new(&task, page, &[]) {
-        Ok(doc) => render(&doc, svc, surface as u8, false),
+fn run_surface(page: Page, svc: &mut Service, task: Work) {
+    let result = match Document::new(&task.raw, page, &[]) {
+        Ok(doc) if task.kind == Surface::Label => {
+            render_label(&doc, svc, task);
+            return;
+        }
+        Ok(doc) => render(&doc, svc, task.kind as u8, false),
         Err(_) => Output::Failed,
     };
-    publish(result, task, surface, epoch, ticket);
+    publish(result, task);
 }
-fn publish(
-    result: Output,
-    task: Vec<u8>,
-    surface: Surface,
-    epoch: u32,
-    ticket: Option<&std::sync::Arc<[u8]>>,
-) {
+fn render_label(doc: &Document, engine: &mut impl crate::pipeline::Engine, task: Work) -> bool {
+    if doc.raw().len() > labels::MAX_DYNAMIC || !doc.spans().any(|(kind, _)| kind == samp_text::Kind::Number) {
+        return publish(render(doc, engine, Surface::Label as u8, false), task);
+    }
+    let mut capture = labels::Capture::new(engine);
+    let result = render(doc, &mut capture, Surface::Label as u8, false);
+    let epoch = task.epoch;
+    if publish(result, task) {
+        capture.commit(epoch, doc.page());
+        return true;
+    }
+    false
+}
+fn publish(result: Output, task: Work) -> bool {
     if matches!(result, Output::Pending | Output::Preview(_)) {
-        return;
+        return false;
     }
     let ready = match result.tagged(0).filter(|v| v.len() < 8192) {
         None => Ready::Styled(Output::Failed),
         Some(_) if result.needs_base() => Ready::Styled(result),
         Some(text) => Ready::Text(text),
     };
-    if let Ok(mut q) = QUEUE.lock()
-        && epoch == translation_epoch()
-    {
-        if surface != Surface::Label {
-            q.complete(surface, task, ready);
-            return;
-        }
-        match q.labels.complete(&task, ticket, ready) {
-            Ok(()) => q.pending.retain(|j| j.kind != surface || j.raw != task),
-            Err(value) if ticket.is_none() => q.complete(surface, task, value),
-            Err(_) => {}
-        }
-    }
+    let valid = !matches!(ready, Ready::Styled(Output::Failed));
+    QUEUE.lock().is_ok_and(|mut q| q.deliver(task, ready) && valid)
 }
 
 /// One native submit consumes only the first part. The rest stays editable.
@@ -707,7 +986,6 @@ pub(crate) mod tests {
         }
         assert_eq!(host(body, &mut buf[..1], 0), 0);
         assert!(QUEUE.lock().unwrap().pending.is_empty());
-        let epoch = translation_epoch();
         for _ in 0..3 {
             assert_eq!(host(body, &mut buf, 0), 0);
         }
@@ -739,7 +1017,8 @@ pub(crate) mod tests {
                 },
             ])
         };
-        publish(value(), body.to_vec(), Surface::Chat, epoch, None);
+        let work = QUEUE.lock().unwrap().front_work().unwrap();
+        publish(value(), work.clone());
         let expected = "{FF0000}Добрый{123456} день";
         assert_eq!(host(body, &mut buf[..expected.len()], 0x123456), 0);
         assert_eq!(buf, [0xac; 128]);
@@ -750,7 +1029,7 @@ pub(crate) mod tests {
         let n = host(body, &mut buf, 0x987654);
         assert_eq!(&buf[..n], "{FF0000}Добрый{987654} день".as_bytes());
         invalidate_translations();
-        publish(value(), body.to_vec(), Surface::Chat, epoch, None);
+        publish(value(), work);
         assert_eq!(host(body, &mut buf, 0), 0);
         configure(0, 0);
     }
@@ -809,6 +1088,75 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "requires installed offline ru-en and en-ru models"]
+    fn shared_admission_preserves_revisions_and_reuses_one_decoded_request() {
+        use crate::{gta, language::Router, scheduler::{Cycle, Scheduler}};
+        use samp_text::{glyphs::Surface as Display, presentation::Field};
+        let _models = crate::service::MODEL_FIXTURE.lock().unwrap();
+        let _lock = FIXTURE.lock().unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+        let mode = crate::view::MODES.iter().position(|m| m.0 == "ru-en").unwrap();
+        let mut worker = Service::installed(root.clone(), "ru-en").unwrap();
+        let mut reverse = Some(Reverse::shared(Service::installed(root.clone(), "en-ru").unwrap()));
+        let mut router = Router::default();
+        let mut display = gta::Worker::default();
+        let mut scheduler = Scheduler::default();
+        let cold = Instant::now();
+        let back = reverse.as_mut().unwrap().inner();
+        while !worker.ready || !back.ready {
+            assert!(worker.poll() && back.poll() && cold.elapsed().as_secs() < 60);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        configure(15 | 256, 0);
+        gta::configure(true);
+        let plain = "Чай";
+        let encoded = Page::Cp1251.encode_chat(plain, 32).unwrap();
+        let history = Document::new(&encoded, Page::Cp1251, &[]).unwrap();
+        let surfaces = [Surface::Dialog, Surface::Chat, Surface::Bubble, Surface::Label];
+        let raw = |kind| if kind == Surface::Chat { plain.as_bytes() } else { encoded.as_slice() };
+        let draw = |out: &mut [u8]| gta::replacement(
+            Field::Global(0), Display::TextDraw { font: 1 }, 1,
+            &[141, 97, 157], None, out,
+        );
+        let mut out = [0; 32];
+        assert!(!draw(&mut out));
+        let draft = b"Where is the airport?";
+        assert!(unsafe { outgoing(draft.as_ptr(), draft.len() as u32) });
+        let start = Instant::now();
+        loop {
+            assert!(worker.poll() && start.elapsed().as_secs() < 20);
+            let mut q = QUEUE.lock().unwrap();
+            let ready = surfaces.map(|kind| q.presentation(kind, raw(kind), 0xffffff));
+            let sent = q.reply.clone();
+            drop(q);
+            let mut previous = None;
+            Cycle {
+                page: Page::Cp1251, mode, root: &root, service: Some(&mut worker),
+                router: &mut router, reverse: &mut reverse, display: Some(&mut display),
+            }.dispatch(&mut scheduler, |svc, _| {
+                previous = render(&history, svc.unwrap(), 1, false).tagged(0xffffff);
+            });
+            if draw(&mut out) && ready.iter().all(Option::is_some)
+                && let (Some(answer), Some(reply)) = (previous, sent)
+            {
+                assert!(answer.eq_ignore_ascii_case("tea"));
+                assert!(ready.iter().flatten().all(|v| v == &answer));
+                assert_eq!(&out[..3], answer.as_bytes());
+                assert_eq!(worker.revision, 1);
+                assert!(reply.contains("аэропорт"));
+                assert_eq!(reverse.as_mut().unwrap().inner().revision, 1);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        invalidate_translations();
+        assert!(!draw(&mut out));
+        assert!(surfaces.iter().all(|&kind| QUEUE.lock().unwrap().result(kind, raw(kind)).is_none()));
+        gta::configure(false);
+        configure(0, 0);
+    }
+
+    #[test]
     #[ignore = "requires the embedded release worker and test models"]
     fn pool_under_chat_load() {
         let _models = crate::service::MODEL_FIXTURE.lock().unwrap();
@@ -829,10 +1177,15 @@ pub(crate) mod tests {
         configure(8, 3);
         let lines = &strings[..40];
         let visible = lines.last().unwrap().as_bytes();
+        let nearest = lines[38].as_bytes();
         {
             let mut q = QUEUE.lock().unwrap();
+            q.labels.eye = Some(([0.; 3], Instant::now()));
             for (id, text) in lines.iter().enumerate() {
                 q.sample(id, Some(text.as_bytes()));
+                if id < 39 {
+                    q.labels.rank(id, Some([(39 - id) as f32, 0., 0.]));
+                }
             }
         }
         let cold = Instant::now();
@@ -842,39 +1195,45 @@ pub(crate) mod tests {
         }
         let start = Instant::now();
         let mut visible_at = None;
+        let mut nearest_at = None;
         let mut chat = 40;
         let mut chat_since = start;
         let mut chat_times = Vec::new();
         let mut tick_times = Vec::new();
         let mut completions = Vec::new();
+        let mut scheduler = crate::scheduler::Scheduler::default();
         loop {
             let now = Instant::now();
             assert!(service.poll() && start.elapsed().as_secs() < 60);
-            if visible_at.is_none() {
-                QUEUE.lock().unwrap().observe(Surface::Label, visible, now);
-            }
-            tick(
-                Page::Utf8,
-                mode,
-                Some(&mut service),
-                &root,
-                &mut reverse,
-                &mut router,
-            );
-            if chat < strings.len() {
-                let key = strings[chat];
-                service.request(key);
-                if service.cache.contains_key(key) {
-                    chat_times.push(chat_since.elapsed().as_micros());
-                    chat_since = Instant::now();
-                    chat += 1;
+            {
+                let mut q = QUEUE.lock().unwrap();
+                q.labels.eye = Some(([0.; 3], now));
+                if visible_at.is_none() {
+                    q.observe(Surface::Label, visible, now);
                 }
             }
-            after_chat(Page::Utf8, Some(&mut service));
+            crate::scheduler::Cycle {
+                page: Page::Utf8, mode, root: &root, service: Some(&mut service),
+                router: &mut router, reverse: &mut reverse, display: None,
+            }.dispatch(&mut scheduler, |worker, _| {
+                let worker = worker.unwrap();
+                if chat < strings.len() {
+                    let key = strings[chat];
+                    worker.request(key);
+                    if worker.cache.contains_key(key) {
+                        chat_times.push(chat_since.elapsed().as_micros());
+                        chat_since = Instant::now();
+                        chat += 1;
+                    }
+                }
+            });
             tick_times.push(now.elapsed().as_micros());
             let q = QUEUE.lock().unwrap();
             if q.labels.get(visible).is_some() {
                 visible_at.get_or_insert(start.elapsed());
+            }
+            if q.labels.get(nearest).is_some() {
+                nearest_at.get_or_insert(start.elapsed());
             }
             let count = lines
                 .iter()
@@ -897,12 +1256,14 @@ pub(crate) mod tests {
         }
         let before = service.revision;
         println!(
-            "40 labels and 20 chat messages: first={}ms visible={}ms last={}ms worker completions={before}",
+            "40 labels and 20 chat messages: first={}ms visible={}ms nearest={}ms last={}ms worker completions={before}",
             completions[0].as_millis(),
             visible_at.unwrap().as_millis(),
+            nearest_at.unwrap().as_millis(),
             completions.last().unwrap().as_millis()
         );
         assert!(visible_at.unwrap() < *completions.last().unwrap());
+        assert!(nearest_at.unwrap() < *completions.last().unwrap());
         assert_eq!(before, strings.len() as u64);
         chat_times.sort_unstable();
         tick_times.sort_unstable();
@@ -938,6 +1299,110 @@ pub(crate) mod tests {
                 .is_none()
         );
     }
+    #[test]
+    #[ignore = "requires the embedded release worker and test models"]
+    fn reconnect_discards_in_flight_dialog_and_draft() {
+        let _models = crate::service::MODEL_FIXTURE.lock().unwrap();
+        let _lock = FIXTURE.lock().unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+        let mode = crate::view::MODES
+            .iter()
+            .position(|m| m.0 == "ru-en")
+            .unwrap();
+        let window = "Выберите действие".as_bytes();
+        let draft = b"Where is the airport?";
+        let read = || {
+            let mut buffer = [0u8; 1024];
+            unsafe { outgoing_result(buffer.as_mut_ptr(), buffer.len() as u32) }
+        };
+        let mut previous = None;
+        for session in 0..2 {
+            configure(2 | 256, 3);
+            let mut worker = Service::launch(root.clone(), "ru-en", false).unwrap();
+            let mut reverse = Some(Reverse::shared(
+                Service::launch(root.clone(), "en-ru", false).unwrap(),
+            ));
+            let mut router = crate::language::Router::default();
+            let start = Instant::now();
+            let back = reverse.as_mut().unwrap().inner();
+            while !worker.ready || !back.ready {
+                assert!(worker.poll() && back.poll() && start.elapsed().as_secs() < 60);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(read(), 0);
+            QUEUE
+                .lock()
+                .unwrap()
+                .observe(Surface::Dialog, window, Instant::now());
+            if let Some(epoch) = previous {
+                let mut stale = QUEUE.lock().unwrap().front_work().unwrap();
+                stale.epoch = epoch;
+                publish(Output::Failed, stale);
+                let q = QUEUE.lock().unwrap();
+                assert!(q.result(Surface::Dialog, window).is_none());
+                assert_eq!(q.pending.len(), 1);
+            }
+            assert!(unsafe { outgoing(draft.as_ptr(), draft.len() as u32) });
+            tick(
+                Page::Utf8,
+                mode,
+                Some(&mut worker),
+                &root,
+                &mut reverse,
+                &mut router,
+            );
+            assert!(!worker.available() && !reverse.as_mut().unwrap().inner().available());
+            if session == 0 {
+                previous = Some(translation_epoch());
+                configure(0, 3);
+                assert_eq!(read(), 0);
+                continue;
+            }
+            // Hold both deliveries for longer than the draw subscription.
+            // Change the editor while the previous revision is still in flight.
+            let latest = b"Where is the station?";
+            assert!(unsafe { outgoing(latest.as_ptr(), latest.len() as u32) });
+            std::thread::sleep(Duration::from_millis(800));
+            assert_eq!(read(), 0);
+            assert!(QUEUE.lock().unwrap().next(Instant::now()).is_none());
+            let resumed = Instant::now();
+            loop {
+                assert!(worker.poll() && resumed.elapsed().as_secs() < 30);
+                QUEUE
+                    .lock()
+                    .unwrap()
+                    .observe(Surface::Dialog, window, Instant::now());
+                tick(
+                    Page::Utf8,
+                    mode,
+                    Some(&mut worker),
+                    &root,
+                    &mut reverse,
+                    &mut router,
+                );
+                if read() == 1
+                    && matches!(
+                        QUEUE.lock().unwrap().result(Surface::Dialog, window),
+                        Some(Ready::Text(_))
+                    )
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(worker.revision, 1);
+            let back = reverse.as_mut().unwrap().inner();
+            assert_eq!(back.revision, 2);
+            let q = QUEUE.lock().unwrap();
+            assert_eq!(q.reply.as_ref(), back.cache.get("Where is the station?"));
+            assert_ne!(q.reply.as_ref(), back.cache.get("Where is the airport?"));
+            drop(q);
+            invalidate_translations();
+            assert_eq!(read(), 0);
+        }
+        configure(0, 0);
+    }
+
     #[test]
     #[ignore = "requires the embedded release worker and test models"]
     fn announcement_burst() {
@@ -1072,6 +1537,230 @@ pub(crate) mod tests {
         assert_eq!(q.pending.len(), 32);
     }
     #[test]
+    fn visible_speech_precedes_chat_without_evicting_the_dialog() {
+        let mut q = Queue::default();
+        let now = Instant::now();
+        for id in 0..31 {
+            q.observe(Surface::Chat, &[id], now);
+        }
+        q.observe(Surface::Dialog, b"dialog", now);
+        q.observe(Surface::Bubble, b"speech", now);
+        assert_eq!(q.pending.len(), 32);
+        assert_eq!(q.next(now).unwrap().as_ref(), b"dialog");
+        q.complete(
+            Surface::Dialog,
+            b"dialog".to_vec(),
+            Ready::Text("ready".into()),
+        );
+        assert_eq!(q.next(now).unwrap().as_ref(), b"speech");
+        q.complete(
+            Surface::Bubble,
+            b"speech".to_vec(),
+            Ready::Text("ready".into()),
+        );
+        for (index, job) in q.pending.iter().enumerate() {
+            assert_eq!(job.kind, Surface::Chat);
+            assert_eq!(job.raw.as_ref(), [index as u8]);
+        }
+    }
+
+    #[test]
+    fn saturated_slow_queue_serves_dialog_speech_and_old_chat() {
+        let mut q = Queue::default();
+        let start = Instant::now();
+        for frame in 0..=5 {
+            let now = start + Duration::from_millis(frame * 500);
+            for id in 0..32 {
+                q.observe(Surface::Chat, &[id], now);
+            }
+        }
+        let now = start + Duration::from_millis(2500);
+        q.observe(Surface::Dialog, b"window", now);
+        q.observe(Surface::Bubble, b"speech", now);
+        assert_eq!(q.pending.len(), 32);
+        for (kind, expected) in [
+            (Surface::Chat, &[0u8][..]),
+            (Surface::Dialog, b"window"),
+            (Surface::Chat, &[1]),
+            (Surface::Bubble, b"speech"),
+        ] {
+            for _ in 0..20 {
+                assert_eq!(q.next(now).as_deref(), Some(expected));
+            }
+            assert_eq!(q.pending.front().unwrap().kind, kind);
+            q.complete(kind, expected.to_vec(), Ready::Text("ready".into()));
+        }
+        assert_eq!(q.pending.len(), 28);
+        for (i, job) in q.pending.iter().enumerate() {
+            assert_eq!(job.kind, Surface::Chat);
+            assert_eq!(job.raw.as_ref(), [(i + 2) as u8]);
+        }
+    }
+
+    #[test]
+    fn thirty_changing_labels_do_not_displace_current_speech() {
+        let mut q = Queue::default();
+        let start = Instant::now();
+        for frame in 0..60 {
+            let now = start + Duration::from_millis(frame * 100);
+            for id in 0..30 {
+                let raw = format!("Countdown {id} {}", 60 - frame);
+                q.sample(id, Some(raw.as_bytes()));
+                q.observe(Surface::Label, raw.as_bytes(), now);
+            }
+            q.observe(Surface::Bubble, b"speech", now);
+            q.observe(Surface::Dialog, b"window", now);
+            assert_eq!(q.pending.len(), 32);
+            assert_eq!(q.next(now).unwrap().as_ref(), b"window");
+            q.complete(Surface::Dialog, b"window".to_vec(), Ready::Text("ok".into()));
+            assert_eq!(q.next(now).unwrap().as_ref(), b"speech");
+            q.complete(Surface::Bubble, b"speech".to_vec(), Ready::Text("ok".into()));
+        }
+        for id in 0..30 {
+            q.sample(id, None);
+        }
+        assert!(q.pending.is_empty());
+        assert!(q.labels.next(false).is_none());
+    }
+
+    #[test]
+    fn countdown_first_draw_uses_current_bytes_even_during_queue_contention() {
+        use crate::pipeline::{Answer, Engine};
+        struct Clock;
+        impl Engine for Clock {
+            fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+                assert_eq!(text, "До старта");
+                Answer::Final("Starts in")
+            }
+            fn alignment(&self) -> bool { true }
+        }
+        let _lock = FIXTURE.lock().unwrap();
+        let draw = |text: &str| {
+            let bytes = Page::Cp1251.encode_display(text, 128).unwrap();
+            let mut out = [0; 256];
+            let n = unsafe {
+                surface_text(0, 8, bytes.as_ptr(), bytes.len() as u32, out.as_mut_ptr(), 256, 0xffffff)
+            };
+            (n & 0x7fff_ffff != 0).then(|| out[..(n & 0x7fff_ffff) as usize].to_vec())
+        };
+        configure(8, 0);
+        let seed = "{FFAA00}До старта 01:00";
+        let _ = draw(seed);
+        let task = QUEUE.lock().unwrap().front_work().unwrap();
+        let doc = Document::new(&task.raw, Page::Cp1251, &[]).unwrap();
+        assert!(render_label(&doc, &mut Clock, task));
+        {
+            // Before the next pool scan, including a busy worker queue.
+            let _busy = QUEUE.lock().unwrap();
+            assert_eq!(draw("{FFAA00}До старта 00:59").as_deref(), Some(&b"{FFAA00}Starts in 00:59"[..]));
+        }
+        assert_eq!(draw("{CCAA00}До старта 00:58").as_deref(), Some(&b"{CCAA00}Starts in 00:58"[..]));
+        assert!(QUEUE.lock().unwrap().pending.is_empty());
+        let _ = draw("{CCAA00}До старта 5 минут");
+        let _ = draw("{CCAA00}До финиша 00:57");
+        assert_eq!(QUEUE.lock().unwrap().pending.len(), 2);
+        invalidate_translations();
+        let _ = draw(seed);
+        assert_eq!(QUEUE.lock().unwrap().pending.len(), 1);
+        configure(0, 0);
+    }
+
+    #[test]
+    #[ignore = "requires installed offline ru-en model"]
+    fn thirty_live_clocks_keep_current_fields_without_new_requests() {
+        let _models = crate::service::MODEL_FIXTURE.lock().unwrap();
+        let _lock = FIXTURE.lock().unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+        let mut service = Service::installed(root, "ru-en").unwrap();
+        let start = Instant::now();
+        let seed = Document::new("До старта 01:00".as_bytes(), Page::Utf8, &[]).unwrap();
+        let first = loop {
+            assert!(service.poll() && start.elapsed() < Duration::from_secs(60));
+            if let Some(value) = render(&seed, &mut service, 8, false).tagged(0xffffff) {
+                break value;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let prefix = first.strip_suffix("01:00").unwrap();
+        assert_ne!(prefix, "До старта ");
+        let revision = service.revision;
+        let mut timings = Vec::new();
+        let mut passes = 0;
+        let mut draws = Vec::new();
+        configure(8, 3);
+        for seconds in (0..60).rev() {
+            let rows: Vec<_> = (0..30).map(|id| {
+                let suffix = format!("00:{seconds:02}\t{{FF0000}}{id}:{{00FF00}}{seconds}");
+                (format!("До старта {suffix}"), format!("{prefix}{suffix}"))
+            }).collect();
+            {
+                let mut q = QUEUE.lock().unwrap();
+                for (id, (text, expected)) in rows.iter().enumerate() {
+                    if seconds % 10 == 0 {
+                        q.sample(id, None);
+                    }
+                    q.sample(id, Some(text.as_bytes()));
+                    let draw = Instant::now();
+                    let shown = q.presentation(Surface::Label, text.as_bytes(), 0xffffff);
+                    if seconds == 59 {
+                        assert!(shown.is_none());
+                    } else {
+                        draws.push(draw.elapsed());
+                        assert_eq!(shown.as_ref(), Some(expected), "first draw of a new value");
+                    }
+                }
+                assert_eq!(q.pending.len(), if seconds == 59 { rows.len() } else { 0 });
+            }
+            let budget = if seconds == 59 { 30 } else { 0 };
+            for _ in 0..budget {
+                let tick = Instant::now();
+                labels_tick(Page::Utf8, Some(&mut service));
+                timings.push(tick.elapsed());
+                passes += 1;
+                assert!(service.available() && service.revision == revision);
+                if QUEUE.lock().unwrap().pending.is_empty() {
+                    break;
+                }
+            }
+            let mut q = QUEUE.lock().unwrap();
+            assert!(q.pending.is_empty());
+            assert!(q.labels.next(false).is_none());
+            for (text, expected) in &rows {
+                assert_eq!(q.presentation(Surface::Label, text.as_bytes(), 0xffffff).as_ref(), Some(expected));
+            }
+        }
+        timings.sort_unstable();
+        draws.sort_unstable();
+        assert_eq!(draws.len(), 30 * 59);
+        assert_eq!(service.revision, revision);
+        println!("warm clock first draws={} fallbacks=0 p95={:?}", draws.len(), draws[(draws.len()*95).div_ceil(100)-1]);
+        println!("30 live labels x 60 updates, model requests=0, passes={passes}, worker pass p95={:?}", timings[(timings.len()*95).div_ceil(100)-1]);
+        configure(0, 0);
+    }
+
+    #[test]
+    fn a_reopened_surface_rejects_the_previous_subscription() {
+        let _lock = FIXTURE.lock().unwrap();
+        let now = Instant::now();
+        for kind in [Surface::Dialog, Surface::Chat, Surface::Bubble, Surface::Label] {
+            let mut q = Queue::default();
+            q.observe(kind, b"same", now);
+            let first = q.front_work().unwrap();
+            q.observe(kind, b"same", now);
+            assert!(Arc::ptr_eq(&first.raw, &q.front_work().unwrap().raw));
+            q.observe(kind, b"same", now + Duration::from_secs(1));
+            let second = q.front_work().unwrap();
+            assert!(!Arc::ptr_eq(&first.raw, &second.raw));
+            q.deliver(first, Ready::Text("old".into()));
+            assert!(q.result(kind, b"same").is_none());
+            assert_eq!(q.pending.len(), 1);
+            q.deliver(second, Ready::Text("current".into()));
+            assert!(matches!(q.result(kind, b"same"), Some(Ready::Text(v)) if v == "current"));
+            assert!(q.pending.is_empty());
+        }
+    }
+
+    #[test]
     fn aging_promotes_visible_labels() {
         let mut q = Queue::default();
         let start = Instant::now();
@@ -1082,7 +1771,7 @@ pub(crate) mod tests {
             q.observe(Surface::Dialog, b"dialog", now);
             let result = q.next(now).unwrap();
             assert_eq!(
-                result,
+                result.as_ref(),
                 if n < 4 {
                     b"dialog".as_slice()
                 } else {
@@ -1091,6 +1780,52 @@ pub(crate) mod tests {
             );
         }
     }
+    #[test]
+    fn label_values_follow_the_current_subscription() {
+        let mut q = Queue {
+            flags: Surface::Label as u32,
+            ..Default::default()
+        };
+        let first = "До старта 01:00".as_bytes();
+        let second = "До старта 00:59".as_bytes();
+        q.sample(1, Some(first));
+        q.sample(2, Some(first));
+        q.sample(3, Some(second));
+        let initial = q.labels.ticket(first).unwrap();
+        q.sample(1, Some(second));
+        // The outstanding reply still belongs to the second subscription.
+        assert!(
+            q.labels
+                .complete(first, Some(&initial), Ready::Text("Start in 01:00".into()))
+                .is_ok()
+        );
+        assert!(q.presentation(Surface::Label, second, 0).is_none());
+        assert_eq!(
+            q.presentation(Surface::Label, first, 0).unwrap(),
+            "Start in 01:00"
+        );
+        let old = q.labels.ticket(second).unwrap();
+        q.sample(1, None);
+        q.sample(3, Some(first));
+        q.sample(1, Some(second));
+        assert!(
+            q.labels
+                .complete(second, Some(&old), Ready::Text("late".into()))
+                .is_err()
+        );
+        assert!(q.presentation(Surface::Label, second, 0).is_none());
+        let current = q.labels.ticket(second).unwrap();
+        assert!(
+            q.labels
+                .complete(second, Some(&current), Ready::Text("Start in 00:59".into()))
+                .is_ok()
+        );
+        assert_eq!(
+            q.presentation(Surface::Label, second, 0).unwrap(),
+            "Start in 00:59"
+        );
+    }
+
     #[test]
     fn last_label_cancels_only_its_visible_work() {
         let mut q = Queue::default();
@@ -1122,7 +1857,7 @@ pub(crate) mod tests {
         }
         let later = now + Duration::from_secs(3);
         q.observe(Surface::Dialog, b"new", later);
-        assert_eq!(q.next(later).unwrap(), b"new");
+        assert_eq!(q.next(later).unwrap().as_ref(), b"new");
         assert_eq!(q.pending.len(), 1);
     }
     #[test]
@@ -1158,12 +1893,114 @@ pub(crate) mod tests {
         assert!(q.result(Surface::Label, b"same").is_none());
     }
     #[test]
+    fn consecutive_bubbles_use_each_native_byte_length() {
+        let _lock = FIXTURE.lock().unwrap();
+        configure(4, 3);
+        // The native renderer can reuse one allocation. Its old suffix must
+        // not enter the next request, even when a short message is a prefix.
+        let mut source = [0xfe; 256];
+        let mut output = [0xac; 256];
+        let draw = |source: &[u8], len: usize, output: &mut [u8]| unsafe {
+            surface_text(
+                3, 4, source.as_ptr(), len as u32, output.as_mut_ptr(),
+                output.len() as u32, 0xffffff,
+            ) & 0x7fff_ffff
+        };
+        for (text, answer) in [
+            ("Стой у ворот до приезда автобуса.", "Stay by the gate until the bus arrives."),
+            ("Стой", "Stop"),
+            ("잠깐만 기다려 주세요.", "Wait a moment."),
+        ] {
+            source[..text.len()].copy_from_slice(text.as_bytes());
+            let before = source;
+            let _ = draw(&source, text.len(), &mut output);
+            {
+                let mut q = QUEUE.lock().unwrap();
+                let work = q.front_work().unwrap();
+                assert_eq!(work.kind, Surface::Bubble);
+                assert_eq!(work.raw.as_ref(), text.as_bytes());
+                assert!(q.deliver(work, Ready::Text(answer.to_owned())));
+                assert!(q.pending.is_empty());
+            }
+            output.fill(0xac);
+            let n = draw(&source, text.len(), &mut output) as usize;
+            assert_eq!(&output[..n], answer.as_bytes());
+            assert_eq!(&output[n..n + 2], &[0, 0xac]);
+            assert_eq!(source, before);
+        }
+        configure(0, 0);
+    }
+
+    #[test]
+    fn r3_label_draw_preserves_attachments_and_visibility_inputs() {
+        let _lock = FIXTURE.lock().unwrap();
+        const STRIDE: usize = 29;
+        const NONE: u16 = u16::MAX;
+        let mut pool = vec![0u8; labels::COUNT * (STRIDE + 4)];
+        let mut strings = [[0u8; 128]; 3];
+        let cases = [
+            ("Player", "Passenger", 17u16, NONE, 0.25f32, 120.0f32, 1u8),
+            ("Car", "Taxi", NONE, 92, 0.5, 80., 0),
+            ("Stop", "Station", NONE, NONE, 40., 5., 1),
+        ];
+        for (id, &(text, _, player, vehicle, x, distance, walls)) in cases.iter().enumerate() {
+            strings[id][..text.len()].copy_from_slice(text.as_bytes());
+            let record = &mut pool[id * STRIDE..][..STRIDE];
+            record[..4].copy_from_slice(&(strings[id].as_ptr() as usize).to_le_bytes());
+            record[4..8].copy_from_slice(&0x80ccffeeu32.to_le_bytes());
+            record[8..12].copy_from_slice(&x.to_le_bytes());
+            record[20..24].copy_from_slice(&distance.to_le_bytes());
+            record[24] = walls;
+            record[25..27].copy_from_slice(&player.to_le_bytes());
+            record[27..29].copy_from_slice(&vehicle.to_le_bytes());
+            pool[STRIDE * labels::COUNT + id * 4] = 1;
+        }
+        let before = (pool.clone(), strings);
+        configure(0, 3);
+        sample_labels(pool.as_ptr() as usize);
+        assert!(QUEUE.lock().unwrap().labels.next(false).is_none());
+        configure(8, 3);
+        QUEUE.lock().unwrap().labels.eye = Some(([0.; 3], Instant::now()));
+        sample_labels(pool.as_ptr() as usize);
+        {
+            let mut q = QUEUE.lock().unwrap();
+            // An attachment's small local offset is not a world distance.
+            // Background translation never promotes an unseen label to a draw.
+            assert!(q.pending.is_empty());
+            q.labels.eye = Some(([0.; 3], Instant::now()));
+            for id in [2, 0, 1] {
+                let raw = q.labels.next(false).unwrap();
+                assert_eq!(raw.as_ref(), cases[id].0.as_bytes());
+                let work = Work {
+                    kind: Surface::Label, raw, epoch: translation_epoch(), pooled: true,
+                };
+                assert!(q.deliver(work, Ready::Text(cases[id].1.to_owned())));
+            }
+            assert!(q.labels.next(false).is_none() && q.pending.is_empty());
+        }
+        // Simulate only the two draws chosen by the client. The third label
+        // is ready but outside its draw distance. There is no synthetic draw.
+        for id in [0, 1] {
+            let (text, answer, ..) = cases[id];
+            let mut out = [0u8; 128];
+            let n = unsafe {
+                surface_text(3, 8, strings[id].as_ptr(), text.len() as u32,
+                             out.as_mut_ptr(), out.len() as u32, 0x80ccffee)
+            } & 0x7fff_ffff;
+            assert_eq!(&out[..n as usize], answer.as_bytes());
+        }
+        assert_eq!(pool, before.0);
+        assert_eq!(strings, before.1);
+        configure(0, 0);
+    }
+
+    #[test]
     fn subscribers_expire_independently() {
         let mut q = Queue::default();
         let now = Instant::now();
         q.observe(Surface::Bubble, b"same", now);
         q.observe(Surface::Label, b"same", now + Duration::from_millis(600));
-        assert_eq!(q.next(now + Duration::from_millis(800)).unwrap(), b"same");
+        assert_eq!(q.next(now + Duration::from_millis(800)).unwrap().as_ref(), b"same");
         assert_eq!(q.pending.len(), 1);
         assert_eq!(q.pending[0].kind, Surface::Label);
     }
@@ -1210,13 +2047,13 @@ pub(crate) mod tests {
         q.observe(Surface::Dialog, b"dialog", later);
         q.observe(Surface::Bubble, b"speech", later);
         assert_eq!(q.pending.len(), 32);
-        assert_eq!(q.next(later).unwrap(), b"dialog");
+        assert_eq!(q.next(later).unwrap().as_ref(), b"dialog");
         q.complete(
             Surface::Bubble,
             b"speech".to_vec(),
             Ready::Text(String::new()),
         );
-        assert_eq!(q.next(later).unwrap(), b"dialog");
+        assert_eq!(q.next(later).unwrap().as_ref(), b"dialog");
         q.complete(
             Surface::Dialog,
             b"dialog".to_vec(),
@@ -1235,6 +2072,29 @@ pub(crate) mod tests {
         assert!(q.result(Surface::Dialog, &0u32.to_le_bytes()).is_some());
     }
     #[test]
+    fn dxut_preserves_foreign_original_without_translation() {
+        let _lock = FIXTURE.lock().unwrap();
+        for (page, codec, value) in [(0, Page::Cp1251, "Вход"), (2, Page::Cp949, "입구")] {
+            configure(0, page);
+            let raw = codec.encode_display(value, 32).unwrap();
+            let mut out = [0xff; 32];
+            let mut lookup = |cap| unsafe {
+                surface_text(page, 0x102, raw.as_ptr(), raw.len() as u32, out.as_mut_ptr(), cap, 0xffffff)
+            };
+            assert_eq!(lookup(value.len() as u32), 0);
+            let n = lookup(32) as usize;
+            if local_page() == Some(codec) {
+                assert_eq!(n, 0);
+            } else {
+                assert_eq!(&out[..n], value.as_bytes());
+                assert_eq!(out[n], 0);
+            }
+            assert!(QUEUE.lock().unwrap().pending.is_empty());
+        }
+        configure(0, 0);
+    }
+
+    #[test]
     fn dxut_waits_for_a_ready_dialog_row() {
         let _lock = FIXTURE.lock().unwrap();
         configure(2, 0);
@@ -1252,6 +2112,45 @@ pub(crate) mod tests {
         assert_eq!(&out[..5], b"Gare\0");
         configure(0, 0);
         assert_eq!(lookup(&mut out), 0);
+    }
+
+    #[test]
+    fn missing_worker_rejects_an_unfinished_draft() {
+        let _lock = FIXTURE.lock().unwrap();
+        configure(256 | 512, 3);
+        let original = b"Can you pick me up?";
+        let mut bytes = *original;
+        let mut reverse = None;
+        let mut router = crate::language::Router::default();
+        assert!(unsafe { outgoing(bytes.as_ptr(), bytes.len() as u32) });
+        QUEUE.lock().unwrap().preview = Some("partial".to_owned());
+        tick(
+            Page::Utf8,
+            1,
+            None,
+            Path::new("."),
+            &mut reverse,
+            &mut router,
+        );
+        // A failed request must leave the native field untouched, even if a
+        // preview was already available when the worker disconnected.
+        assert_eq!(
+            unsafe { outgoing_result(bytes.as_mut_ptr(), bytes.len() as u32) },
+            -1
+        );
+        assert_eq!(&bytes, original);
+        assert!(QUEUE.lock().unwrap().outgoing.is_none());
+        cancel_draft();
+        assert_eq!(
+            unsafe { outgoing_result(bytes.as_mut_ptr(), bytes.len() as u32) },
+            0
+        );
+        assert!(unsafe { outgoing(bytes.as_ptr(), bytes.len() as u32) });
+        assert_eq!(
+            unsafe { outgoing_result(bytes.as_mut_ptr(), bytes.len() as u32) },
+            0
+        );
+        configure(0, 0);
     }
 
     #[test]

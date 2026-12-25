@@ -29,6 +29,8 @@ The challenge includes slang, disambiguation, amounts, negation and conditional 
 
 ## Reproduction and follow-up
 
+Worker `5c8864a8c1191d5feb3c68794c1a211a79e69bc3216d2ca7cbd328aab5a21e1b` also reproduced every challenge translation exactly across all four directions. The original labels and abstention counts apply to this replay. It adds no independent samples.
+
 From the repository root, run `python -X utf8 bench/confidence.py` with the Python standard library. The script checks the hashes of all three data files, applies the recorded labels and prints separate counts for all 16 combinations. Add `--check-worker` to replay the challenge on the exact x64 worker with cached CPU models under `target/models`. Replay passed on SHA256 `a36688d97a8f8f834a9d21b41df953f2841ce16ce264d5da84c09f427dba47ad`. A changed binary or translation requires new review.
 
 Before enabling any advisory, obtain independent bilingual severity judgments and a candidate signal bound to the exact model and final output. Freeze a decision rule on development data, then evaluate it on a fresh unseen set per route with enough serious and nonserious examples. Record coverage and abstention separately. Keep the existing tooltip on missing evidence or a failed gate.

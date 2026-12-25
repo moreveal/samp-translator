@@ -1,5 +1,7 @@
 # Frozen translation alignment probe
 
+Historical measurements below predate the correction of diagnostic row 7. The target verb follows a comma, so its zero-based index is 2. See the [fixed-target scoring replay](gpu-score.md) for updated CUDA measurements.
+
 See the [independent Firefox holdout](frozen-holdout.md) for a separate 32-line test and measured 4-bit checkpoint size.
 
 SAMP-1, offline lab only. Ten source lines per translator cover RU ↔ EN, RU ↔ KO, negation, repeated words, reordering and a discontinuous target. This small diagnostic set includes acceptance examples and is unsuitable for tuning or making release claims.

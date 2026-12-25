@@ -2,7 +2,9 @@
 //! Lossless boundary between server bytes and a Unicode display document.
 //! No platform locale, renderer or translation engine is required.
 
+pub mod conversation;
 pub mod glyphs;
+pub mod presentation;
 pub mod wrap;
 
 use encoding_rs::{EUC_KR, Encoding, UTF_8, WINDOWS_1251, WINDOWS_1252};
@@ -180,6 +182,33 @@ fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+// Compact command notation is one protected token. Never consume a
+// space-separated argument or an incomplete parenthesized expression.
+fn command_len(s: &str) -> Option<usize> {
+    let identifier = |value: &str| {
+        value.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count()
+    };
+    if let Some(body) = s.strip_prefix("(/") {
+        let name = identifier(body);
+        let tail = body[name..].strip_prefix(')')?;
+        let suffix = identifier(tail);
+        return (name > 0 && suffix > 0).then_some(3 + name + suffix);
+    }
+    let body = s.strip_prefix('/')?;
+    let name = identifier(body);
+    if let Some(group) = body[name..].strip_prefix('(') {
+        let n = identifier(group);
+        if n > 0 && let Some(tail) = group[n..].strip_prefix(')') {
+            if name > 0 {
+                return Some(3 + name + n);
+            }
+            let suffix = identifier(tail);
+            return (suffix > 0).then_some(3 + n + suffix);
+        }
+    }
+    (name > 0).then_some(1 + name)
+}
+
 fn token(s: &str, boundary: bool, names: &[&str]) -> Option<(Kind, usize)> {
     let first = s.chars().next()?;
     match first {
@@ -192,13 +221,9 @@ fn token(s: &str, boundary: bool, names: &[&str]) -> Option<(Kind, usize)> {
         {
             return Some((Kind::Color(u32::from_str_radix(&s[1..7], 16).unwrap()), 8));
         }
-        '/' => {
-            let n = s[1..]
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            if n > 0 {
-                return Some((Kind::Command, n + 1));
+        '/' | '(' => {
+            if let Some(n) = command_len(s) {
+                return Some((Kind::Command, n));
             }
         }
         _ => {}

@@ -48,8 +48,67 @@ fn warm(svc: &mut Service, surface: u8, body: &Document) -> String {
 }
 
 #[test]
+#[ignore = "requires installed offline ru-en model and DX9"]
+fn colored_player_tablist_uses_native_column_stops() {
+    use std::{ffi::CString, os::windows::ffi::OsStrExt, path::PathBuf};
+    unsafe extern "C" {
+        fn st_check_list(cells: *const *const i8, path: *const u16, whole: bool) -> bool;
+    }
+    let _guard = MODEL_FIXTURE.lock().unwrap();
+    let mut service = cpu("ru-en");
+    let mut cells = Vec::new();
+    let mut rows = Vec::new();
+    for row in include_str!("../../../tests/loopback/translator.pwn")
+        .split_once("new const playerMenuRows[][96] = {").unwrap().1
+        .lines().filter_map(|line| line.trim().strip_prefix('"'))
+        .take(36)
+    {
+        let value = row.split_once('"').unwrap().0;
+        let (left, right) = value.split_once("\\t").unwrap_or((value, ""));
+        let raw = Page::Cp1251.encode_display(left, 256).unwrap();
+        let source = Document::new(&raw, Page::Cp1251, &[]).unwrap();
+        let translation = finish(&mut service, MENU, &source);
+        assert!(translation.starts_with(&left[..8]), "{translation}");
+        assert_ne!(translation, left);
+        assert_eq!(warm(&mut service, MENU, &source), translation);
+        println!("TABLIST {left} -> {translation}");
+        let full = value.replace("\\t", "\t");
+        let bytes = Page::Cp1251.encode_display(&full, 256).unwrap();
+        let body = Document::new(&bytes, Page::Cp1251, &[]).unwrap();
+        let rendered = finish(&mut service, MENU, &body);
+        let expected = if right.is_empty() { translation.clone() } else { format!("{translation}\t{right}") };
+        assert_eq!(rendered, expected, "{value}");
+        rows.push(CString::new(rendered).unwrap());
+        cells.push(CString::new(translation).unwrap());
+        cells.push(CString::new(right).unwrap());
+    }
+    assert_eq!(cells.len(), 72);
+    drop(service);
+    drop(_guard);
+    let folder = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap()).join("preview");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, data, whole) in [
+        ("player-list.bmp", &cells[..36], false),
+        ("player-list-bottom.bmp", &cells[36..], false),
+        ("player-inline.bmp", &rows[..18], true),
+        ("player-inline-bottom.bmp", &rows[18..], true),
+    ] {
+        let pointers: Vec<_> = data.iter().map(|s| s.as_ptr()).collect();
+        let path: Vec<u16> = folder.join(name).as_os_str().encode_wide().chain([0]).collect();
+        assert!(unsafe { st_check_list(pointers.as_ptr(), path.as_ptr(), whole) }, "{name}");
+    }
+}
+
+#[test]
 #[ignore = "requires installed offline ru-en and ru-ko models"]
 fn pears_reorder_replace_and_reopen() {
+    unsafe extern "C" {
+        fn st_check_translated_grid(text: *const u8, len: i32) -> bool;
+    }
+    let assert_layout = |value: &str| {
+        // The probe consumes the byte range synchronously and keeps no pointer.
+        assert!(unsafe { st_check_translated_grid(value.as_ptr(), value.len() as i32) });
+    };
     let _guard = MODEL_FIXTURE.lock().unwrap();
     let mut svc = cpu("ru-en");
     let skills = doc(include_str!("../../samp-text/tests/fixtures/skills.utf8"));
@@ -63,6 +122,8 @@ fn pears_reorder_replace_and_reopen() {
     let first = finish(&mut svc, MENU, &skills);
     assert_ne!(first, skills.text());
     assert_eq!(doc(&first).columns(), skills.columns());
+    assert_layout(skills.text());
+    assert_layout(&first);
     let cold = svc.revision;
     assert_eq!(warm(&mut svc, MENU, &skills), first);
 
@@ -80,6 +141,7 @@ fn pears_reorder_replace_and_reopen() {
     let output = warm(&mut svc, MENU, &changed);
     assert_eq!(output, reorder(&first));
     assert_eq!(doc(&output).columns(), changed.columns());
+    assert_layout(&output);
     assert_eq!(svc.revision, cold);
     let button = doc("Купить");
     let old = finish(&mut svc, MENU, &button);
@@ -151,6 +213,224 @@ fn pears_reorder_replace_and_reopen() {
 
 #[test]
 #[ignore = "requires installed offline ru-en model"]
+fn gta_fields_reuse_the_worker_and_reject_obsolete_readings() {
+    use samp_text::{
+        glyphs::{ONE_C, Profile, Reading, SAN_LTD, Surface},
+        presentation::{Display, Field, Snapshot},
+    };
+    let _guard = MODEL_FIXTURE.lock().unwrap();
+    let mut service = cpu("ru-en");
+    let mut display = Display::default();
+    let raw = b"~r~\x8da\x9d~w~~n~~k~~PED_SPRINT~";
+    let end = Instant::now() + Duration::from_secs(60);
+    for (field, surface, source) in [
+        (Field::Global(0), Surface::TextDraw { font: 1 }, 16),
+        (Field::Personal(0), Surface::TextDraw { font: 2 }, 16),
+        (Field::GameText(1), Surface::GameText, 32),
+        (Field::MenuCell { row: 11, column: 1 }, Surface::Menu, 64),
+    ] {
+        let show = |profile| Snapshot {
+            field,
+            surface,
+            raw,
+            page: Page::Cp1251,
+            profile,
+            until: (surface == Surface::GameText).then_some(end),
+        };
+        let stale = display
+            .replace(show(Some(ONE_C)), |_| Reading::Uncertain)
+            .unwrap()
+            .unwrap();
+        let ticket = display
+            .replace(show(Profile::select(true, None)), |candidate| {
+                assert_eq!(candidate.bytes, 3..6);
+                assert_eq!(candidate.mapped, Some("Чай"));
+                candidate.russian_reading()
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(ticket.document().raw(), raw);
+        assert_eq!(ticket.document().text(), "~r~Чай~w~~n~~k~~PED_SPRINT~");
+        assert!(!display.pending(&stale, Instant::now()));
+        assert!(display.pending(&ticket, Instant::now()));
+        let result = finish(&mut service, source, ticket.document());
+        assert!(result.to_lowercase().contains("tea"), "{result}");
+        assert!(result.ends_with("~w~~n~~k~~PED_SPRINT~"));
+        assert!(!display.complete(&stale, result.clone(), Instant::now()));
+        assert!(display.complete(&ticket, result.clone(), Instant::now()));
+        assert_eq!(
+            display.replacement(field, Instant::now(), |_| true),
+            Some(result.as_str())
+        );
+        assert!(
+            display
+                .replacement(field, Instant::now(), |_| false)
+                .is_none()
+        );
+    }
+    assert_eq!(service.revision, 1);
+    assert!(service.cache.contains_key("Чай"));
+    let ambiguous = Snapshot {
+        field: Field::Global(0),
+        surface: Surface::TextDraw { font: 0 },
+        raw: b"AAA",
+        page: Page::Cp1251,
+        profile: Some(SAN_LTD),
+        until: None,
+    };
+    let literal = display
+        .replace(ambiguous, |_| Reading::Uncertain)
+        .unwrap()
+        .unwrap();
+    assert_eq!(warm(&mut service, 16, literal.document()), "AAA");
+    assert_eq!(service.revision, 1);
+}
+
+#[test]
+#[ignore = "requires installed offline ru-en model"]
+fn changing_chat_fields_keep_full_context() {
+    let _guard = MODEL_FIXTURE.lock().unwrap();
+    let mut svc = cpu("ru-en");
+    let samples = [
+        "Вы получили John Smith",
+        "Вы получили John_Smith",
+        "Вы получили moreveal",
+        "Вы получили Alex",
+        "Вы получили деревянную удочку",
+        "Вы получили железную лопату",
+        "Вы получили золотое кольцо",
+        "Вы получили очень важное сообщение",
+        "Вы передали John Smith 500$",
+        "Вы передали moreveal 500$",
+        "Вы передали moreveal 1500$",
+        "Вы передали [ABC] Destroyer 3000$",
+        "{FF0000}[Радио] Капитан John_Smith[152]: Всем собраться у участка!",
+        "[Радио] Майор Жора[152]: Встреча: у ворот!",
+        "Встреча: у ворот!",
+        "[Связь] Майор Жора[152]: Встреча: у ворот!",
+        "[Радио] [Радио]: 서울에서 만나요!",
+        "Объявление: вход временно закрыт.",
+        "{00CCFF}[Радио] Капитан John_Smith[152]: Всем собраться у участка!",
+    ];
+    let replay = |svc: &mut Service| {
+        samples
+            .iter()
+            .map(|line| {
+                let before = svc.revision;
+                let value = finish(svc, 1, &doc(line));
+                if *line == "Вы передали moreveal 1500$" {
+                    assert_eq!(svc.revision, before);
+                    assert!(value.ends_with("1500$"));
+                } else if line.starts_with("{00CCFF}") {
+                    assert!(value.starts_with("{00CCFF}"));
+                } else {
+                    assert!(svc.revision > before, "Skipped unseen text: {line}");
+                }
+                assert_eq!(warm(svc, 1, &doc(line)), value);
+                value
+            })
+            .collect::<Vec<_>>()
+    };
+    let observed = replay(&mut svc);
+    let calls = svc.revision;
+    assert!(
+        svc.cache
+            .contains_key("\x1eВы получили\x1f деревянную удочку")
+    );
+    svc.reset_decoder();
+    svc.structure = crate::structure::Observer::disabled();
+    let control = replay(&mut svc);
+    assert_eq!(observed, control);
+    assert!(observed[0].ends_with("John Smith"));
+    assert!(observed[1].ends_with("John_Smith"));
+    for (input, value) in samples[4..8].iter().zip(&observed[4..8]) {
+        assert!(
+            !value.chars().any(|c| ('а'..='я').contains(&c)),
+            "{input} => {value}"
+        );
+    }
+    assert!(observed[12].contains("John_Smith[152]:"));
+    assert!(observed[12].starts_with("{FF0000}["));
+    assert!(!observed[12].contains("Радио"));
+    assert!(!observed[12].contains("Капитан"));
+    assert!(observed[13].contains("[152]:"));
+    println!(
+        "chat replay observed={calls} control={}",
+        svc.revision - calls
+    );
+}
+
+#[test]
+#[ignore = "requires installed offline ru-en model"]
+fn observer_rechecks_layout_after_reentry_and_profile_failures() {
+    use crate::{preferences, view::MODES};
+    use std::fs;
+    let _guard = MODEL_FIXTURE.lock().unwrap();
+    let mut svc = cpu("ru-en");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/preview")
+        .join(format!("observer-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let profile = (1, MODES.iter().position(|v| v.0 == "ru-en").unwrap(), 33);
+    let a = Some("127.0.0.1:17777".parse().unwrap());
+    let b = Some("127.0.0.1:17778".parse().unwrap());
+    preferences::store(&root, a, profile.0, profile.1, profile.2);
+    let path = root.join("servers/127.0.0.1_17777/settings");
+    let good = fs::read(&path).unwrap();
+    // The observer has no profile file. Settings failures pause automatic
+    // translation. Exercise the decoder separately as after manual recovery.
+    let rows = [
+        "Вы получили ключ", "Вы получили письмо", "Вы получили сообщение",
+        "Вы получили\tсообщение", "Вы получили\nсообщение", "Вы получили сообщение",
+    ];
+    let mut reference = Vec::new();
+    for pass in 0..6 {
+        svc.reset_decoder();
+        let current = match pass {
+            1 => preferences::load(Some(&root), b, profile),
+            3 => {
+                fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+                preferences::load(Some(&root), a, profile)
+            }
+            4 => {
+                let denied = root.join("player");
+                assert!(preferences::save(&denied.join("settings"), "ignored").is_err());
+                preferences::load(Some(&denied), a, profile)
+            }
+            5 => {
+                fs::write(&path, &good).unwrap();
+                svc.structure = crate::structure::Observer::disabled();
+                preferences::load(Some(&root), a, profile)
+            }
+            _ => preferences::load(Some(&root), a, profile),
+        };
+        if matches!(pass, 1 | 3 | 4) {
+            assert_ne!(current.2 & 16, 0);
+        } else {
+            assert_eq!(current, profile);
+        }
+        let mut results = Vec::new();
+        for (index, line) in rows.iter().enumerate() {
+            let body = doc(line);
+            if index == 0 {
+                assert_eq!(svc.plan_boundary(MENU, &body), None);
+            }
+            results.push(finish(&mut svc, MENU, &body));
+        }
+        assert_eq!(results[2], results[5]);
+        if pass == 0 {
+            reference = results;
+        } else {
+            assert_eq!(results, reference);
+        }
+    }
+    assert_eq!(fs::read(&path).unwrap(), good);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+#[ignore = "requires installed offline ru-en model"]
 fn timer_price_score_replay() {
     let _guard = MODEL_FIXTURE.lock().unwrap();
     let mut svc = cpu("ru-en");
@@ -174,13 +454,7 @@ fn timer_price_score_replay() {
     let mut expected = Vec::new();
     let mut times = Vec::new();
     let before = svc.revision;
-    let footprint = |s: &Service| {
-        s.cache
-            .iter()
-            .map(|(k, v)| k.len() + v.len())
-            .sum::<usize>()
-    };
-    let bytes = footprint(&svc);
+    let bytes = svc.cache.payload();
     for (body, suffix) in &events {
         let now = Instant::now();
         let value = warm(&mut svc, LABEL, body);
@@ -189,23 +463,41 @@ fn timer_price_score_replay() {
         expected.push(value);
     }
     assert_eq!(before, svc.revision);
-    assert_eq!(bytes, footprint(&svc));
+    assert_eq!(bytes, svc.cache.payload());
     times.sort_unstable();
     let hot = times[56];
     times.clear();
+    let mut submissions = Vec::new();
+    let mut peak = 0;
     for ((body, _), reference) in events.iter().zip(&expected) {
         svc.reset_decoder();
         let now = Instant::now();
+        assert!(matches!(render(body, &mut svc, LABEL, false), Output::Pending));
+        submissions.push(now.elapsed());
         let value = finish(&mut svc, LABEL, body);
         times.push(now.elapsed());
+        peak = peak.max(svc.cache.payload());
         assert_eq!(&value, reference);
     }
     times.sort_unstable();
     assert_eq!(svc.revision - before, 60);
+    submissions.sort_unstable();
     println!(
-        "timer replay warm=0 control=60 render p95={hot:?} control p95={:?} cache payload={bytes} bytes",
-        times[56]
+        "timer replay warm=0 control=60 mismatches=0 hot p95={hot:?} submit p95={:?} control ready p95={:?} payload warm={bytes} control={peak} bytes",
+        submissions[56], times[56]
     );
+
+    // A plausible but damaged value must not escape through a cached lookup.
+    let key = svc.cache.keys().next().unwrap().clone();
+    assert_eq!(svc.cache.len(), 1);
+    svc.cache.damage(&key);
+    assert!(svc.cache.get(&key).is_none());
+    let last = &events.last().unwrap().0;
+    assert!(matches!(render(last, &mut svc, LABEL, false), Output::Pending));
+    assert_eq!(&finish(&mut svc, LABEL, last), expected.last().unwrap());
+    assert_eq!(svc.cache.len(), 1);
+    assert_eq!(svc.revision - before, 61);
+    let before = svc.revision;
 
     // Same visible structure with changed wording must issue a new request.
     let change = doc("До финиша 00:01");
@@ -216,7 +508,21 @@ fn timer_price_score_replay() {
     let current = doc("До финиша 00:00");
     let result = finish(&mut svc, LABEL, &current);
     assert!(result.ends_with("00:00") && !result.contains("00:01"));
-    assert_eq!(svc.revision - before, 61);
+    assert_eq!(svc.revision - before, 1);
+
+    // A count inside a clause can affect agreement. Each unseen value
+    // must reach the decoder in context even after a long timer replay.
+    for count in ["1", "2", "5", "21"] {
+        let line = doc(&format!("Заказ на {count} новых автомобилей отменён"));
+        let before = svc.revision;
+        let value = finish(&mut svc, LABEL, &line);
+        assert!(svc.revision > before);
+        assert!(
+            value.split_whitespace().any(|word| word == count),
+            "{value}"
+        );
+        assert_eq!(warm(&mut svc, LABEL, &line), value);
+    }
 }
 
 #[test]

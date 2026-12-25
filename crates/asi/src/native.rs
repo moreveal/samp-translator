@@ -3,32 +3,50 @@ use minhook::MinHook;
 use samp_text::Page;
 use std::ffi::{CString, c_void};
 use std::os::windows::ffi::OsStrExt;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 // Shared by EndScene and the optional DXUT text callback.
 // Keep the existing callback chain and publish the continuation before enabling.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn st_end_scene(target:*mut c_void,callback:*mut c_void,previous:*mut *mut c_void)->bool{
- unsafe {
-    let Ok(next)=MinHook::create_hook(target,callback) else{return false};
-    previous.write(next);
-    if MinHook::enable_hook(target).is_err(){
-        let _=MinHook::remove_hook(target);
-        previous.write(null_mut());
-        return false;
+unsafe extern "C" fn st_end_scene(
+    target: *mut c_void,
+    callback: *mut c_void,
+    previous: *mut *mut c_void,
+) -> bool {
+    unsafe {
+        let Ok(next) = MinHook::create_hook(target, callback) else {
+            return false;
+        };
+        previous.write(next);
+        if MinHook::enable_hook(target).is_err() {
+            let _ = MinHook::remove_hook(target);
+            previous.write(null_mut());
+            return false;
+        }
     }
- }
- true
+    true
 }
-static ACTION: AtomicU32 = AtomicU32::new(0);
+// The upper word identifies the connection that supplied the settings frame.
+// The renderer can finish a click after the session thread has switched servers.
+static ACTION: AtomicU64 = AtomicU64::new(0);
+
+fn next_profile() -> u32 {
+    let profile = ((ACTION.load(Ordering::Acquire) >> 32) as u32).wrapping_add(1);
+    ACTION.store((profile as u64) << 32, Ordering::Release);
+    profile
+}
+
+fn take_settings() -> u32 {
+    ACTION.fetch_and(0xffff_ffff_0000_0000, Ordering::AcqRel) as u32
+}
 
 #[unsafe(no_mangle)]
-extern "C" fn apply_settings(page: i32, mode: i32, flags: u32) {
+extern "C" fn apply_settings(page: i32, mode: i32, flags: u32, profile: u32) {
     if (0..PAGES.len() as i32).contains(&page) && (0..MODES.len() as i32).contains(&mode) {
-        ACTION.store(
-            1 + ((page as u32) << 8) + mode as u32 + ((flags & 1023) << 16),
-            Ordering::Release,
-        );
+        let action = 1 + ((page as u32) << 8) + mode as u32 + ((flags & 2047) << 16);
+        let _ = ACTION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            (old >> 32 == profile as u64).then_some((profile as u64) << 32 | action as u64)
+        });
     }
 }
 
@@ -43,6 +61,7 @@ struct Run {
     text: *const u16,
     len: i32,
 }
+
 #[repr(C)]
 struct Message {
     slot: u32,
@@ -63,6 +82,7 @@ unsafe extern "C" {
     static mut dxut_original: *mut c_void;
     fn st_surfaces(a: *mut c_void, b: *mut c_void, c: *mut c_void, d: *mut c_void, pool: bool);
     fn st_publish(
+        profile: u32,
         page: i32,
         mode: i32,
         status: i32,
@@ -94,11 +114,49 @@ const NAMES: [&str; 13] = [
     "history.message",
 ];
 static AVAILABLE: AtomicU32 = AtomicU32::new(815);
+// Persist the opt-out so old profiles keep their original display behavior.
+const SCREEN_TEXT_OFF: u32 = 1024;
+pub(crate) fn screen_text_available() {
+    AVAILABLE.fetch_or(SCREEN_TEXT_OFF, Ordering::Release);
+}
+fn screen_text_enabled(active: bool, flags: u32, available: u32) -> bool {
+    active && available & SCREEN_TEXT_OFF != 0 && flags & SCREEN_TEXT_OFF == 0
+}
 static CHAT_EVENTS: AtomicU32 = AtomicU32::new(0);
+static DISPLAY_EVENTS: AtomicU32 = AtomicU32::new(0);
+// Record the first observation of each stage without file I/O in a draw call.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum DisplayEvent {
+    MenuShow,
+    MenuHide,
+    MenuLookup,
+    MenuOwnedField,
+    MenuReplacement,
+    HudShow,
+    HudOwnedMessage,
+    HudPrint,
+    HudTranslated,
+    HudFit,
+}
+impl DisplayEvent {
+    pub(crate) fn record(self) {
+        let bit = 1 << (self as u32);
+        if DISPLAY_EVENTS.load(Ordering::Relaxed) & bit == 0 {
+            DISPLAY_EVENTS.fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+}
 #[unsafe(no_mangle)]
 extern "C" fn chat_event(bit: u32) {
     CHAT_EVENTS.fetch_or(bit, Ordering::Relaxed);
 }
+static WORLD_EVENTS: AtomicU32 = AtomicU32::new(0);
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn world_event(bit: u32) {
+    WORLD_EVENTS.fetch_or(bit, Ordering::Relaxed);
+}
+
 static FRAME_SEEN: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
 extern "C" fn translator_frame(width: u32, height: u32) {
@@ -184,9 +242,15 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
     let result = unsafe { connect(module, &mut log, profile) };
     match &result {
         Ok(flags) => {
+            if profile.id == "R3" {
+                log += unsafe { crate::gta::install(module as usize) };
+                log += unsafe { crate::menu_bridge::install(module as usize) };
+                log += unsafe { crate::hud::install(module as usize) };
+            }
             let room = unsafe { room_start() };
             log += &format!("Chat room capabilities: {room:#x}\n");
             let flags = *flags | if room & 2 != 0 { 256 } else { 0 };
+            let flags = flags | (AVAILABLE.load(Ordering::Acquire) & SCREEN_TEXT_OFF);
             AVAILABLE.store(flags, Ordering::Release);
             log += &format!("Active features: {flags:#x}\n");
         }
@@ -251,7 +315,13 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
             } else {
                 "chat path: font observer\n"
             };
-            st_surfaces(originals[3], originals[4], originals[5], originals[6], enabled[3]);
+            st_surfaces(
+                originals[3],
+                originals[4],
+                originals[5],
+                originals[6],
+                enabled[3],
+            );
             st_bind(module, originals[0], originals[1], originals[2]);
             replacement::bind(originals[11], originals[12]);
             st_input(originals[7], originals[8], originals[9], originals[10]);
@@ -275,6 +345,14 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
                     }
                 } else {
                     *log += "DXUT text or font layout mismatch\n";
+                }
+            }
+            if profile.id == "R3" && enabled[6] {
+                let missing = (!flags) & 12;
+                crate::surfaces::world_path(module as usize, missing);
+                if missing != 0 {
+                    flags |= missing;
+                    *log += &format!("World font observer enabled for {missing:#x}\n");
                 }
             }
             Ok(flags)
@@ -360,10 +438,11 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         .map(|x| x.parse::<usize>().unwrap_or_default());
     let mut page = fields.next().unwrap_or_default() % PAGES.len();
     let mut mode = fields.next().unwrap_or_default() % MODES.len();
-    let mut flags = fields.next().unwrap_or(47) as u32 & 1023;
+    let mut flags = fields.next().unwrap_or(47) as u32 & 2047;
     let legacy = (page, mode, flags);
     let prefs = preferences::dir();
     let mut connection = source.connection();
+    let mut profile = next_profile();
     if !demo {
         (page, mode, flags) = preferences::load(prefs.as_deref(), connection.map(|x| x.1), legacy);
     }
@@ -375,9 +454,11 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         mode = 1;
         flags = 47 | 64;
     }
-    let available = AVAILABLE.load(Ordering::Acquire);
+    let available = AVAILABLE.load(Ordering::Acquire) | if demo { SCREEN_TEXT_OFF } else { 0 };
     let mut last_size = 0;
     let mut recorded = 0;
+    let mut recorded_world = 0u32;
+    let mut recorded_display = 0;
     let mut gpu = crate::accelerator::Manager::new(&root, demo);
     let mut gpu_active = false;
     let mut svc: Option<Service> = None;
@@ -386,6 +467,8 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
     let mut last = None;
     let mut previous = Vec::new();
     let mut router = language::Router::default();
+    let mut gta = crate::gta::Worker::default();
+    let mut scheduler = crate::scheduler::Scheduler::default();
 
     let _ = std::fs::write(
         root.join("status.txt"),
@@ -413,12 +496,21 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             }
         }
         let events = CHAT_EVENTS.load(Ordering::Relaxed);
-        if !demo && events != recorded {
+        let display = DISPLAY_EVENTS.load(Ordering::Relaxed);
+        if !demo && (events != recorded || display != recorded_display) {
             use std::io::Write;
             if let Ok(mut log) = std::fs::OpenOptions::new()
                 .append(true)
                 .open(root.join("startup.log"))
             {
+                use DisplayEvent::*;
+                for stage in [MenuShow, MenuHide, MenuLookup, MenuOwnedField, MenuReplacement,
+                              HudShow, HudOwnedMessage, HudPrint, HudTranslated, HudFit] {
+                    if (display & !recorded_display) & (1 << stage as u32) != 0 {
+                        let _ = writeln!(log, "display: {stage:?}");
+                    }
+                }
+                recorded_display = display;
                 for (i, label) in [
                     "font observer attached",
                     "chat font draw",
@@ -463,6 +555,28 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             }
             recorded = events;
         }
+        let world = WORLD_EVENTS.swap(0, Ordering::Relaxed);
+        if world != 0 && let Ok(mut log) = std::fs::OpenOptions::new()
+            .append(true).open(root.join("startup.log"))
+        {
+            use std::io::Write;
+            for (i, label) in [
+                    "world font observed",
+                    "label snapshot populated",
+                    "bubble snapshot populated",
+                    "label font matched",
+                    "bubble font matched",
+                    "world translation drawn",
+                    "DX9 sampling active",
+                    "room renderer matched label",
+                    "room renderer matched bubble",
+            ].iter().enumerate() {
+                if world & !recorded_world & (1 << i) != 0 {
+                    let _ = writeln!(log, "world: {label}");
+                }
+            }
+            recorded_world |= world;
+        }
         let size = FRAME_SEEN.load(Ordering::Relaxed);
         if !demo && size != 0 && size != last_size {
             use std::io::Write;
@@ -485,7 +599,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         let current = source.connection();
         if current != connection {
             connection = current;
-            ACTION.store(0, Ordering::Release);
+            profile = next_profile();
             (page, mode, flags) = preferences::load(prefs.as_deref(), current.map(|x| x.1), legacy);
             replacement::reset();
             CHAT_EVENTS.fetch_and(!(1 << 25), Ordering::Relaxed);
@@ -496,7 +610,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             crate::surfaces::configure(0, page as u32);
             start = true;
         }
-        let action = ACTION.swap(0, Ordering::AcqRel);
+        let action = take_settings();
         if action > 0 {
             let (old_mode, old_page) = (mode, page);
 
@@ -519,9 +633,11 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             }
             start = true;
         }
-        let effective = flags & (available | 0xd0);
+        let effective = flags & (available | 0xd0 | SCREEN_TEXT_OFF);
         let active = mode != 0 && flags & 16 == 0;
         if start {
+            scheduler = crate::scheduler::Scheduler::default();
+            gta = crate::gta::Worker::default();
             router = language::Router::default();
             if !active {
                 svc = None;
@@ -549,9 +665,14 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             );
         }
         let use_gpu = gpu.tick(&root, mode, active, demo);
+        if !demo {
+            crate::gta::configure(screen_text_enabled(active, flags, available));
+        }
         if use_gpu != gpu_active {
             last = None;
             gpu_active = use_gpu;
+            scheduler = crate::scheduler::Scheduler::default();
+            gta = crate::gta::Worker::default();
             router = language::Router::default();
         }
         let (svc, reverse) = if let Some((forward, back)) = gpu.pair.as_mut().filter(|_| use_gpu) {
@@ -569,7 +690,6 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             _ => 0,
         };
         let codec = if demo { Page::Utf8 } else { PAGES[page].0 };
-        crate::surfaces::tick(codec, mode, svc.as_deref_mut(), &root, reverse, &mut router);
         let (rows, external) = replacement::snapshot(&source, mode, demo);
         let visible = !external || events & (1 << 25) != 0;
         let state = (
@@ -590,28 +710,42 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         if external {
             chat_event(1 << 26);
         }
-        if last != Some(state) || previous != rows {
-            let items: Vec<_> = rows
-                .iter()
-                .rev()
-                .filter_map(|r| {
-                    let doc = samp_text::Document::new(&r.body, codec, &[]).ok()?;
-                    prepare(
-                        r.clone(),
-                        &doc,
-                        if !visible {
-                            None
-                        } else if effective & 1 != 0 && !demo && !r.prefix.is_empty() {
-                            router.select(&root, mode, &doc, svc.as_deref_mut())
-                        } else if effective & 1 != 0 {
-                            svc.as_deref_mut()
-                        } else {
-                            None
-                        },
-                        demo,
-                    )
-                })
-                .collect();
+        let refresh = last != Some(state) || previous != rows;
+        let mut items: Vec<Prepared> = Vec::new();
+        crate::scheduler::Cycle {
+            page: codec,
+            mode,
+            root: &root,
+            service: svc.as_deref_mut(),
+            reverse,
+            router: &mut router,
+            display: (active && !demo).then_some(&mut gta),
+        }.dispatch(&mut scheduler, |mut svc, router| {
+            if refresh {
+                items = rows
+                    .iter()
+                    .rev()
+                    .filter_map(|r| {
+                        let doc = samp_text::Document::new(&r.body, codec, &[]).ok()?;
+                        prepare(
+                            r.clone(),
+                            &doc,
+                            if !visible {
+                                None
+                            } else if effective & 1 != 0 && !demo && !r.prefix.is_empty() {
+                                router.select(&root, mode, &doc, svc.as_deref_mut())
+                            } else if effective & 1 != 0 {
+                                svc.as_deref_mut()
+                            } else {
+                                None
+                            },
+                            demo,
+                        )
+                    })
+                    .collect();
+            }
+        });
+        if refresh {
             if !demo && items.iter().any(|i| i.original != i.display) {
                 chat_event(1 << 24);
             }
@@ -652,6 +786,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             // The C++ consumer copies all strings before returning.
             unsafe {
                 st_publish(
+                    profile,
                     page as i32,
                     mode as i32,
                     status,
@@ -682,7 +817,14 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     match unsafe { st_check_editor() } {
                         1 => break,
                         0 if since.elapsed() < Duration::from_secs(180) => {
-                            crate::surfaces::tick(codec, mode, svc.as_deref_mut(), &root, reverse, &mut router);
+                            crate::surfaces::tick(
+                                codec,
+                                mode,
+                                svc.as_deref_mut(),
+                                &root,
+                                reverse,
+                                &mut router,
+                            );
                             std::thread::sleep(Duration::from_millis(16));
                         }
                         err => {
@@ -710,6 +852,24 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     (13, "your-language.bmp"),
                     (14, "menu-original.bmp"),
                     (15, "menu-draft.bmp"),
+                    (18, "tip-ru-power.bmp"),
+                    (19, "tip-ru-swap.bmp"),
+                    (20, "tip-ru-model.bmp"),
+                    (21, "tip-ru-paused.bmp"),
+                    (22, "tip-ru-fallback.bmp"),
+                    (23, "tip-en-power.bmp"),
+                    (24, "tip-en-swap.bmp"),
+                    (25, "tip-en-model.bmp"),
+                    (26, "tip-en-paused.bmp"),
+                    (27, "tip-en-fallback.bmp"),
+                    (28, "tip-uk-power.bmp"),
+                    (29, "tip-uk-swap.bmp"),
+                    (30, "tip-uk-model.bmp"),
+                    (31, "tip-uk-paused.bmp"),
+                    (32, "tip-uk-fallback.bmp"),
+                    (33, "tip-ru-screen.bmp"),
+                    (34, "tip-en-screen.bmp"),
+                    (35, "tip-uk-screen.bmp"),
                     (16, "locale.bmp"),
                 ] {
                     let path: Vec<_> = root
@@ -727,10 +887,34 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                         return None;
                     }
                 }
+                // Include DX9 Present. Keep resets, screenshots and disk I/O
+                // outside the samples. The hidden device has no game workload.
+                let mut samples = [0u128; 100];
+                for elapsed in &mut samples {
+                    let began = std::time::Instant::now();
+                    let result = unsafe { st_demo(hwnd, 17, null()) };
+                    *elapsed = began.elapsed().as_micros();
+                    if result <= 0 {
+                        let _ = std::fs::write(
+                            root.join("status.txt"),
+                            format!("DX9 timing pass failed ({result})"),
+                        );
+                        return None;
+                    }
+                }
+                let raw = samples.map(|n| n.to_string()).join("\n");
+                samples.sort_unstable();
+                let timing = format!(
+                    "DX9 preview chat and menu, 100 submissions including Present. Median {} us, p95 {} us, max {} us.",
+                    (samples[49] + samples[50]) / 2,
+                    samples[94],
+                    samples[99]
+                );
+                std::fs::write(root.join("frame-times.txt"), timing).ok()?;
+                std::fs::write(root.join("frame-times-us.txt"), raw).ok()?;
                 return std::fs::write(root.join("check.txt"), report).ok();
             }
         }
-        crate::surfaces::after_chat(codec, svc);
         if check && (status < 0 || since.elapsed().as_secs() > 180) {
             return None;
         }
@@ -746,8 +930,12 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn room_attach(site: *mut c_void, callback: *mut c_void, previous: *mut *mut c_void) -> bool {
-    unsafe { st_end_scene(site,callback,previous) }
+unsafe extern "C" fn room_attach(
+    site: *mut c_void,
+    callback: *mut c_void,
+    previous: *mut *mut c_void,
+) -> bool {
+    unsafe { st_end_scene(site, callback, previous) }
 }
 
 #[unsafe(no_mangle)]
@@ -774,6 +962,15 @@ unsafe extern "C" fn room_original(raw: *const u8, len: u32, color: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_text_switch_is_independent_and_defaults_on() {
+        for flags in 0..1024 {
+            assert!(screen_text_enabled(true, flags, SCREEN_TEXT_OFF));
+            assert!(!screen_text_enabled(true, flags | SCREEN_TEXT_OFF, SCREEN_TEXT_OFF));
+            assert!(!screen_text_enabled(false, flags, SCREEN_TEXT_OFF));
+            assert!(!screen_text_enabled(true, flags, 815));
+        }
+    }
     #[test]
     fn independent_features() {
         for mask in 0..8192 {
@@ -802,8 +999,12 @@ mod tests {
     }
     #[test]
     fn room_profile() {
-        let Some(path) = std::env::var_os("SAMP_TEST_ROOM") else { return };
-        unsafe extern "C" { fn room_layout(module: HMODULE, sites: *mut *mut c_void) -> u32; }
+        let Some(path) = std::env::var_os("SAMP_TEST_ROOM") else {
+            return;
+        };
+        unsafe extern "C" {
+            fn room_layout(module: HMODULE, sites: *mut *mut c_void) -> u32;
+        }
         let name: Vec<_> = path.encode_wide().chain([0]).collect();
         unsafe {
             let image = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
@@ -821,7 +1022,7 @@ mod tests {
             // A private, non-executable copy with no export directory should
             // resolve the same UI operations. Never change the loaded image.
             let file = std::fs::read(path).unwrap();
-            let u32_at = |i| u32::from_le_bytes(file[i..i+4].try_into().unwrap()) as usize;
+            let u32_at = |i| u32::from_le_bytes(file[i..i + 4].try_into().unwrap()) as usize;
             let pe = u32_at(60);
             let section_table = pe + 24 + (u32_at(pe + 20) & 65535);
             let mut copy = vec![0u8; u32_at(pe + 80)];
@@ -834,14 +1035,20 @@ mod tests {
                     let start = u32_at(header + 12);
                     let len = u32_at(header + 8).min(u32_at(header + 16));
                     let offset = u32_at(header + 20);
-                    copy[start..start + len].copy_from_slice(&file[offset..offset+len]);
+                    copy[start..start + len].copy_from_slice(&file[offset..offset + len]);
                 }
             }
-            assert_eq!(room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()), 127);
+            assert_eq!(
+                room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()),
+                127
+            );
             for (index, &site) in sites.iter().enumerate() {
                 let pos = site as usize - image as usize;
                 copy[pos] ^= 1;
-                assert_eq!(room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()), 127 ^ (1 << index));
+                assert_eq!(
+                    room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()),
+                    127 ^ (1 << index)
+                );
                 copy[pos] ^= 1;
             }
             FreeLibrary(image);
@@ -871,6 +1078,11 @@ mod tests {
                     profile.id
                 );
                 let entry = dxut(module, profile).expect("DXUT profile");
+                if profile.id == "R3" {
+                    crate::gta::check_layout(module as usize);
+                    crate::menu_bridge::check_layout(module as usize);
+                    crate::hud::check_layout(module as usize);
+                }
                 MinHook::create_hook(entry, st_dxut()).unwrap();
                 assert!(dxut(module, profile).is_some());
                 MinHook::remove_hook(entry).unwrap();
@@ -885,7 +1097,16 @@ mod tests {
                     MinHook::remove_hook(ptr).unwrap();
                 }
                 // Simulate an existing owner of the dialog callback on the inert image.
-                for busy in [vec![], vec![5, 9], vec![0, 1], vec![1, 11], vec![1, 12], vec![7, 8], vec![6], vec![7, 9]] {
+                for busy in [
+                    vec![],
+                    vec![5, 9],
+                    vec![0, 1],
+                    vec![1, 11],
+                    vec![1, 12],
+                    vec![7, 8],
+                    vec![6],
+                    vec![7, 9],
+                ] {
                     for &i in &busy {
                         MinHook::create_hook(
                             module.add(callbacks[i]).cast(),
@@ -898,8 +1119,10 @@ mod tests {
                         connect(module, &mut log, profile).unwrap_or_else(|e| panic!("{e}: {log}"));
                     assert_ne!(flags & 1, 0);
                     for i in [11, 12] {
-                        assert_eq!(log.contains(&format!("{}: queued", NAMES[i])),
-                                   busy.contains(&1) && !busy.contains(&i));
+                        assert_eq!(
+                            log.contains(&format!("{}: queued", NAMES[i])),
+                            busy.contains(&1) && !busy.contains(&i)
+                        );
                     }
                     if !busy.contains(&5) {
                         assert!(log.contains("DXUT text active"), "{log}");
@@ -932,12 +1155,22 @@ mod tests {
     }
     #[test]
     fn settings_round_trip() {
+        let a = next_profile();
+        apply_settings(2, 1, 768, a);
+        let b = next_profile();
+        assert_eq!(take_settings(), 0);
+        apply_settings(3, 2, 47, b);
+        apply_settings(2, 1, 768, a);
+        assert_eq!(unpack_action(take_settings()), (3, 2, 47));
+        let profile = next_profile();
+        apply_settings(3, 2, 47, b);
+        assert_eq!(take_settings(), 0);
         for page in 0..PAGES.len() as i32 {
             for mode in 0..MODES.len() as i32 {
-                for flags in 0..1024 {
-                    apply_settings(page, mode, flags);
+                for flags in 0..2048 {
+                    apply_settings(page, mode, flags, profile);
                     assert_eq!(
-                        unpack_action(ACTION.swap(0, Ordering::Acquire)),
+                        unpack_action(take_settings()),
                         (page as usize, mode as usize, flags)
                     );
                 }

@@ -24,14 +24,14 @@ pub trait ChatSource {
 }
 
 // Common chat layout. Version-specific methods and globals are isolated in profiles.
-use crate::profiles::Profile;
 #[cfg(test)]
 use crate::profiles::PROFILES;
+use crate::profiles::Profile;
 pub struct Client(usize, pub Profile);
 const SIZE: usize = 252;
 const KEEP: usize = 100;
 const START: usize = 306 + (100 - KEEP) * SIZE;
-fn copy<const N: usize>(address: usize) -> Option<[u8; N]> {
+pub(crate) fn copy<const N: usize>(address: usize) -> Option<[u8; N]> {
     let mut data = [0; N];
     if address < 0x10000 {
         return None;
@@ -191,7 +191,7 @@ pub const BATCH: usize = 16;
 pub fn label_slice(
     pool: usize,
     start: usize,
-    mut visit: impl FnMut(usize, Option<Vec<u8>>),
+    mut visit: impl FnMut(usize, Option<Vec<u8>>, Option<[f32; 3]>),
 ) -> Option<()> {
     const STRIDE: usize = 4 + 4 + 12 + 4 + 1 + 2 + 2;
     const COUNT: usize = crate::surfaces::labels::COUNT;
@@ -203,11 +203,17 @@ pub fn label_slice(
     for n in 0..BATCH {
         let slot = start + n;
         match number(&used[n * 4..]) {
-            0 => visit(slot, None),
+            0 => visit(slot, None, None),
             1 => {
                 let ptr = number(&records[n * STRIDE..]) as usize;
                 if let Some(text) = label_bytes(ptr) {
-                    visit(slot, (!text.is_empty()).then_some(text));
+                    // Attached labels store an offset, not a world position.
+                    let record = &records[n * STRIDE..][..STRIDE];
+                    let position = (record[25..29] == [0xff; 4]).then(|| {
+                        [8, 12, 16]
+                            .map(|i| f32::from_le_bytes(record[i..i + 4].try_into().unwrap()))
+                    });
+                    visit(slot, (!text.is_empty()).then_some(text), position);
                 }
             }
             _ => {}
@@ -253,14 +259,23 @@ fn r3_label_snapshot() {
     pool[29 * 17..29 * 17 + 4].copy_from_slice(&(text.as_ptr() as usize).to_le_bytes());
     pool[29 * 2048 + 17 * 4] = 1;
     let mut hits = Vec::new();
-    label_slice(pool.as_ptr() as usize, 16, |id, raw| {
+    label_slice(pool.as_ptr() as usize, 16, |id, raw, position| {
+        assert!(position.is_none());
         if let Some(t) = raw {
             hits.push((id, t));
         }
     })
     .unwrap();
     assert_eq!(hits, [(17, b"fixture".to_vec())]);
-    assert!(label_slice(0, 0, |_, _| panic!()).is_none());
+    pool[29 * 17 + 25..29 * 18].fill(0xff);
+    pool[29 * 17 + 12..29 * 17 + 16].copy_from_slice(&12.5f32.to_le_bytes());
+    label_slice(pool.as_ptr() as usize, 16, |id, _, position| {
+        if id == 17 {
+            assert_eq!(position, Some([0., 12.5, 0.]));
+        }
+    })
+    .unwrap();
+    assert!(label_slice(0, 0, |_, _, _| panic!()).is_none());
 }
 
 #[test]
@@ -277,10 +292,14 @@ fn populated_pool_cost() {
     let mut hits = 0;
     for frame in 0..2048 {
         let start = std::time::Instant::now();
-        label_slice(pool.as_ptr() as usize, (frame * BATCH) % 2048, |_, raw| {
-            assert_eq!(raw.unwrap().len(), 101);
-            hits += 1;
-        })
+        label_slice(
+            pool.as_ptr() as usize,
+            (frame * BATCH) % 2048,
+            |_, raw, _| {
+                assert_eq!(raw.unwrap().len(), 101);
+                hits += 1;
+            },
+        )
         .unwrap();
         samples.push(start.elapsed().as_nanos());
     }

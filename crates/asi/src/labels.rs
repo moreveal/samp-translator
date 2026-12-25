@@ -1,17 +1,182 @@
 //! Live subscriptions for one local label pool. Content is shared only inside
 //! the current decoder/model epoch. No client addresses leave the draw call.
-use super::Ready;
+use super::{Ready, Surface, translation_epoch};
+use crate::pipeline::{self, Answer, Engine, Output};
+use samp_text::{Document, Kind, Page};
 use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
+    collections::{BTreeSet, HashMap, VecDeque},
+    sync::{Arc, LazyLock, RwLock},
+    time::{Duration, Instant},
 };
 
 pub const COUNT: usize = 2048;
+
+// Keep only completed model queries. The draw thread reruns the same typed
+// renderer with no worker access, so the current document supplies all values
+// and colors. An unseen phrase or contextual number still takes the full path.
+const QUERIES: usize = 128;
+pub(super) const MAX_DYNAMIC: usize = 1024;
+static WARM: LazyLock<RwLock<Warm>> = LazyLock::new(Default::default);
+
+pub(super) fn clear_replay() {
+    if let Ok(mut warm) = WARM.write() {
+        *warm = Warm::default();
+    }
+}
+
+#[derive(Default)]
+struct Warm {
+    epoch: u32,
+    page: Option<Page>,
+    align: bool,
+    answers: HashMap<Arc<str>, String>,
+    order: VecDeque<Arc<str>>,
+}
+
+impl Engine for &Warm {
+    fn query(&mut self, key: &str, _: bool) -> Answer<'_> {
+        self.answers
+            .get(key)
+            .map_or(Answer::Pending, |v| Answer::Final(v))
+    }
+    fn alignment(&self) -> bool {
+        self.align
+    }
+}
+
+pub(super) fn replay(page: Page, bytes: &[u8]) -> Option<Output> {
+    if bytes.len() > MAX_DYNAMIC || !bytes.iter().any(u8::is_ascii_digit) {
+        return None;
+    }
+    let warm = WARM.try_read().ok()?;
+    if warm.epoch != translation_epoch() || warm.page != Some(page) {
+        return None;
+    }
+    let doc = Document::new(bytes, page, &[]).ok()?;
+    if !doc.spans().any(|(kind, _)| kind == Kind::Number) {
+        return None;
+    }
+    let value = pipeline::render(&doc, &mut &*warm, Surface::Label as u8, false);
+    (matches!(value, Output::Final(_)) && warm.epoch == translation_epoch()).then_some(value)
+}
+
+pub(super) struct Capture<'a, E> {
+    engine: &'a mut E,
+    queries: Vec<(String, String)>,
+}
+
+impl<E: Engine> Engine for Capture<'_, E> {
+    fn query(&mut self, key: &str, live: bool) -> Answer<'_> {
+        let answer = self.engine.query(key, live);
+        if let Answer::Final(text) = &answer
+            && self.queries.len() < 32
+            && key.len() + text.len() <= 2048
+        {
+            self.queries.push((key.to_owned(), (*text).to_owned()));
+        }
+        answer
+    }
+    fn boundary(&mut self, source: u8, doc: &Document) -> Option<usize> {
+        self.engine.boundary(source, doc)
+    }
+    fn observer(&mut self) -> Option<&mut crate::structure::Observer> {
+        self.engine.observer()
+    }
+    fn alignment(&self) -> bool {
+        self.engine.alignment()
+    }
+}
+
+impl<'a, E: Engine> Capture<'a, E> {
+    pub fn new(engine: &'a mut E) -> Self {
+        Self {
+            engine,
+            queries: Vec::new(),
+        }
+    }
+    pub fn commit(self, epoch: u32, page: Page) {
+        if self.queries.is_empty() {
+            return;
+        }
+        let align = self.engine.alignment();
+        if WARM.read().is_ok_and(|warm| {
+            warm.epoch == epoch
+                && warm.page == Some(page)
+                && warm.align == align
+                && self
+                    .queries
+                    .iter()
+                    .all(|(key, value)| warm.answers.get(key.as_str()) == Some(value))
+        }) {
+            return;
+        }
+        let Ok(mut warm) = WARM.write() else { return };
+        if epoch != translation_epoch() {
+            return;
+        }
+        if warm.epoch != epoch || warm.page != Some(page) || warm.align != align {
+            *warm = Warm {
+                epoch,
+                page: Some(page),
+                align,
+                ..Default::default()
+            };
+        }
+        for (key, value) in self.queries {
+            if let Some(old) = warm.answers.get_mut(key.as_str()) {
+                *old = value;
+                continue;
+            }
+            if warm.answers.len() >= QUERIES
+                && let Some(old) = warm.order.pop_front()
+            {
+                warm.answers.remove(&old);
+            }
+            let key: Arc<str> = key.into();
+            warm.order.push_back(key.clone());
+            warm.answers.insert(key, value);
+        }
+    }
+}
+
+// D3D9 uses row vectors. Reject orthographic HUD passes, identity/reset
+// views, shear and scaling before inverting the rigid camera transform.
+pub(super) fn camera(view: &[f32; 16], projection: &[f32; 16]) -> Option<[f32; 3]> {
+    if !view.iter().chain(projection).all(|x| x.is_finite())
+        || projection[15] != 0.
+        || projection[11].abs() != 1.
+        || projection[14] == 0.
+        || projection[0] <= 0.
+        || projection[5] <= 0.
+        || view[15] != 1.
+        || [3, 7, 11].iter().any(|&i| view[i] != 0.)
+        || view[12..15] == [0.; 3]
+    {
+        return None;
+    }
+    let dot = |a: usize, b: usize| {
+        (0..3)
+            .map(|k| view[a * 4 + k] * view[b * 4 + k])
+            .sum::<f32>()
+    };
+    for i in 0..3 {
+        for j in 0..=i {
+            let expected = if i == j { 1. } else { 0. };
+            if (dot(i, j) - expected).abs() > 0.001 {
+                return None;
+            }
+        }
+    }
+    let eye = [0, 1, 2].map(|i| -dot(i, 3));
+    eye.iter().all(|v| v.is_finite()).then_some(eye)
+}
+
 #[derive(Default)]
 struct Slot {
     generation: u64,
     revision: u64,
     raw: Option<Arc<[u8]>>,
+    distance: Option<u32>,
 }
 struct Entry {
     users: usize,
@@ -22,6 +187,9 @@ pub(super) struct Labels {
     slots: Vec<Slot>,
     entries: HashMap<Arc<[u8]>, Entry>,
     waiting: VecDeque<Arc<[u8]>>,
+    ranked: BTreeSet<(u32, usize)>,
+    picks: u8,
+    pub eye: Option<([f32; 3], Instant)>,
     cursor: usize,
     turns: u8,
 }
@@ -45,6 +213,9 @@ impl Labels {
         let slot = &mut self.slots[id];
         if slot.raw.as_deref() == raw {
             return None;
+        }
+        if let Some(distance) = slot.distance.take() {
+            self.ranked.remove(&(distance, id));
         }
         if let Some(old) = slot.raw.take() {
             let item = self.entries.get_mut(&old).unwrap();
@@ -83,11 +254,55 @@ impl Labels {
     pub fn get(&self, raw: &[u8]) -> Option<&Ready> {
         self.entries.get(raw)?.ready.as_ref()
     }
+    // At most one key per pool slot. Identical text can have several
+    // positions, so moving one owner never erases another owner's rank.
+    pub fn rank(&mut self, id: usize, position: Option<[f32; 3]>) {
+        let slot = &mut self.slots[id];
+        let next = position
+            .filter(|_| {
+                slot.raw
+                    .as_ref()
+                    .is_some_and(|k| self.entries[k].ready.is_none())
+            })
+            .zip(self.eye)
+            .map(|(p, (eye, _))| (0..3).map(|i| (p[i] - eye[i]).powi(2)).sum::<f32>())
+            .filter(|v| v.is_finite())
+            .map(f32::to_bits);
+        if slot.distance == next {
+            return;
+        }
+        if let Some(old) = slot.distance {
+            self.ranked.remove(&(old, id));
+        }
+        slot.distance = next;
+        if let Some(distance) = next {
+            self.ranked.insert((distance, id));
+        }
+    }
     pub fn next(&mut self, reserved: bool) -> Option<Arc<[u8]>> {
         if reserved {
             self.turns = self.turns.wrapping_add(1);
             if !self.turns.is_multiple_of(8) {
                 return None;
+            }
+        }
+        self.waiting.front()?;
+        self.picks = self.picks.wrapping_add(1);
+        // Keep every fourth selection FIFO even with constant near arrivals.
+        if !self.picks.is_multiple_of(4)
+            && self
+                .eye
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(250))
+        {
+            while let Some(&(_, id)) = self.ranked.first() {
+                let slot = &mut self.slots[id];
+                if let Some(key) = &slot.raw
+                    && self.entries[key].ready.is_none()
+                {
+                    return Some(key.clone());
+                }
+                self.ranked.pop_first();
+                slot.distance = None;
             }
         }
         self.waiting.front().cloned()
@@ -117,6 +332,57 @@ impl Labels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn perspective_camera_rejects_ui_and_invalid_transforms() {
+        let mut view = [
+            0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 4., -3., -2., 1.,
+        ];
+        let projection = [
+            1., 0., 0., 0., 0., 2., 0., 0., 0., 0., 1.01, 1., 0., 0., -0.1, 0.,
+        ];
+        assert_eq!(camera(&view, &projection), Some([3., 4., 2.]));
+        assert_eq!(camera(&view, &view), None);
+        view[0] = 0.1;
+        assert_eq!(camera(&view, &projection), None);
+        view[0] = f32::NAN;
+        assert_eq!(camera(&view, &projection), None);
+    }
+
+    #[test]
+    fn nearest_live_owner_and_unknown_distance_progress() {
+        let mut pool = Labels::default();
+        pool.eye = Some(([0.; 3], Instant::now()));
+        for (id, name) in ["unknown", "far", "moving", "shared", "shared"]
+            .iter()
+            .enumerate()
+        {
+            pool.update(id, Some(name.as_bytes()));
+        }
+        pool.rank(0, Some([f32::NAN; 3]));
+        pool.rank(1, Some([100.; 3]));
+        pool.rank(2, Some([5.; 3]));
+        pool.rank(3, Some([1.; 3]));
+        pool.rank(4, Some([9.; 3]));
+        assert_eq!(&*pool.next(false).unwrap(), b"shared");
+        pool.update(3, None);
+        assert_eq!(&*pool.next(false).unwrap(), b"moving");
+        pool.rank(2, Some([12.; 3]));
+        assert_eq!(&*pool.next(false).unwrap(), b"shared");
+        assert_eq!(&*pool.next(false).unwrap(), b"unknown");
+        pool.eye = None;
+        assert_eq!(&*pool.next(false).unwrap(), b"unknown");
+        pool.eye = Some(([0.; 3], Instant::now()));
+        for expected in [b"shared".as_slice(), b"moving", b"unknown", b"far"] {
+            let key = pool.next(false).unwrap();
+            assert_eq!(&*key, expected);
+            assert!(
+                pool.complete(&key, Some(&key), Ready::Text("ready".into()))
+                    .is_ok()
+            );
+        }
+        assert!(pool.next(false).is_none());
+    }
+
     #[test]
     fn background_share_reuse_and_cancellation() {
         let mut pool = Labels::default();

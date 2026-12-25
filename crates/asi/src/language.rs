@@ -64,6 +64,10 @@ pub struct Router {
     rev: u64,
 }
 impl Router {
+    pub fn busy(&self) -> bool {
+        self.service.as_ref().is_some_and(|s| s.busy())
+    }
+
     pub fn poll(&mut self) -> u64 {
         if let Some(s) = self.service.as_mut() {
             let before = (s.ready, s.revision);
@@ -282,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires installed offline ko-en, uk-en and en-ru CPU models"]
+    #[ignore = "requires installed offline ko-en, uk-en, en-ko and en-ru CPU models"]
     fn switching_languages_is_per_utterance() {
         let _models = crate::service::MODEL_FIXTURE.lock().unwrap();
         let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
@@ -297,6 +301,15 @@ mod tests {
             router.route_for(&root, be, &ambiguous, &mut normal),
             Route::Translate(_)
         ));
+        assert!(router.attempts.is_empty());
+        for line in ["ок", "gg", "123", "👍", "Привіт ещё раз", "Hello 안녕하세요"] {
+            let doc = Document::new(line.as_bytes(), samp_text::Page::Utf8, &[]).unwrap();
+            let Route::Translate(selected) = router.route_for(&root, mode, &doc, &mut normal)
+            else {
+                panic!("Ambiguous input did not use the server route: {line}");
+            };
+            assert!(std::ptr::eq(selected, &normal));
+        }
         assert!(router.attempts.is_empty());
         for (source, expected, wait_for_slot) in [
             ("공항에서 만나요", Some("аэропорт"), false),
@@ -330,7 +343,7 @@ mod tests {
                         result.to_lowercase().contains(expected.unwrap()),
                         "{source}: {result}"
                     );
-                    println!("per-utterance {source} => {result}");
+                    println!("per-utterance {source} => {result} in {:?}", start.elapsed());
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -338,6 +351,38 @@ mod tests {
         }
         assert_eq!(normal.revision, 1);
         assert_eq!(router.route, Some("uk-ru"));
+
+        // The same server can have Korean readers. A skipped line must
+        // not enqueue any request or change the outgoing direction.
+        drop(router);
+        drop(normal);
+        let mode = MODES.iter().position(|m| m.0 == "en-ko").unwrap();
+        let mut normal = Service::installed(root.clone(), "en-ko").unwrap();
+        let mut router = Router::default();
+        let start = Instant::now();
+        while !normal.ready {
+            assert!(normal.poll() && start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for text in ["공항에서 만나요", "Where is the airport?", "공항에서 만나요"] {
+            let doc = Document::new(text.as_bytes(), samp_text::Page::Utf8, &[]).unwrap();
+            match router.route_for(&root, mode, &doc, &mut normal) {
+                Route::Original => assert_eq!(text, "공항에서 만나요"),
+                Route::Translate(worker) => {
+                    assert_eq!(text, "Where is the airport?");
+                    worker.request(text);
+                    while !worker.available() {
+                        assert!(worker.poll() && start.elapsed() < Duration::from_secs(30));
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(worker.cache[text].chars().any(|c| ('가'..='힣').contains(&c)));
+                }
+                Route::RetryAt(_) => panic!("Unexpected language switch"),
+            }
+        }
+        assert_eq!(normal.revision, 1);
+        assert!(router.attempts.is_empty());
+        assert_eq!(MODES[mode].1, "ko-en");
     }
 
     #[test]

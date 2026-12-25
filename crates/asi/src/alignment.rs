@@ -10,7 +10,7 @@ fn decode(value: &str, count: usize) -> Option<Vec<(usize, &str)>> {
     for part in value.split(SEP) {
         let (id, body) = part.split_once(':')?;
         let i = id.parse().ok()?;
-        if i >= count || body.is_empty() || body.chars().any(char::is_control) {
+        if (i >= count && i != 32) || body.is_empty() || body.chars().any(char::is_control) {
             return None;
         }
         result.push((i, body));
@@ -34,7 +34,10 @@ pub fn validate(key: &str, value: &str) -> bool {
     let has_numbers = fields.iter().any(|s| numeric(s));
     let mut visible = String::new();
     for &(id, body) in &runs {
-        if numeric(fields[id]) {
+        if id == 32 {
+            if has_numbers && body.bytes().any(|b| b.is_ascii_digit()) { return false; }
+            visible.push_str(body);
+        } else if numeric(fields[id]) {
             if matched[id] || body.trim() != fields[id] {
                 return false;
             }
@@ -55,10 +58,10 @@ pub fn validate(key: &str, value: &str) -> bool {
         return false;
     }
     crate::service::valid_translation(&visible)
-        && runs.iter().any(|(i, _)| *i > 0)
+        && (runs.iter().any(|(i, _)| *i == 32) || (runs.iter().any(|(i, _)| *i > 0)
         && (1..count.saturating_sub(1)).all(|i| {
             !fields[i].chars().any(char::is_alphabetic) || runs.iter().any(|(j, _)| i == *j)
-        })
+        })))
 }
 // Only isolated integers with language on both sides are eligible. Clocks,
 // numeric identifiers attached to text and formatted amounts stay protected.
@@ -110,17 +113,73 @@ impl AlignmentEngine for DecoderLinks<'_> {
         let mut links = Vec::new();
         for (index, word) in self.0 {
             let end = start + word.len();
-            if *index >= source.len() || *index >= 32 || target.get(start..end)? != word {
+            if (*index != 32 && *index >= source.len()) || *index > 32 || target.get(start..end)? != word {
                 return None;
             }
             links.push(Link {
                 target: start..end,
-                sources: 1 << index,
+                sources: 1u32.checked_shl(*index as u32).unwrap_or(0),
             });
             start = end;
         }
         (start == target.len()).then_some(links)
     }
+}
+
+// A provider may emit one link per grapheme. Require each protected integer
+// to survive exactly once as a contiguous, unambiguous field in the final pair.
+fn validate_numbers(
+    links: &mut Vec<Link>,
+    source: &[&str],
+    target: &str,
+    styles: &[(Option<u32>, Kind)],
+) -> Option<()> {
+    let mut numbers = 0u32;
+    for (i, (_, kind)) in styles.iter().enumerate() {
+        if *kind == Kind::Number {
+            if source[i].is_empty() || !source[i].bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            numbers |= 1 << i;
+        }
+    }
+    for link in links.iter() {
+        if link.target.is_empty() || target.get(link.target.clone()).is_none() {
+            return None;
+        }
+    }
+    links.dedup_by(|next, prev| {
+        if next.sources == prev.sources
+            && next.sources & numbers != 0
+            && prev.target.end == next.target.start
+        {
+            prev.target.end = next.target.end;
+            true
+        } else {
+            false
+        }
+    });
+    let mut seen = 0;
+    for link in links {
+        let mask = link.sources;
+        let text = target.get(link.target.clone())?;
+        if mask & numbers == 0 {
+            if text.chars().any(char::is_numeric) {
+                return None;
+            }
+        } else {
+            if !mask.is_power_of_two()
+                || seen & mask != 0
+                || text.trim() != source[mask.trailing_zeros() as usize]
+                || (text.starts_with(|c: char| c.is_ascii_digit())
+                    && target[..link.target.start].ends_with(|c: char| c.is_ascii_digit()))
+            {
+                return None;
+            }
+            seen |= mask;
+        }
+    }
+    (seen == numbers).then_some(())
 }
 
 pub(crate) fn present(
@@ -132,7 +191,10 @@ pub(crate) fn present(
     if source.len() != styles.len() || source.len() > 32 {
         return None;
     }
-    let links = engine.links(source, target)?;
+    let mut links = engine.links(source, target)?;
+    if styles.iter().any(|s| s.1 == Kind::Number) {
+        validate_numbers(&mut links, source, target, styles)?;
+    }
     let mut parts: Vec<Part> = Vec::new();
     let mut cursor = 0;
     for link in links {
@@ -233,7 +295,16 @@ pub fn styled(
     }
     let key = format!("{ALIGNED}{}", text.join("\x1f"));
     let result = match svc.query(&key, false) {
-        Answer::Failed => return None,
+        Answer::Failed => {
+            // A rejected alignment cannot establish independence. Let the
+            // ordinary request proceed and stop probing this shape.
+            if let Some(i) = split
+                && let Some(observer) = svc.observer()
+            {
+                observer.aligned(doc.text(), i, None, &[]);
+            }
+            return None;
+        }
         Answer::Final(value) => value,
         _ => return Some(Vec::new()),
     };
@@ -335,6 +406,35 @@ mod tests {
             assert!(!validate(key, bad));
         }
     }
+    #[test]
+    fn protected_digits_require_separate_complete_links() {
+        let styles = [
+            (None, Kind::Number),
+            (None, Kind::Text),
+            (None, Kind::Number),
+        ];
+        let verify = |text: &str, masks: &[u32]| {
+            let mut links = samp_text::graphemes(text)
+                .zip(masks)
+                .map(|(target, &sources)| Link { target, sources })
+                .collect();
+            validate_numbers(&mut links, &["21", " and ", "5"], text, &styles)
+        };
+        assert_eq!(verify("5 21", &[4, 0, 1, 1]), Some(()));
+        assert_eq!(verify("21 5", &[1, 1, 2, 4]), Some(()));
+        for (text, masks) in [
+            ("215", &[1, 1, 4][..]),
+            ("21 5", &[1, 1, 0, 6]),
+            ("21 5", &[1, 1, 0, 0]),
+            ("21 5 5", &[1, 1, 0, 4, 0, 4]),
+            ("21 5 9", &[1, 1, 0, 4, 0, 2]),
+            ("21 ⑤", &[1, 1, 0, 4]),
+            ("21 6", &[1, 1, 0, 4]),
+        ] {
+            assert_eq!(verify(text, masks), None, "{text}");
+        }
+    }
+
     #[test]
     fn reject_invalid_alignment() {
         let key = "\x1eone\x1ftwo";

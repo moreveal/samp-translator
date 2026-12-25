@@ -71,3 +71,53 @@ extern "C" __declspec(dllexport) bool infer(const char *pieces, size_t size, voi
         return false;
     }
 }
+
+// Score a fixed target against a bounded batch of source variants.
+#include <ctranslate2/scoring.h>
+#include <cmath>
+
+static std::vector<std::string> tokens(const char *text) {
+    std::vector<std::string> result;
+    std::string source(text);
+    size_t i = 0;
+    while (i < source.size()) {
+        auto j = source.find('\x1f', i);
+        result.emplace_back(source.substr(i, j - i));
+        if (j == std::string::npos) break;
+        i = j + 1;
+    }
+    return result;
+}
+
+extern "C" __declspec(dllexport) bool score_pairs(const char **inputs, size_t count,
+                                                   const char *target, float *scores, size_t width) noexcept {
+    try {
+        if (!model || !inputs || !target || !scores || !count || count > 64 || !width || width > 128) return false;
+        const auto output = tokens(target);
+        if (output.size() != width) return false;
+        std::vector<std::vector<std::string>> sources, targets;
+        for (size_t i = 0; i < count; ++i) {
+            if (!inputs[i]) return false;
+            sources.emplace_back(tokens(inputs[i]));
+            targets.emplace_back(output);
+        }
+        auto rows = model->score_batch(sources, targets, {}, 16);
+        if (rows.size() != count) return false;
+        for (const auto &row : rows) {
+            if (row.tokens.size() < width || row.tokens_score.size() < width) return false;
+            for (size_t i = 0; i < width; ++i) {
+                if (row.tokens[i] != output[i] || !std::isfinite(row.tokens_score[i]))
+                    return false;
+                *scores++ = row.tokens_score[i];
+            }
+        }
+        return true;
+    } catch (const std::exception &error) {
+        fprintf(stderr, "%s\n", error.what());
+        return false;
+    }
+}
+
+extern "C" __declspec(dllexport) void release_model() noexcept {
+    model.reset();
+}

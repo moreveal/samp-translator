@@ -1,0 +1,20 @@
+{"route": "ru-en", "source": "Не глуши двигатель у ворот.", "marks": [[0], [2]], "madlad": ["Don't shut down the engine at the gate.", [[0, 1, 2], [6]]], "firefox": ["Do not silence the engine at the gate.", [[1], [4]]]}
+{"route": "ru-en", "source": "Синий фургон забрал механик.", "marks": [[0], [3]], "madlad": ["The blue van was picked up by a mechanic.", [[1], [8]]], "firefox": ["The blue van was taken by the mechanic.", [[1], [7]]]}
+{"route": "ru-en", "source": "Подвези меня до причала.", "marks": [[0], [3]], "madlad": ["Take me to the pier.", [[0], [4]]], "firefox": ["Get me to the pier.", [[0], [4]]]}
+{"route": "ru-en", "source": "Я не вижу патруль.", "marks": [[1], [3]], "madlad": ["I can't see the patrol.", [[1, 2, 3], [6]]], "firefox": ["I don't see a patrol.", [[1, 2, 3], [6]]]}
+{"route": "ru-en", "source": "Продай бензин и купи бензин.", "marks": [[1], [4]], "madlad": ["Sell petrol and buy petrol.", [[1], [4]]], "firefox": ["Sell gasoline and buy gasoline.", [[1], [4]]]}
+{"route": "ru-en", "source": "У тоннеля сломался автобус.", "marks": [[1], [3]], "madlad": ["A bus broke down near the tunnel.", [[6], [1]]], "firefox": ["The tunnel broke the bus.", [[1], [4]]]}
+{"route": "ru-en", "source": "Забери посылку у курьера.", "marks": [[1], [3]], "madlad": ["Pick up the package from the courier.", [[3], [6]]], "firefox": ["Take the package from the courier.", [[2], [5]]]}
+{"route": "ru-en", "source": "Белый мотоцикл угнали ночью.", "marks": [[0], [3]], "madlad": ["The white bike was stolen at night.", [[1], [5, 6]]], "firefox": ["White motorcycle was stolen at night.", [[0], [4, 5]]]}
+{"route": "ru-en", "source": "Водитель не взял оплату.", "marks": [[1], [3]], "madlad": ["The driver didn't take the money.", [[2, 3, 4], [7]]], "firefox": ["The driver did not take the payment.", [[3], [6]]]}
+{"route": "ru-en", "source": "Открой багажник и закрой багажник.", "marks": [[1], [4]], "madlad": ["Open the boot and close the boot.", [[2], [6]]], "firefox": ["Open the trunk and close the trunk.", [[2], [6]]]}
+{"route": "en-ru", "source": "Don't block the driveway.", "marks": [[0, 1, 2], [5]], "madlad": ["Не блокируйте подъезд.", [[0], [2]]], "firefox": ["Не перекрывайте подъездную дорогу.", [[0], [2, 3]]]}
+{"route": "en-ru", "source": "I can't find my helmet.", "marks": [[1, 2, 3], [6]], "madlad": ["Я не могу найти свой шлем.", [[1, 2], [5]]], "firefox": ["Я не могу найти свой шлем.", [[1, 2], [5]]]}
+{"route": "en-ru", "source": "The medic drove the ambulance.", "marks": [[1], [4]], "madlad": ["Медик водил машину скорой помощи.", [[0], [2, 3, 4]]], "firefox": ["Медик ездил на скорой помощи.", [[0], [3, 4]]]}
+{"route": "en-ru", "source": "Please drop me off near the pier.", "marks": [[1, 3], [6]], "madlad": ["Пожалуйста, оставь меня у причала.", [[2], [5]]], "firefox": ["Пожалуйста, высадите меня возле пирса.", [[2], [5]]]}
+{"route": "en-ru", "source": "Load the truck and unload the truck.", "marks": [[2], [6]], "madlad": ["Загрузить грузовик и разгрузить грузовик.", [[1], [4]]], "firefox": ["Загрузите грузовик и разгрузите грузовик.", [[1], [4]]]}
+{"route": "en-ru", "source": "We didn't steal the van.", "marks": [[1, 2, 3], [6]], "madlad": ["Мы не украли фургон.", [[1], [3]]], "firefox": ["Мы не крали фургон.", [[1], [3]]]}
+{"route": "en-ru", "source": "The guard checked my passport.", "marks": [[1], [4]], "madlad": ["Охранник проверил мой паспорт.", [[0], [3]]], "firefox": ["Охранник проверил мой паспорт.", [[0], [3]]]}
+{"route": "en-ru", "source": "The driver left without the cargo.", "marks": [[1], [5]], "madlad": ["Водитель уехал без груза.", [[0], [3]]], "firefox": ["Водитель ушел без груза.", [[0], [3]]]}
+{"route": "en-ru", "source": "Hide the key and find the key.", "marks": [[2], [6]], "madlad": ["Скрыть ключ и найти ключ.", [[1], [4]]], "firefox": ["Спрячьте ключ и найдите ключ.", [[1], [4]]]}
+{"route": "en-ru", "source": "I won't pay the fine.", "marks": [[1, 2, 3], [6]], "madlad": ["Я не заплачу штраф.", [[1], [3]]], "firefox": ["Я не буду платить штраф.", [[1, 2], [4]]]}

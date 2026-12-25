@@ -2,6 +2,13 @@
 mod accelerator;
 mod alignment;
 mod client;
+#[cfg(test)]
+mod classic_menu;
+#[cfg(test)]
+mod game_text;
+mod gta;
+mod hud;
+mod menu_bridge;
 mod interfaces;
 mod language;
 mod native;
@@ -9,6 +16,7 @@ mod pipeline;
 mod preferences;
 mod profiles;
 mod replacement;
+mod scheduler;
 mod service;
 mod structure;
 mod surfaces;

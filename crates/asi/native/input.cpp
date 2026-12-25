@@ -10,6 +10,7 @@ extern "C" int outgoing_result(char *, unsigned);
 extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr);
 #include "room.inl"
 namespace {
+#include "routes.h"
 using Process = void(__thiscall *)(void *);
 using Read = const char *(__thiscall *)(void *);
 using Close = void(__thiscall *)(void *, char);
@@ -37,7 +38,15 @@ struct Field {
         return owner == o.owner && edit == o.edit && dialog == o.dialog && id == o.id;
     }
     bool hosted() const { return edit && !dialog && id == 1; }
+    // DXUT can reuse the same control for another dialog while a draft is
+    // pending. Check style and identity before touching the editor again.
+    bool currentInput() const {
+        return !dialog || (owner && get<int>(owner, 40) && get<int>(owner, 44) == 1 &&
+                           get<unsigned>(owner, 48) == id && get<void *>(owner, 36) == edit);
+    }
     std::string value() const {
+        if (!currentInput())
+            return {};
         if (hosted()) {
             auto text = room::editor;
             if (!room::ready() || text != edit || !text->valid())
@@ -56,6 +65,8 @@ struct Field {
         return {buf, size_t(count)};
     }
     bool set(const std::string &str) const {
+        if (!currentInput())
+            return false;
         if (!inputBase)
             return fixtureSet && fixtureSet(edit, str);
         wchar_t text[1025]{};
@@ -113,6 +124,11 @@ void clear() {
 bool command(const std::string &s) {
     auto first = s.find_first_not_of(" \t\r\n");
     return first == std::string::npos || s[first] == '/';
+}
+bool nativeInput(const std::string &value) {
+    // Let the client submit a numeric field immediately, preserving leading
+    // zeros and padding even when the reverse model is unavailable.
+    return command(value) || value.find_first_not_of(" 0123456789") == std::string::npos;
 }
 // Only the original UI submit routine sees these bytes, once, on its own thread.
 struct Submit {
@@ -184,6 +200,12 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
 void submit(const Field &field, const Frame &f, const std::string &value) {
     if (draft.epoch != translation_epoch() || (draft.state != 2 && draft.state != 3))
         return;
+    if (field.dialog && (!(f.flags & 512) || (f.flags & 16) || !f.mode ||
+                         !field.currentInput() || !(draft.field == field) ||
+                         (draft.state == 2 && draft.source != value))) {
+        clear();
+        return;
+    }
     auto text = draft.state == 3 ? value : draft.translated;
     Submit sub{field.edit};
     char rest[4096]{};
@@ -268,7 +290,7 @@ bool routeEnter(const Frame &f, const Field &field, bool original, bool repeat =
     if (!f.mode || (f.flags & 16) || !field.edit)
         return false;
     const auto value = field.value();
-    if (command(value))
+    if (nativeInput(value))
         return false;
     if (!repeat) {
         if (original)
@@ -575,7 +597,7 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
         return;
     }
     auto value = field.value();
-    if (command(value) && !(draft.state == 3 && draft.field == field && value.empty())) {
+    if (nativeInput(value) && !(draft.state == 3 && draft.field == field && value.empty())) {
         clear();
         return;
     }
@@ -982,12 +1004,52 @@ extern "C" int st_check_editor() {
     auto savedClose = closeDialog;
     closeDialog = reinterpret_cast<Close>(captureDialog);
     auto reply = selectField(512, dialog, owner);
-    submitOriginal(reply, *f, value);
-    bool ok = calls == 11 && buttonSeen == 1 && captured == value && !submitting;
+    Frame replyFrame;
+    replyFrame.page = f->page;
+    replyFrame.mode = f->mode;
+    replyFrame.flags = 512;
+    // A previous INPUT handle must not read or submit a reused password field.
+    dialog[44] = 3;
+    bool ok = reply.value().empty() && !reply.set("ignored");
+    submitOriginal(reply, replyFrame, value);
+    dialog[44] = 1;
+    dialog[48] = 1;
+    submitOriginal(reply, replyFrame, value);
+    dialog[48] = 0;
+    replyFrame.flags = 256;
+    submitOriginal(reply, replyFrame, value);
+    ok = ok && calls == 10;
+    replyFrame.flags = 512;
+    submitOriginal(reply, replyFrame, value);
+    ok = ok && calls == 11 && buttonSeen == 1 && captured == value && !submitting;
+    draft.field = reply;
+    draft.source = value;
     draft.state = 2;
     draft.translated = testedTranslation;
-    submit(reply, *f, value);
+    submit(reply, replyFrame, value);
     ok = ok && calls == 12 && buttonSeen == 1 && captured == testedTranslation && !submitting;
+    // Historical German-language regression. No translation request or
+    // simulated submit may consume the client's /phone command or INPUT.
+    Frame german{};
+    german.flags = 768;
+    for (unsigned i = 1; i < sizeof(routes) / sizeof(routes[0]); ++i)
+        if (routes[i].src == 0 && routes[i].dst == 7)
+            german.mode = int(i);
+    auto oldText = get<const wchar_t *>(edit, 0x4d);
+    clear();
+    ok = ok && german.mode && !nativeInput("12 people");
+    for (const wchar_t *sample : {L"/phone", L" /phone 001", L"0012", L" 123 456 "}) {
+        memcpy(edit + 0x4d, &sample, 4);
+        auto original = reply.value();
+        ok = ok && !original.empty() && !routeEnter(german, reply, false) &&
+             !routeEnter(german, field, false) && !draft.state && !submitting &&
+             calls == 12 && reply.value() == original;
+    }
+    memcpy(edit + 0x4d, &oldText, 4);
+    // The list remains owned by the client, including its selected row.
+    int selected = 7;
+    auto selection = &selected;
+    memcpy(dialog + 32, &selection, sizeof selection);
     for (int style : {0, 1, 2, 3, 4, 5}) {
         dialog[44] = static_cast<unsigned char>(style);
         for (char button : {char(0), char(1)}) {
@@ -995,9 +1057,11 @@ extern "C" int st_check_editor() {
                 continue;
             const int before = calls;
             confirm(dialog, nullptr, button);
-            ok = ok && calls == before + 1 && buttonSeen == button && !submitting;
+            ok = ok && calls == before + 1 && buttonSeen == button && !submitting &&
+                 get<int *>(dialog, 32) == selection && selected == 7;
         }
     }
+    memset(dialog + 32, 0, sizeof selection);
     closeDialog = savedClose;
     phase = 3;
     return ok ? checkRoom(*f) : -__LINE__;

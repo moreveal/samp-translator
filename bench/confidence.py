@@ -7,10 +7,13 @@ from pathlib import Path
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-REVISION = "a36688d97a8f8f834a9d21b41df953f2841ce16ce264d5da84c09f427dba47ad"
+REPLAYED_WORKERS = {
+    "a36688d97a8f8f834a9d21b41df953f2841ce16ce264d5da84c09f427dba47ad",
+    "5c8864a8c1191d5feb3c68794c1a211a79e69bc3216d2ca7cbd328aab5a21e1b",
+}
 DIGESTS = {
     "frozen-holdout.jsonl": "c011f41a756983ccfeb38e40f206f00f40943afb5123cd05a230d925735077c5",
-    "frozen-pairs.jsonl": "5fa979fd320c9854334f0b64b7231a35e3a60e5f631037ea29acd85e1fc59ca8",
+    "frozen-pairs.jsonl": "ea6d82ff42767da99085c02438ddb18b4f787ea44f3c5aa4dae502b45915bae3",
     "confidence-challenge.jsonl": "547fc15dc574ac9f2bbfe5058af0e4147c72def8c6b9834aa84b6a3caea2dd02",
 }
 # One-based rows of the fixed holdout. Other rows have no identified serious error.
@@ -36,7 +39,7 @@ def capture_check(challenge):
     worker = root / "x86_64-pc-windows-msvc/release/samp-worker.exe"
     for route in sorted({row["route"] for row in challenge}):
         rows = [row for row in challenge if row["route"] == route]
-        if hashlib.sha256(worker.read_bytes()).hexdigest() != REVISION:
+        if hashlib.sha256(worker.read_bytes()).hexdigest() not in REPLAYED_WORKERS:
             raise ValueError("Worker revision changed. Capture and review a new series.")
         result = subprocess.run(
             [worker, root / "models", route, "offline"], capture_output=True,

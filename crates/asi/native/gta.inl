@@ -1,0 +1,241 @@
+#include <cmath>
+// R3-1 TextDrawPool owns the field IDs. Intercept the shared font call
+// only while that owner is drawing. Do not retain client pointers.
+namespace {
+using Advance = float(__cdecl *)(unsigned char);
+using Expand = void(__cdecl *)(char *);
+using PrintString = void(__cdecl *)(float, float, char *);
+struct PoolScope {
+    void *owner;
+    unsigned next;
+    unsigned frame;
+};
+thread_local PoolScope *drawingPool = nullptr;
+thread_local unsigned poolFrame = 0;
+constexpr unsigned fieldCount = 2048 + 256;
+}
+extern "C" {
+Advance gta_advance = nullptr;
+Expand gta_expand = nullptr;
+Draw gta_pool_original = nullptr;
+PrintString gta_print_original = nullptr;
+bool st_gta_cell(unsigned, unsigned, unsigned, const char *, unsigned, char *);
+}
+
+static void __fastcall drawPool(void *self, void *) {
+    PoolScope scope{self, 0, ++poolFrame};
+    auto previous = drawingPool;
+    drawingPool = &scope;
+    gta_pool_original(self);
+    drawingPool = previous;
+}
+
+namespace {
+// Each active slot is visited once in ascending order. Match the scratch
+// buffer itself, never a substring or the text of an unrelated font call.
+int findField(PoolScope &scope, const char *text, unsigned &style, unsigned &length) {
+    if (!scope.owner || !text)
+        return -1;
+    auto pool = static_cast<unsigned char *>(scope.owner);
+    for (unsigned i = scope.next; i < fieldCount; ++i) {
+        if (field<int>(pool, 4*i) != 1)
+            continue;
+        auto object = field<const char *>(pool, 4*(fieldCount+i));
+        if (!object || object + 801 != text)
+            continue;
+        scope.next = i + 1;
+        style = field<unsigned>(object, 0x987);
+        if (style > 3 || field<int>(object, 0x9a3) != -1 ||
+            field<unsigned char>(object, 0x97e) > 1 || field<unsigned char>(object, 0x9c0) > 1)
+            return -1;
+        length = unsigned(strnlen_s(object, 801));
+        if (!length || length > 800 || strnlen_s(text, 1602) >= 1602)
+            return -1;
+        return int(i);
+    }
+    return -1;
+}
+
+// Give the native resolver one protected control at a time. Never feed an
+// entire server string to its fixed-size temporary buffer.
+bool resolve(const char *src, char (&out)[1602], Expand expand) {
+    size_t used = 0;
+    while (*src) {
+        const char *part = src;
+        size_t n = 1;
+        char key[801];
+        if (*src == '~') {
+            auto end = strchr(src + 1, '~');
+            if (!end)
+                return false;
+            n = size_t(end + 1 - src);
+            if (n == 3 && (src[1] == 'k' || src[1] == 'K')) {
+                if (!expand || src[3] != '~')
+                    return false;
+                end = strchr(src + 4, '~');
+                if (!end || end == src + 4 || end - src > 64)
+                    return false;
+                n = size_t(end + 1 - src);
+                memcpy(key, src, n);
+                key[n] = 0;
+                expand(key);
+                part = key;
+            }
+        }
+        src += n;
+        if (part == key) {
+            n = strnlen_s(key, sizeof key);
+            if (!n || n == sizeof key)
+                return false;
+        }
+        if (used + n >= sizeof out)
+            return false;
+        memcpy(out + used, part, n);
+        used += n;
+    }
+    out[used] = 0;
+    return true;
+}
+
+bool measureLine(const char *&s, Advance advance, float &width, bool &more) {
+    width = 0;
+    more = false;
+    while (*s) {
+        unsigned char c = static_cast<unsigned char>(*s++);
+        if (c == '~') {
+            auto end = strchr(s, '~');
+            if (!end)
+                return false;
+            more = end == s + 1 && (*s == 'n' || *s == 'N');
+            s = end + 1;
+            if (more)
+                break;
+            continue;
+        }
+        if (c < 32)
+            return false;
+        float step = advance ? advance(static_cast<unsigned char>(c - 32)) : 1.f;
+        if (!std::isfinite(step) || step < 0)
+            return false;
+        width += step;
+    }
+    return std::isfinite(width);
+}
+
+bool prepareDraw(const char *raw, const char *current, const char *translated,
+                 bool proportional, bool keys, Advance advance, Expand expand,
+                 char (&out)[1602], float centeredWidth = 0.f) {
+    if (proportional && !advance)
+        return false;
+    if (!keys)
+        expand = nullptr;
+    if (strcmp(raw, current) != 0 &&
+        (!expand || !resolve(raw, out, expand) || strcmp(out, current) != 0))
+        return false;
+    if (!resolve(translated, out, expand))
+        return false;
+    const char *candidate = out;
+    bool a, b;
+    do {
+        float before, after;
+        if (!measureLine(current, advance, before, a) ||
+            !measureLine(candidate, advance, after, b) || a != b ||
+            (after > before && after > centeredWidth))
+            return false;
+    } while (a);
+    return true;
+}
+}
+
+static void __cdecl printGta(float x, float y, char *text) {
+    auto owner = drawingPool;
+    if (owner && text) {
+        unsigned style = 0, length = 0;
+        int id = findField(*owner, text, style, length);
+        if (id >= 0) {
+            char replacement[1602]{};
+            auto raw = text - 801;
+            char translated[801];
+            if (st_gta_cell(unsigned(id), owner->frame, style, raw, length, translated) &&
+                prepareDraw(raw, text, translated, raw[0x97e] != 0, raw[0x9c0] != 0,
+                            gta_advance, gta_expand, replacement)) {
+                gta_print_original(x, y, replacement);
+                return;
+            }
+        }
+    }
+    gta_print_original(x, y, text);
+}
+extern "C" void *st_gta_pool() { return reinterpret_cast<void *>(&drawPool); }
+extern "C" void *st_gta_print() { return reinterpret_cast<void *>(&printGta); }
+
+// The HUD also asks the font for line counts before bottom-aligned draws.
+// Both calls must use the same fitting rules and retain the original HUD bytes.
+extern "C" bool st_hud_fit(const char *raw, const char *current, const char *translated,
+                          Advance advance, Expand expand, float centeredWidth, char *out) {
+    char candidate[1602];
+    if (!std::isfinite(centeredWidth) ||
+        !prepareDraw(raw, current, translated, true, true, advance, expand, candidate, centeredWidth))
+        return false;
+    auto n = strnlen_s(candidate, 128);
+    if (!n || n >= 128)
+        return false;
+    memcpy(out, candidate, n + 1);
+    return true;
+}
+
+extern "C" bool st_check_gta_owner() {
+    char out[1602];
+    Advance metrics = [](unsigned char ch) -> float { return ch + 32 == 'W' ? 4.f : 1.f; };
+    const char *rawDiscount = "~g~Ck\x9C\x9Aka~w~";
+    const char *discount = "~g~Discount~w~";
+    if (!st_hud_fit(rawDiscount, rawDiscount, discount, metrics, nullptr, 8.f, out) ||
+        strcmp(out, discount) ||
+        st_hud_fit(rawDiscount, rawDiscount, discount, metrics, nullptr, 7.f, out) ||
+        st_hud_fit(rawDiscount, "~r~TAXI~w~", discount, metrics, nullptr, 80.f, out) ||
+        prepareDraw(rawDiscount, rawDiscount, discount, true, false, metrics, nullptr, out))
+        return false;
+    Expand first = [](char *key) { if (!strcmp(key, "~k~~PED_SPRINT~")) memcpy(key, "LSHIFT", 7); };
+    Expand second = [](char *key) { if (!strcmp(key, "~k~~PED_SPRINT~")) memcpy(key, "X", 2); };
+    auto bound = [&](const char *current, Expand expand) {
+        return prepareDraw("~r~W ~k~~PED_SPRINT~", current, "~r~iii ~k~~PED_SPRINT~",
+                           true, true, metrics, expand, out);
+    };
+    if (!bound("~r~W LSHIFT", first) || strcmp(out, "~r~iii LSHIFT") ||
+        !bound("~r~W X", second) || strcmp(out, "~r~iii X") ||
+        bound("~r~W X", first) || bound("~r~W X", nullptr) ||
+        prepareDraw("iii", "iii", "W", true, false, metrics, nullptr, out) ||
+        prepareDraw("W", "W", "i", true, false, nullptr, nullptr, out) ||
+        prepareDraw("W", "Z", "i", false, false, nullptr, nullptr, out) ||
+        prepareDraw("ABC~n~D", "ABC~n~D", "A~n~DE", false, false, nullptr, nullptr, out) ||
+        !prepareDraw("ABC~n~D", "ABC~n~D", "A~n~D", false, false, nullptr, nullptr, out))
+        return false;
+    std::array<unsigned, fieldCount * 2> pool{};
+    std::array<char, 0x9d6> item{};
+    auto put = [&](unsigned at, unsigned v) { memcpy(item.data()+at, &v, 4); };
+    put(0x9a3, ~0u);
+    put(0x987, 1);
+    item[0x97e] = item[0x9c0] = 1;
+    memcpy(item.data(), "ABC", 4);
+    char *text = item.data()+801;
+    memcpy(text, item.data(), 4);
+    for (unsigned id : {0u, 2047u, 2048u, 2303u}) {
+        pool[id] = 1;
+        pool[id+fieldCount] = reinterpret_cast<unsigned>(item.data());
+        PoolScope scope{pool.data(), 0, 1};
+        unsigned style = 0, length = 0;
+        if (findField(scope, item.data(), style, length) >= 0 ||
+            findField(scope, text, style, length) != int(id) || style != 1 || length != 3 ||
+            findField(scope, text, style, length) >= 0)
+            return false;
+        for (auto unsupported : {4u, 5u}) {
+            put(0x987, unsupported);
+            scope.next = 0;
+            if (findField(scope, text, style, length) >= 0)
+                return false;
+        }
+        put(0x987, 1);
+        pool[id] = 0;
+    }
+    return true;
+}

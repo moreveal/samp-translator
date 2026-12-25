@@ -281,7 +281,18 @@ extern "C" fn emit(ctx: *mut Tokens, ptr: *const u8, len: usize, live: bool) {
         state.output.push(s.into());
     }
 }
-fn load() -> Result<Infer> {
+struct Runtime {
+    infer: Infer,
+    release: unsafe extern "C" fn(),
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        unsafe { (self.release)() }
+    }
+}
+
+fn load() -> Result<Runtime> {
     unsafe {
         let dir = std::env::current_dir().map_err(fail)?;
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS);
@@ -308,15 +319,16 @@ fn load() -> Result<Infer> {
                 let init: unsafe extern "C" fn() -> bool = std::mem::transmute(
                     GetProcAddress(handle, c"init_model".as_ptr().cast()).ok_or("bridge")?,
                 );
+                let release: unsafe extern "C" fn() = std::mem::transmute(
+                    GetProcAddress(handle, c"release_model".as_ptr().cast()).ok_or("bridge")?,
+                );
+                let infer: Infer = std::mem::transmute(
+                    GetProcAddress(handle, c"infer".as_ptr().cast()).ok_or("bridge")?,
+                );
                 if !init() {
                     return Err("gpu".into());
                 }
-                return Ok(std::mem::transmute::<
-                    unsafe extern "system" fn() -> isize,
-                    Infer,
-                >(
-                    GetProcAddress(handle, c"infer".as_ptr().cast()).ok_or("bridge")?,
-                ));
+                return Ok(Runtime { infer, release });
             }
         }
         Err("bridge".into())
@@ -348,7 +360,8 @@ pub fn run(root: &Path, allow: bool, legacy: Option<&Path>) -> Result<()> {
         }
     }
     install(allow)?;
-    let infer = load()?;
+    let runtime = load()?;
+    let infer = runtime.infer;
     let sp = std::sync::Arc::new(SentencePieceProcessor::open("spiece.model").map_err(fail)?);
     let translate = |lang: &str, source: &str, live: bool| -> Result<String> {
         if lang.len() != 2 || !lang.bytes().all(|c| c.is_ascii_lowercase()) || source.len() > 4096 {

@@ -8,6 +8,9 @@ use std::{
 };
 const LIMIT: usize = 64;
 const TTL: Duration = Duration::from_secs(90);
+// Two distinct changes give a third example that can disprove a shared
+// prefix. Even a confirmed boundary only requests full-sentence alignment.
+const CHANGES: u8 = 2;
 fn digest<T: Hash>(s: T) -> u64 {
     let mut h = DefaultHasher::new();
     s.hash(&mut h);
@@ -47,6 +50,14 @@ pub fn behavior(source: &str, aligned: Option<&str>) -> Behavior {
     }
 }
 impl Observer {
+    #[cfg(test)]
+    pub(crate) fn disabled() -> Self {
+        Self {
+            disabled: true,
+            ..Default::default()
+        }
+    }
+
     // Stable document boundaries take precedence over a changing word count.
     // Find a common boundary from independent versions. Never assume a field count in prose.
     pub fn observe(&mut self, surface: u8, doc: &Document) -> Option<usize> {
@@ -175,7 +186,7 @@ impl Observer {
         }
         let boundary = pattern.anchor.len();
         let split = (!pattern.dependent
-            && pattern.changed[0] >= 2
+            && pattern.changed[0] >= CHANGES
             && boundary < doc.text().len()
             && doc.text().starts_with(&pattern.anchor)
             && doc.text()[boundary..].starts_with(char::is_whitespace))
@@ -199,7 +210,8 @@ impl Observer {
             // A missing anchor or conflicting aligned translation vetoes
             // further adaptive requests for this shape until it expires.
             let fixed = digest(context);
-            if context.is_empty()
+            if target.is_none_or(|s| s.trim().is_empty())
+                || context.is_empty()
                 || context.iter().all(|s| s.trim().is_empty())
                 || p.context.is_some_and(|previous| previous != fixed)
                 || (p.behavior != Behavior::Unknown && p.behavior != evidence)
@@ -241,6 +253,131 @@ mod tests {
         }
         assert!(o.observe(1, &base).is_none());
         assert_eq!(o.entries.len(), 1);
+    }
+
+    #[test]
+    fn compare_change_thresholds_on_replayed_and_diverging_prefixes() {
+        // The first pair shares a longer prefix than the following rows.
+        // Multiple redraws and an exact replay supply no extra evidence.
+        let rows = [
+            "Вы получили золотое кольцо",
+            "Вы получили золотое кольцо",
+            "Вы получили золотое ожерелье",
+            "Вы получили золотое кольцо",
+            "Вы получили железную лопату",
+            "Вы получили деревянную удочку",
+            "Вы получили важное сообщение",
+        ];
+        let mut observer = Observer::default();
+        let mut early = [0; 3];
+        let mut usable = [0; 3];
+        for line in rows {
+            let actual = observer.observe(1, &doc(line));
+            let p = observer.entries.back().unwrap();
+            for threshold in 1..=3 {
+                if p.changed[0] >= threshold {
+                    if p.anchor == "Вы получили" {
+                        usable[usize::from(threshold - 1)] += 1;
+                    } else {
+                        early[usize::from(threshold - 1)] += 1;
+                    }
+                }
+            }
+            if let Some(end) = actual {
+                assert_eq!(&line[..end], "Вы получили");
+            }
+        }
+        assert_eq!(early, [2, 0, 0]);
+        assert_eq!(usable, [3, 2, 1]);
+        assert_eq!(CHANGES, 2);
+    }
+
+    #[test]
+    #[ignore = "session-local observer resource measurements"]
+    fn replay_session_budget() {
+        use std::mem::size_of;
+        // Count allocated storage, including spare capacity and evidence
+        // history. Allocator metadata and the input documents are external.
+        fn retained(o: &Observer) -> usize {
+            size_of::<Observer>()
+                + o.entries.capacity() * size_of::<Pattern>()
+                + o.entries
+                    .iter()
+                    .map(|p| {
+                        p.anchor.capacity()
+                            + p.changed.capacity()
+                            + (p.shape.capacity() + p.previous.capacity()) * size_of::<String>()
+                            + p.shape
+                                .iter()
+                                .chain(&p.previous)
+                                .map(String::capacity)
+                                .sum::<usize>()
+                            + p.recent.capacity() * size_of::<Vec<u64>>()
+                            + p.recent
+                                .iter()
+                                .map(|r| r.capacity() * size_of::<u64>())
+                                .sum::<usize>()
+                    })
+                    .sum::<usize>()
+        }
+        // Same decoded updates for both paths. This isolates observer cost
+        // from the renderer, worker and model cache.
+        let updates: Vec<_> = (0..60)
+            .rev()
+            .flat_map(|tick| {
+                (1..=30).map(move |i| doc(&format!("{} time 00:{tick:02}", "x".repeat(i))))
+            })
+            .collect();
+        for mut observer in [Observer::disabled(), Observer::default()] {
+            let mut timings = Vec::with_capacity(60);
+            for frame in updates.chunks_exact(30) {
+                let start = Instant::now();
+                for row in frame {
+                    assert_eq!(std::hint::black_box(observer.observe(2, row)), None);
+                }
+                timings.push(start.elapsed().as_nanos());
+            }
+            timings.sort_unstable();
+            assert_eq!(observer.entries.len(), if observer.disabled { 0 } else { 30 });
+            println!(
+                "observer disabled={} 60x30 timers retained={} bytes p50={} ns p95={} ns per tick",
+                observer.disabled, retained(&observer), timings[29], timings[56]
+            );
+        }
+        let rows: Vec<_> = (0..LIMIT + 8)
+            .flat_map(|i| {
+                (0..40).map(move |revision| {
+                    let variant = char::from(b'A' + revision % 26);
+                    doc(&format!(
+                        "{} value {variant}\t{revision}\t{revision}",
+                        "x".repeat(i + 1)
+                    ))
+                })
+            })
+            .collect();
+        let mut o = Observer::default();
+        let mut samples = Vec::with_capacity(rows.len());
+        for body in &rows {
+            let start = Instant::now();
+            std::hint::black_box(o.observe(2, body));
+            samples.push(start.elapsed().as_nanos());
+        }
+        assert_eq!(o.entries.len(), LIMIT);
+        assert!(o.entries.iter().all(|p| p.recent.len() == 32));
+        samples.sort_unstable();
+        println!(
+            "observer: {} rows, {} retained bytes, p95 {} ns, max {} ns",
+            rows.len(),
+            retained(&o),
+            samples[samples.len() * 95 / 100],
+            samples.last().unwrap()
+        );
+        let entry = &rows[rows.len() - 1];
+        assert!(o.observe(2, entry).is_some());
+        o = Observer::default();
+        assert!(o.observe(2, entry).is_none());
+        assert_eq!(o.entries.len(), 1);
+        assert!(o.entries.back().unwrap().changed.iter().all(|n| *n == 0));
     }
 
     #[test]
@@ -325,6 +462,20 @@ mod tests {
         assert_eq!(o.entries.back().unwrap().behavior, Behavior::Unknown);
     }
     #[test]
+    fn missing_value_alignment_vetoes_future_proposals() {
+        for target in [None, Some("  ")] {
+            let mut o = Observer::default();
+            for text in ["Received one", "Received two", "Received three"] {
+                o.observe(1, &doc(text));
+            }
+            let last = "Received four";
+            let boundary = o.observe(1, &doc(last)).unwrap();
+            o.aligned(last, boundary, target, &["Получено"]);
+            assert_eq!(o.observe(1, &doc("Received five")), None);
+        }
+    }
+
+    #[test]
     fn agreement_conflict_only_disables_the_current_shape() {
         let mut o = Observer::default();
         for tail in ["письмо", "пакет", "коробка"] {
@@ -350,10 +501,7 @@ mod tests {
     }
     #[test]
     fn disabled_observer_and_changed_channels_are_isolated() {
-        let mut disabled = Observer {
-            disabled: true,
-            ..Default::default()
-        };
+        let mut disabled = Observer::disabled();
         let mut o = Observer::default();
         let samples = [
             "[Радио] Капитан John_Smith[152]: Всем собраться у участка!",

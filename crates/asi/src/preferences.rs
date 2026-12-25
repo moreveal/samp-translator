@@ -36,6 +36,28 @@ pub fn save(path: &Path, text: &str) -> std::io::Result<()> {
     }
     Ok(())
 }
+pub fn model(dir: Option<&Path>, root: &Path) -> String {
+    let path = dir.map(|dir| dir.join("model"));
+    if let Some(path) = &path {
+        match fs::read_to_string(path) {
+            Ok(value) => return value,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return String::new(),
+        }
+    }
+    let old = fs::read_to_string(root.join("model.txt")).unwrap_or_default();
+    let choice = match old.trim() {
+        "install" | "madlad" => "madlad",
+        _ => "fast",
+    };
+    // Installation consent only applies to the installation that requested it.
+    // Record a default too, so another game cannot override this first launch.
+    if let Some(path) = path {
+        let _ = save(&path, choice);
+    }
+    choice.to_owned()
+}
+
 fn endpoint(dir: &Path, a: SocketAddr) -> PathBuf {
     dir.join("servers")
         .join(format!(
@@ -52,7 +74,11 @@ fn route(src: &str, dst: &str) -> Option<usize> {
 }
 pub fn store(dir: &Path, addr: Option<SocketAddr>, page: usize, mode: usize, flags: u32) {
     if let Some((src, dst)) = MODES[mode].0.split_once('-') {
-        let _ = save(&dir.join("player"), &format!("{dst} {flags}"));
+        // A failed player write must not combine the new server language
+        // with the previous target and outgoing flags on restart.
+        if save(&dir.join("player"), &format!("{dst} {flags}")).is_err() {
+            return;
+        }
         if let Some(a) = addr {
             let _ = save(&endpoint(dir, a), &format!("{src} {page}"));
         }
@@ -75,7 +101,7 @@ pub fn load(
         .and_then(|s| s.split_once(' '))
         .and_then(|(dst, bits)| {
             let flags = bits.parse::<u32>().ok()?;
-            (flags <= 1023
+            (flags <= 2047
                 && MODES
                     .iter()
                     .any(|m| m.0.split_once('-').is_some_and(|(_, d)| d == dst)))
@@ -137,6 +163,15 @@ mod tests {
         ));
         let alice = root.join("alice/v1");
         let bob = root.join("bob/v1");
+        let game = root.join("game/SAMPTranslator");
+        let other = root.join("second/SAMPTranslator");
+        save(&game.join("model.txt"), "install").unwrap();
+        assert_eq!(model(Some(&alice), &game), "madlad");
+        assert_eq!(model(Some(&alice), &other), "madlad");
+        assert_eq!(model(Some(&bob), &other), "fast");
+        assert_eq!(model(Some(&bob), &game), "fast");
+        assert_eq!(fs::read_to_string(game.join("model.txt")).unwrap(), "install");
+        assert!(!other.exists());
         let a = Some("127.0.0.1:7777".parse().unwrap());
         let b = Some("127.0.0.1:7778".parse().unwrap());
         let first = route("ru", "en").unwrap();
@@ -164,6 +199,7 @@ mod tests {
             .open(&player)
             .unwrap();
         assert!(save(&player, "en 768").is_err());
+        store(&alice, b, 0, first, 768);
         assert!(
             !player
                 .with_extension(format!("{}.tmp", std::process::id()))
@@ -185,12 +221,19 @@ mod tests {
                 .as_nanos()
         ));
         let address = "127.0.0.1:7777".parse().unwrap();
+        let example = "45.66.166.172:7777".parse().unwrap();
+        assert_eq!(
+            endpoint(&dir, example),
+            dir.join("servers/45.66.166.172_7777/settings")
+        );
         let a = Some(address);
         let b = Some("127.0.0.1:7778".parse().unwrap());
         let start = (2, route("ko", "ru").unwrap(), 47);
         assert_eq!(load(Some(&dir), a, start).2 & 16, 16);
         assert!(!endpoint(&dir, address).exists());
         assert_eq!(fs::read_to_string(dir.join("player")).unwrap(), "ru 47");
+        store(&dir, a, start.0, start.1, start.2 | 1024);
+        assert_eq!(load(Some(&dir), a, start).2, start.2 | 1024);
         store(&dir, a, start.0, start.1, start.2);
         assert_eq!(load(Some(&dir), a, start), start);
         assert_eq!(load(Some(&dir), b, start).2 & 16, 16);

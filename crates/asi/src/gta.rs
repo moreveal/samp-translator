@@ -1,0 +1,708 @@
+//! One text replacement path for verified native GTA display fields.
+//! Draw callbacks own geometry and native pointers. Only owned bytes cross threads.
+use crate::{
+    language::{Route, Router},
+    pipeline::{Output, render},
+    service::Service,
+    surfaces::translation_epoch,
+    view::MODES,
+};
+use samp_text::{
+    Page,
+    glyphs::{Profile, Surface, encode_native},
+    presentation::{Display, Field, Snapshot},
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::Path,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
+struct Source {
+    field: Field,
+    surface: Surface,
+    raw: Box<[u8]>,
+    until: Option<Instant>,
+}
+
+struct Live {
+    frame: u32,
+    seen: Instant,
+    source: Arc<Source>,
+    result: Option<Vec<u8>>,
+    retry: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Draws {
+    epoch: u32,
+    enabled: bool,
+    fields: HashMap<Field, Live>,
+    waiting: VecDeque<Arc<Source>>,
+}
+
+static DRAWS: LazyLock<Mutex<Draws>> = LazyLock::new(Default::default);
+const LIMIT: usize = 2304 + 27 + 7;
+const FRESH: Duration = Duration::from_millis(750);
+
+impl Draws {
+    fn observe(
+        &mut self,
+        field: Field,
+        surface: Surface,
+        raw: &[u8],
+        frame: u32,
+        now: Instant,
+        until: Option<Instant>,
+    ) -> Option<&[u8]> {
+        let fresh = self.fields.get(&field).is_some_and(|v| {
+            (frame == v.frame
+                || (matches!(surface, Surface::TextDraw { .. })
+                    && frame.wrapping_sub(v.frame) == 1))
+                && now.saturating_duration_since(v.seen) < FRESH
+                && v.source.until.is_none_or(|end| now < end)
+                && v.source.surface == surface
+                && v.source.raw.as_ref() == raw
+        });
+        if fresh {
+            let item = self.fields.get_mut(&field)?;
+            item.frame = frame;
+            item.seen = now;
+            if item.retry.is_some_and(|deadline| now >= deadline) {
+                item.retry = None;
+                self.waiting.push_back(item.source.clone());
+            }
+            return item.result.as_deref();
+        }
+        if self.fields.remove(&field).is_some() {
+            self.waiting.retain(|v| v.field != field);
+        }
+        if raw.is_empty()
+            || self.fields.len() >= LIMIT
+            || (surface == Surface::GameText && until.is_none_or(|end| now >= end))
+        {
+            return None;
+        }
+        let source = Arc::new(Source {
+            field,
+            surface,
+            raw: raw.into(),
+            until,
+        });
+        // Preserve the request currently running, then serve timed HUD messages
+        // ahead of additional persistent fields.
+        if surface == Surface::GameText && !self.waiting.is_empty() {
+            let at = 1 + self
+                .waiting
+                .iter()
+                .skip(1)
+                .take_while(|v| v.surface == Surface::GameText)
+                .count();
+            self.waiting.insert(at, source.clone());
+        } else {
+            self.waiting.push_back(source.clone());
+        }
+        self.fields.insert(
+            field,
+            Live {
+                frame,
+                seen: now,
+                source,
+                result: None,
+                retry: None,
+            },
+        );
+        None
+    }
+
+    fn next(&mut self, now: Instant) -> Option<Arc<Source>> {
+        while let Some(ticket) = self.waiting.front() {
+            if self.fields.get(&ticket.field).is_some_and(|live| {
+                Arc::ptr_eq(&live.source, ticket)
+                    && ticket.until.is_none_or(|end| now < end)
+                    && now.saturating_duration_since(live.seen) < FRESH
+            }) {
+                return Some(ticket.clone());
+            }
+            self.waiting.pop_front();
+        }
+        None
+    }
+
+    fn retry_after(&mut self, source: &Arc<Source>, deadline: Instant) {
+        self.finish(source, None);
+        if let Some(live) = self.fields.get_mut(&source.field)
+            && Arc::ptr_eq(&live.source, source)
+            && source.until.is_none_or(|end| deadline < end)
+        {
+            live.retry = Some(deadline);
+        }
+    }
+
+    fn finish(&mut self, source: &Arc<Source>, result: Option<Vec<u8>>) {
+        if self
+            .waiting
+            .front()
+            .is_some_and(|first| Arc::ptr_eq(first, source))
+        {
+            self.waiting.pop_front();
+            if let Some(live) = self.fields.get_mut(&source.field)
+                && Arc::ptr_eq(&live.source, source)
+            {
+                live.result = result;
+            }
+        }
+    }
+}
+
+pub fn configure(enabled: bool) {
+    if let Ok(mut draws) = DRAWS.lock() {
+        let epoch = translation_epoch();
+        if draws.epoch != epoch || draws.enabled != enabled {
+            *draws = Draws {
+                epoch,
+                enabled,
+                ..Default::default()
+            };
+        }
+    }
+}
+
+fn field(id: u32) -> Option<Field> {
+    match id {
+        0..=2047 => Some(Field::Global(id as u16)),
+        2048..=2303 => Some(Field::Personal((id - 2048) as u16)),
+        _ => None,
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn st_gta_cell(
+    id: u32,
+    frame: u32,
+    font: u32,
+    raw: *const u8,
+    len: u32,
+    out: *mut u8,
+) -> bool {
+    let Some(field) = field(id) else { return false };
+    if font > 3 || raw.is_null() || out.is_null() || !(1..=800).contains(&len) {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+    let buffer = unsafe { std::slice::from_raw_parts_mut(out, 801) };
+    replacement(
+        field,
+        Surface::TextDraw { font: font as u8 },
+        frame,
+        bytes,
+        None,
+        buffer,
+    )
+}
+
+// All adapters keep their own native storage. A failed lookup never changes it.
+pub(crate) fn replacement(
+    field: Field,
+    surface: Surface,
+    revision: u32,
+    bytes: &[u8],
+    until: Option<Instant>,
+    out: &mut [u8],
+) -> bool {
+    let Ok(mut draws) = DRAWS.try_lock() else {
+        return false;
+    };
+    if !draws.enabled || draws.epoch != translation_epoch() {
+        return false;
+    }
+    let Some(value) = draws.observe(field, surface, bytes, revision, Instant::now(), until) else {
+        return false;
+    };
+    if value.is_empty() || value.len() >= out.len() || value == bytes {
+        return false;
+    }
+    out[..value.len()].copy_from_slice(value);
+    out[value.len()] = 0;
+    true
+}
+
+#[derive(Default)]
+pub struct Worker {
+    active: Option<(Arc<Source>, samp_text::presentation::Request)>,
+    display: Display,
+}
+
+impl Worker {
+    pub fn tick(
+        &mut self,
+        page: Page,
+        mode: usize,
+        root: &Path,
+        router: &mut Router,
+        service: &mut Service,
+    ) {
+        if !service.ready {
+            return;
+        }
+        let Some(source) = DRAWS.lock().ok().and_then(|mut q| {
+            if q.enabled && q.epoch == translation_epoch() {
+                q.next(Instant::now())
+            } else {
+                None
+            }
+        }) else {
+            self.active = None;
+            self.display.clear();
+            return;
+        };
+        let finish = |result| {
+            if let Ok(mut draws) = DRAWS.lock() {
+                draws.finish(&source, result);
+            }
+        };
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|(key, _)| Arc::ptr_eq(key, &source))
+        {
+            self.active = None;
+            self.display.clear();
+            let russian = MODES[mode].0.starts_with("ru-");
+            let input = Snapshot {
+                field: source.field,
+                surface: source.surface,
+                raw: &source.raw,
+                profile: Profile::select(russian, None),
+                page,
+                until: source.until,
+            };
+            let Ok(Some(request)) = self.display.replace(input, |c| c.russian_reading()) else {
+                return finish(None);
+            };
+            if russian && request.document().text().is_ascii() {
+                return finish(None);
+            }
+            self.active = Some((source.clone(), request));
+        }
+        let Some((_, request)) = &self.active else {
+            return;
+        };
+        let doc = request.document();
+        let result = match router.route_for(root, mode, doc, service) {
+            Route::Translate(worker) => render(doc, worker, 16, false),
+            Route::Original => return finish(None),
+            Route::RetryAt(deadline) => {
+                if let Ok(mut draws) = DRAWS.lock() {
+                    draws.retry_after(&source, deadline);
+                }
+                return;
+            }
+        };
+        if matches!(result, Output::Pending | Output::Preview(_)) {
+            return;
+        }
+        let Some(text) = result.tagged(0xffffff) else {
+            return finish(None);
+        };
+        let now = Instant::now();
+        if !self.display.complete(request, text, now) {
+            return finish(None);
+        }
+        let bytes = self
+            .display
+            .replacement(source.field, now, |_| true)
+            .and_then(|s| encode_native(doc, s, None, 800).ok());
+        finish(bytes);
+        self.active = None;
+    }
+}
+
+use minhook::MinHook;
+use std::ffi::c_void;
+unsafe extern "C" {
+    fn st_gta_pool() -> *mut c_void;
+    fn st_gta_print() -> *mut c_void;
+    static mut gta_advance: *mut c_void;
+    static mut gta_expand: *mut c_void;
+    static mut gta_pool_original: *mut c_void;
+    static mut gta_print_original: *mut c_void;
+    #[cfg(test)]
+    fn st_check_gta_owner() -> bool;
+}
+
+// R3-1 SAMP-API CTextDrawPool::Draw and the SA-MP font bridge.
+// Verify the ordered pool, object stride, scratch buffer and call ABI
+// independently from chat, DXUT and other display interfaces.
+const POOL: usize = 0x1e0e0;
+const PRINT: usize = 0x9f730;
+fn layout(base: usize) -> Result<(), &'static str> {
+    use crate::client::copy;
+    let call = |site: usize, target: usize| {
+        copy::<5>(base + site).is_some_and(|b| {
+            b[0] == 0xe8
+                && site
+                    .wrapping_add(5)
+                    .wrapping_add_signed(i32::from_le_bytes(b[1..].try_into().unwrap()) as isize)
+                    == target
+        })
+    };
+    if copy::<1>(base + POOL) != Some([0xa1])
+        || copy::<3>(base + 0x1e0f4) != Some([0x83, 0x3c, 0xb7])
+        || copy::<7>(base + 0x1e0fa) != Some([0x8b, 0x8c, 0xb7, 0, 0x24, 0, 0])
+        || !call(0x1e101, 0xb2bf0)
+        || copy::<6>(base + 0x1e107) != Some([0x81, 0xfe, 0, 9, 0, 0])
+    {
+        return Err("TextDraw unavailable: pool layout mismatch\n");
+    }
+    if copy::<7>(base + 0xb2bf0) != Some([0x83, 0xb9, 0xa3, 9, 0, 0, 0xff])
+        || copy::<6>(base + 0xb2939) != Some([0x8d, 0xbe, 0x21, 3, 0, 0])
+        || copy::<7>(base + 0xb2a5c) != Some([0x0f, 0xb6, 0x8e, 0x7e, 9, 0, 0])
+        || copy::<6>(base + 0xb2a9a) != Some([0x8b, 0x96, 0x87, 9, 0, 0])
+        || copy::<6>(base + 0xb2abc) != Some([0x8a, 0x86, 0xc0, 9, 0, 0])
+    {
+        return Err("TextDraw unavailable: text or font layout mismatch\n");
+    }
+    if !call(0xb2b19, PRINT)
+        || copy::<12>(base + PRINT)
+            != Some([
+                0x55, 0x8b, 0xec, 0xff, 0x75, 0x10, 0xff, 0x75, 0x0c, 0xff, 0x75, 8,
+            ])
+        || copy::<7>(base + PRINT + 17) != Some([0xff, 0xd0, 0x58, 0x58, 0x58, 0x5d, 0xc3])
+    {
+        return Err("TextDraw unavailable: font bridge mismatch\n");
+    }
+    Ok(())
+}
+
+pub(crate) fn calls(at: usize, target: usize) -> bool {
+    use crate::client::copy;
+    copy::<5>(at).is_some_and(|b| {
+        b[0] == 0xe8
+            && (at + 5).wrapping_add_signed(i32::from_le_bytes(b[1..].try_into().unwrap()) as isize)
+                == target
+    })
+}
+
+// Only use the character advance called by this renderer's width routine.
+// Follow PrintString -> ProcessCurrentString -> GetStringWidth -> GetCharacterSize.
+// The key resolver is independent of the font metrics.
+pub(crate) fn font_interfaces(base: usize) -> (usize, usize) {
+    use crate::client::copy;
+    let advance = if calls(0x71a2a5, 0x71a0e0)
+        && calls(0x71a1c7, 0x719750)
+        && copy::<4>(0x719750) == Some([0x8a, 0x44, 0x24, 4])
+    {
+        0x719750
+    } else {
+        0
+    };
+    let expand = if calls(base + 0xb2aca, base + 0x9f840)
+        && copy::<7>(base + 0x9f840) == Some([0xb8, 0x60, 0xe1, 0x69, 0, 0xff, 0xe0])
+        && copy::<4>(0x69e160) == Some([0x8b, 0x54, 0x24, 4])
+    {
+        base + 0x9f840
+    } else {
+        0
+    };
+    (advance, expand)
+}
+
+pub unsafe fn install(base: usize) -> &'static str {
+    if let Err(reason) = layout(base) {
+        return reason;
+    }
+    let pool = (base + POOL) as *mut c_void;
+    let print = (base + PRINT) as *mut c_void;
+    unsafe {
+        let Ok(draw) = MinHook::create_hook(pool, st_gta_pool()) else {
+            return "TextDraw unavailable: pool already owned\n";
+        };
+        let Ok(font) = MinHook::create_hook(print, st_gta_print()) else {
+            let _ = MinHook::remove_hook(pool);
+            return "TextDraw unavailable: font bridge already owned\n";
+        };
+        let (advance, expand) = font_interfaces(base);
+        gta_advance = if crate::client::copy::<5>(base + PRINT + 12)
+            == Some([0xb8, 0, 0xa7, 0x71, 0])
+            && calls(0x71a802, 0x71a220)
+        {
+            advance as *mut c_void
+        } else {
+            std::ptr::null_mut()
+        };
+        gta_expand = expand as *mut c_void;
+        gta_pool_original = draw;
+        gta_print_original = font;
+        if MinHook::enable_hook(print).is_err() || MinHook::enable_hook(pool).is_err() {
+            let _ = MinHook::remove_hook(pool);
+            let _ = MinHook::remove_hook(print);
+            return "TextDraw unavailable: activation failed\n";
+        }
+    }
+    crate::native::screen_text_available();
+    match unsafe { (gta_advance.is_null(), gta_expand.is_null()) } {
+        (false, false) => "TextDraw: scoped font bridge active with metrics and bindings\n",
+        (true, false) => "TextDraw: active, proportional font ABI unavailable\n",
+        (false, true) => "TextDraw: active, control key ABI unavailable\n",
+        _ => "TextDraw: active, proportional font and control key ABIs unavailable\n",
+    }
+}
+
+#[cfg(test)]
+pub fn check_layout(base: usize) {
+    layout(base).unwrap();
+    unsafe {
+        assert!(st_check_gta_owner());
+        let pool = (base + POOL) as *mut c_void;
+        let print = (base + PRINT) as *mut c_void;
+        MinHook::create_hook(print, st_gta_print()).unwrap();
+        assert!(install(base).contains("already owned"));
+        MinHook::remove_hook(print).unwrap();
+        assert!(install(base).contains("active"));
+        MinHook::remove_hook(pool).unwrap();
+        MinHook::remove_hook(print).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn route_cooldown_does_not_block_other_fields_or_revive_expired_hud() {
+        let mut draws = Draws::default();
+        let now = Instant::now();
+        let at = now + Duration::from_millis(100);
+        let menu = Field::MenuTitle;
+        let hud = Field::GameText(1);
+        draws.observe(menu, Surface::Menu, b"title", 1, now, None);
+        draws.observe(hud, Surface::GameText, b"timed", 3, now, Some(at));
+        let title = draws.next(now).unwrap();
+        draws.retry_after(&title, at);
+        let timed = draws.next(now).unwrap();
+        assert_eq!(timed.field, hud);
+        draws.retry_after(&timed, at);
+        draws.observe(menu, Surface::Menu, b"title", 1, now, None);
+        assert!(draws.next(at).is_none());
+        draws.observe(hud, Surface::GameText, b"timed", 3, at, Some(at));
+        for _ in 0..2 {
+            draws.observe(menu, Surface::Menu, b"title", 1, at, None);
+        }
+        assert_eq!(draws.waiting.len(), 1);
+        assert!(Arc::ptr_eq(&draws.next(at).unwrap(), &title));
+    }
+    #[test]
+    fn short_hud_messages_get_the_next_free_turn_and_reject_same_text_replays() {
+        let mut draws = Draws::default();
+        let now = Instant::now();
+        for id in 0..3 {
+            draws.observe(
+                Field::Global(id),
+                Surface::TextDraw { font: 1 },
+                b"display",
+                1,
+                now,
+                None,
+            );
+        }
+        let hud = Field::GameText(4);
+        let until = Some(now + Duration::from_millis(5));
+        draws.observe(hud, Surface::GameText, b"timed", 1, now, until);
+        let first = draws.next(now).unwrap();
+        assert_eq!(first.field, Field::Global(0));
+        draws.finish(&first, None);
+        let timed = draws.next(now).unwrap();
+        assert_eq!(timed.field, hud);
+        draws.observe(hud, Surface::GameText, b"timed", 2, now, until);
+        draws.finish(&timed, Some(b"stale".to_vec()));
+        assert!(
+            draws
+                .observe(hud, Surface::GameText, b"timed", 2, now, until)
+                .is_none()
+        );
+        let second = draws.next(now).unwrap();
+        assert_eq!(second.field, Field::Global(1));
+        draws.finish(&second, None);
+        assert_eq!(draws.next(until.unwrap()).unwrap().field, Field::Global(2));
+    }
+
+    #[test]
+    fn unrelated_or_reused_gta_fields_cannot_receive_old_work() {
+        let mut draws = Draws::default();
+        let now = Instant::now();
+        let surface = Surface::TextDraw { font: 1 };
+        let key = field(0).unwrap();
+        assert_ne!(field(0), field(2048));
+        assert_eq!(field(2304), None);
+        draws.observe(key, surface, b"ABC", 1, now, None);
+        let old = draws.next(now).unwrap();
+        draws.observe(key, surface, b"ABC", 3, now, None);
+        draws.finish(&old, Some(b"old".to_vec()));
+        assert!(draws.observe(key, surface, b"ABC", 4, now, None).is_none());
+        let current = draws.next(now).unwrap();
+        draws.finish(&current, Some(b"new".to_vec()));
+        assert_eq!(
+            draws.observe(key, surface, b"ABC", 5, now, None),
+            Some(b"new".as_slice())
+        );
+        assert!(draws.observe(key, surface, b"DEF", 5, now, None).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires installed offline ru-en, ko-en, en-ru and en-ko models"]
+    fn stock_textdraw_keeps_original_when_utf8_translation_has_no_native_glyphs() {
+        let _model = crate::service::MODEL_FIXTURE.lock().unwrap();
+        let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+        for (pair, input, expected) in [
+            ("ru-en", "Скидка", "Discount"),
+            ("ko-en", "공항은 어디에 있나요?", "Where is the airport?"),
+            ("en-ru", "Where is the airport?", "А где же аэропорт?"),
+            ("en-ko", "Where is the airport?", "공항은 어디입니까?"),
+        ] {
+            configure(false);
+            configure(true);
+            let mut service = Service::installed(root.clone(), pair).unwrap();
+            let mode = MODES.iter().position(|m| m.0 == pair).unwrap();
+            let mut worker = Worker::default();
+            let mut router = Router::default();
+            let raw = format!("~g~{input}~w~");
+            let translated = format!("~g~{expected}~w~");
+            let start = Instant::now();
+            let mut out = [0xa5; 801];
+            let draw = |frame, buffer: &mut [u8; 801]| unsafe {
+                st_gta_cell(0, frame, 1, raw.as_ptr(), raw.len() as u32, buffer.as_mut_ptr())
+            };
+            for frame in 1.. {
+                assert!(service.poll() && start.elapsed() < Duration::from_secs(30));
+                assert!(!draw(frame, &mut out));
+                assert_eq!(out, [0xa5; 801]);
+                worker.tick(Page::Utf8, mode, &root, &mut router, &mut service);
+                let Some(value) = worker.display.replacement(Field::Global(0), Instant::now(), |_| true)
+                else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                assert_eq!(value, translated);
+                assert_eq!(service.revision, 1);
+                // This is the actual byte-buffer handoff used by printGta.
+                // A rejected replacement must leave every output byte alone.
+                if expected.is_ascii() {
+                    assert!(draw(frame, &mut out));
+                    assert_eq!(&out[..translated.len()], translated.as_bytes());
+                    assert_eq!(out[translated.len()], 0);
+                } else {
+                    assert!(!draw(frame, &mut out));
+                    assert_eq!(out, [0xa5; 801]);
+                    assert!(DRAWS.lock().unwrap().waiting.is_empty());
+                }
+                assert_eq!(raw, format!("~g~{input}~w~"));
+                break;
+            }
+        }
+        configure(false);
+    }
+
+    #[test]
+    #[ignore = "requires installed offline ru-en model"]
+    fn native_gta_pair_shares_real_worker_and_cancels_on_disconnect() {
+        let _model = crate::service::MODEL_FIXTURE.lock().unwrap();
+        let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+        let mut service = Service::installed(root.clone(), "ru-en").unwrap();
+        let mode = MODES.iter().position(|m| m.0 == "ru-en").unwrap();
+        let mut worker = Worker::default();
+        let mut router = Router::default();
+        configure(true);
+        let plain = b"~r~\x8da\x9d~w~";
+        let keyed = b"~r~\x8da\x9d~w~ ~k~~PED_SPRINT~";
+        let expected = b"~r~tea~w~ ~k~~PED_SPRINT~";
+        let mut out = [0u8; 801];
+        let draw = |id, frame, out: &mut [u8; 801]| unsafe {
+            let raw: &[u8] = if id == 0 { plain } else { keyed };
+            st_gta_cell(
+                id,
+                frame,
+                1,
+                raw.as_ptr(),
+                raw.len() as u32,
+                out.as_mut_ptr(),
+            )
+        };
+        let start = Instant::now();
+        for frame in 1.. {
+            assert!(service.poll() && start.elapsed() < Duration::from_secs(30));
+            let a = draw(0, frame, &mut out);
+            if a {
+                assert!(out[..9].eq_ignore_ascii_case(b"~r~tea~w~"));
+                assert_eq!(out[9], 0);
+            }
+            let b = draw(2048, frame, &mut out);
+            let mut menu = [0; 32];
+            let mut hud = [0; 128];
+            let c = replacement(
+                Field::MenuCell { row: 10, column: 1 },
+                Surface::Menu,
+                2,
+                plain,
+                None,
+                &mut menu,
+            );
+            let deadline = Some(start + Duration::from_secs(30));
+            let d = replacement(
+                Field::GameText(3),
+                Surface::GameText,
+                1,
+                keyed,
+                deadline,
+                &mut hud,
+            );
+            let mut green = [0; 128];
+            let e = replacement(
+                Field::GameText(4),
+                Surface::GameText,
+                1,
+                b"~g~Ck\x9c\x9aka~w~",
+                deadline,
+                &mut green,
+            );
+            if a && b && c && d && e {
+                assert!(green[..15].eq_ignore_ascii_case(b"~g~Discount~w~\0"));
+                assert!(menu[..10].eq_ignore_ascii_case(b"~r~tea~w~\0"));
+                assert_eq!(&hud[..=expected.len()], &out[..=expected.len()]);
+                let mut short = [42; 9];
+                assert!(!replacement(
+                    Field::MenuCell { row: 10, column: 1 },
+                    Surface::Menu,
+                    2,
+                    plain,
+                    None,
+                    &mut short
+                ));
+                assert_eq!(short, [42; 9]);
+                assert!(!replacement(
+                    Field::GameText(3),
+                    Surface::GameText,
+                    2,
+                    keyed,
+                    deadline,
+                    &mut hud
+                ));
+                assert!(out[3..6].eq_ignore_ascii_case(b"tea"));
+                assert_eq!(&out[..3], &expected[..3]);
+                assert_eq!(&out[6..expected.len()], &expected[6..]);
+                assert_eq!(out[expected.len()], 0);
+                // Tea is shared across surfaces. Discount has its own slot.
+                assert_eq!(service.revision, 2);
+                break;
+            }
+            worker.tick(Page::Cp1251, mode, &root, &mut router, &mut service);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        crate::surfaces::invalidate_translations();
+        assert!(!draw(0, 1, &mut out));
+        configure(false);
+        assert!(!draw(2048, 1, &mut out));
+    }
+}

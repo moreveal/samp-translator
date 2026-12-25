@@ -18,13 +18,13 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "target/$target/release/samp_asi.dll" "$stage/SAMPTranslator.asi"
 Copy-Item "target/$target/release/examples/preview.exe" "$stage/SAMPTranslator-Test.exe"
 $env:SAMP_TEST_ASI = (Resolve-Path "$stage/SAMPTranslator.asi").Path
-Invoke-CargoChecked test --locked --release --target $target -p samp-asi -p samp-text '--' --include-ignored --nocapture
+$regressionLog = "$stage/regression.log"
+Invoke-CargoChecked test --locked --release --target $target -p samp-asi -p samp-text '--' --include-ignored --show-output |
+    Tee-Object -FilePath $regressionLog
+& ./tests/check-regression.ps1 -Log $regressionLog
 
-$demo = Start-Process -FilePath (Resolve-Path "$stage/SAMPTranslator-Test.exe") -WorkingDirectory (Resolve-Path $stage).Path -ArgumentList '--check' -WindowStyle Hidden -PassThru -Wait
-if ($demo.ExitCode -ne 0) {
-    $status = Get-Content "$stage/SAMPTranslator/status.txt" -ErrorAction SilentlyContinue
-    throw "DX9 check failed ($($demo.ExitCode)) $status. Previous player files are unchanged."
-}
+& ./tests/check-preview.ps1
+& ./tests/check-regression.ps1 -Log $regressionLog -PreviewRoot "$stage/SAMPTranslator"
 
 $player = @("$stage/SAMPTranslator.asi", 'PREVIEW.md', 'THIRD-PARTY.txt')
 Compress-Archive -Path ($player + "$stage/SAMPTranslator-Test.exe") -DestinationPath "$stage/SAMPTranslator-Preview.zip" -Force

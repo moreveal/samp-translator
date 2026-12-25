@@ -2,6 +2,8 @@
 
 Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
 
+[Support the project](https://godonate.ru/s/moreveal)
+
 ![Language settings and translation models](docs/models.png)
 
 ## Install
@@ -36,11 +38,26 @@ In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD transl
 
 ## Compatibility and support
 
-The build checks SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1 client libraries. **Full in-game verification is pending.** Beta 8 rendered translated lines on R3-1. Retest hover, third-party context menus and the cursor after Alt+Tab in beta 11. A custom renderer that bypasses the client's fonts may require a separate integration. Unicode coverage varies by surface. TextDraw translation is unavailable.
+The build checks SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1 client libraries. **Full in-game verification is pending.** Beta 8 rendered translated lines on R3-1. Retest hover, third-party context menus and the cursor after Alt+Tab in beta 11. A custom renderer that bypasses the client's fonts may require a separate integration. Unicode coverage varies by surface. On R3-1, ordinary global and player TextDraws (fonts 0–3) can use translated text with fixed or proportional spacing and live key bindings. Use **On-screen text** to switch TextDraw text, timed GameText and classic menu fields together. This switch starts enabled for existing profiles. GameText and TextDraw retain the original when a line is too wide. The game controls menu scaling. These three paths keep the original for unsupported output glyphs. Sprites and model previews are untouched. The owner confirmed ordinary TextDraws. [In-game checks](docs/R3-SESSION.md#native-displays-and-reconnect) for GameText and classic menus are pending.
 
-All game installations for the same Windows account share CPU models and optional GPU packages in `%LOCALAPPDATA%/SAMPTranslator/models`. When a language pair or GPU package is requested, verified files from the current game’s old model folder can be imported without downloading them again. Existing game folders are left intact. If shared storage is unavailable, the mod uses the local model folder.
+## Models and settings
 
-Look in `SAMPTranslator` beside the game for runtime files, `startup.log` and GPU diagnostics. A read-only installation falls back to `%LOCALAPPDATA%/SAMPTranslator`. Player preferences and server profiles live under `%LOCALAPPDATA%/SAMPTranslator/v1`. The startup log records client and rendering events without chat contents.
+Press **Win + R** and open `%LOCALAPPDATA%\SAMPTranslator`. All game installations under your Windows account share these files.
+
+| Location | Contents |
+| --- | --- |
+| `models\` | CPU language packs and optional GPU packages |
+| `v1\player` | Your language, menu language, translation and display preferences |
+| `v1\model` | Your model choice |
+| `v1\servers\45.66.166.172_7777\settings` | Server language and encoding for `45.66.166.172:7777`. Each address and port gets its own folder. |
+
+You can replace the game build without copying these files. On first use, the mod imports shared preferences from the old installation when available. Choose the server language and encoding once for each new address. If the client cannot supply an address, its server settings last for the current session.
+
+When you request a language pair or GPU package, the mod can reuse verified files from the current game’s old model folder. It leaves the old files in place. If shared model storage is unavailable, the mod uses the local model folder.
+
+## Diagnostics
+
+Look in `SAMPTranslator` beside the game for runtime files, `startup.log` and GPU diagnostics. A read-only installation falls back to `%LOCALAPPDATA%\SAMPTranslator`. The startup log records client and rendering events without chat contents.
 
 ## Development
 

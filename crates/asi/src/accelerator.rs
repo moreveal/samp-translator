@@ -125,10 +125,7 @@ impl Manager {
         let pref = if demo {
             String::new()
         } else {
-            crate::preferences::dir()
-                .and_then(|dir| std::fs::read_to_string(dir.join("model")).ok())
-                .or_else(|| std::fs::read_to_string(root.join("model.txt")).ok())
-                .unwrap_or_default()
+            crate::preferences::model(crate::preferences::dir().as_deref(), root)
         };
         Self {
             pair: None,

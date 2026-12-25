@@ -116,6 +116,60 @@ pub(crate) fn valid_translation(value: &str) -> bool {
     }
     true
 }
+// A cache hit bypasses the worker's response checks. Bind the stored bytes
+// to their exact input so a damaged entry or swapped value becomes a miss.
+// This is an in-memory consistency check, with no persisted player text.
+#[derive(Default)]
+pub(crate) struct Answers(std::collections::HashMap<String, (String, u64)>);
+
+impl Answers {
+    fn stamp(key: &str, value: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (key, value).hash(&mut h);
+        h.finish()
+    }
+
+    fn insert(&mut self, key: String, value: String) {
+        let stamp = Self::stamp(&key, &value);
+        self.0.insert(key, (value, stamp));
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&String> {
+        let (value, stamp) = self.0.get(key)?;
+        (Self::stamp(key, value) == *stamp).then_some(value)
+    }
+
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize { self.0.len() }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    #[cfg(test)]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &String> { self.0.keys() }
+
+    #[cfg(test)]
+    pub(crate) fn payload(&self) -> usize {
+        self.0.iter().map(|(key, (value, _))| key.len() + value.len() + size_of::<u64>()).sum()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn damage(&mut self, key: &str) {
+        self.0.get_mut(key).unwrap().0.push('!');
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Index<&str> for Answers {
+    type Output = String;
+    fn index(&self, key: &str) -> &String { self.get(key).unwrap() }
+}
+
 pub struct Service {
     pub shared: bool,
     reverse: bool,
@@ -127,10 +181,10 @@ pub struct Service {
     _job: std::sync::Arc<Job>,
     pub ready: bool,
     pub failed: std::collections::HashSet<String>,
-    pub cache: std::collections::HashMap<String, String>,
+    pub cache: Answers,
     pub revision: u64,
     pub structure: crate::structure::Observer,
-    boundaries: std::collections::HashMap<String, usize>,
+    boundaries: std::collections::HashMap<String, (u8, usize)>,
     order: std::collections::VecDeque<String>,
     pending: Option<String>,
     obsolete: bool,
@@ -360,7 +414,7 @@ impl Service {
     // Keep an installed model loaded across an encoding change. A pending
     // request still occupies the worker until its one final response arrives.
     pub fn reset_decoder(&mut self) {
-        self.cache.clear();
+        self.cache.0.clear();
         self.boundaries.clear();
         self.order.clear();
         self.failed.clear();
@@ -384,20 +438,10 @@ impl Service {
                         self.revision = self.revision.wrapping_add(1);
                         return true;
                     }
-                    if self.cache.len() >= 1024
+                    if self.cache.0.len() >= 1024
                         && let Some(old) = self.order.pop_front()
                     {
-                        if let Some((a, b)) = old
-                            .strip_prefix(crate::alignment::ALIGNED)
-                            .and_then(|k| k.split_once('\x1f'))
-                        {
-                            let full = format!("{a}{b}");
-                            if self.boundaries.get(&full) == Some(&a.len()) {
-                                self.boundaries.remove(&full);
-                            }
-                        }
-                        self.cache.remove(&old);
-                        self.failed.remove(&old);
+                        self.evict(&old);
                     }
                     let ok = if key.starts_with(crate::alignment::ALIGNED) {
                         crate::alignment::validate(&key, &value)
@@ -422,33 +466,47 @@ impl Service {
         }
         self.pending.is_none() || self.started.elapsed() < Duration::from_secs(4)
     }
-    // A structural suggestion must not split an already shared request.
+    // Segmentation evidence belongs to the source that observed it.
     // Retain the first segmentation only while its aligned key is resident.
     pub fn plan_boundary(&mut self, source: u8, doc: &samp_text::Document) -> Option<usize> {
         let proposed = self.structure.observe(source, doc);
-        if self.shared || doc.text().len() > 1024 {
-            return None;
-        }
         let text = doc.text();
-        if self.cache.contains_key(text.trim()) || self.pending.as_deref() == Some(text.trim()) {
+        // The aligned key drops outer whitespace. Never retain a boundary
+        // that cannot be recovered from that exact key on cache eviction.
+        // A protected document may have the same visible text as plain prose.
+        if self.shared || text.len() > 1024 || text.trim() != text
+            || !matches!(doc.spans().next(), Some((samp_text::Kind::Text, v)) if v == text)
+        {
             return None;
         }
-        if let Some(i) = self.boundaries.get(text) {
-            return Some(*i);
+        if self.cache.contains_key(text) || self.pending.as_deref() == Some(text) {
+            return None;
+        }
+        if let Some(&(owner, i)) = self.boundaries.get(text) {
+            if owner != source {
+                return None;
+            }
+            if text.split_at_checked(i).is_some_and(|(a, b)| {
+                !a.is_empty() && b.starts_with(char::is_whitespace)
+            }) {
+                return Some(i);
+            }
+            self.boundaries.remove(text);
+            return None;
         }
         let i = proposed?;
-        if self.boundaries.len() >= 1024
-            || !self.available()
-            || !matches!(doc.spans().next(),Some((samp_text::Kind::Text,v)) if v==text)
-        {
+        if self.boundaries.len() >= 1024 || !self.available() {
             return None;
         }
         let (a, b) = text.split_at_checked(i)?;
         if !a.chars().any(char::is_alphabetic) || !b.chars().any(char::is_alphabetic) {
             return None;
         }
-        self.boundaries.insert(text.to_owned(), i);
+        self.boundaries.insert(text.to_owned(), (source, i));
         Some(i)
+    }
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
     }
     pub fn available(&self) -> bool {
         self.ready && self.pending.is_none()
@@ -467,13 +525,29 @@ impl Service {
             .filter(|(source, _)| source == key)
             .map(|(_, value)| value.clone())
     }
+    fn evict(&mut self, old: &str) {
+        if let Some((a, b)) = old
+            .strip_prefix(crate::alignment::ALIGNED)
+            .and_then(|k| k.split_once('\x1f'))
+        {
+            let full = format!("{a}{b}");
+            if self.boundaries.get(&full).is_some_and(|&(_, i)| i == a.len()) {
+                self.boundaries.remove(&full);
+            }
+        }
+        self.cache.0.remove(old);
+        self.failed.remove(old);
+    }
+
     fn enqueue(&mut self, key: &str, live: bool) {
-        if self.available()
-            && !self.cache.contains_key(key)
-            && self
-                .tx
-                .try_send((key.to_owned(), live, self.reverse))
-                .is_ok()
+        if !self.available() || self.cache.contains_key(key) {
+            return;
+        }
+        if self.cache.0.contains_key(key) {
+            self.evict(key);
+            self.order.retain(|entry| entry != key);
+        }
+        if self.tx.try_send((key.to_owned(), live, self.reverse)).is_ok()
         {
             self.pending = Some(key.to_owned());
             self.started = Instant::now();
@@ -607,6 +681,8 @@ mod tests {
             ("en-ru", "Where is the airport?"),
             ("ro-en", "Unde este aeroportul?"),
             ("en-ro", "Where is the airport?"),
+            ("pt-en", "Onde fica o aeroporto?"),
+            ("en-pt", "Where is the airport?"),
             ("ru-en", "Где можно арендовать машину?"),
             ("en-ko", "Where is the airport?"),
             ("ru-ko", "Где аэропорт?"),
@@ -628,7 +704,8 @@ mod tests {
             println!("{pair} {out}");
             assert_ne!(out, text);
             assert!(out.to_lowercase().contains(match pair {
-                "ro-en" => "airport",
+                "ro-en" | "pt-en" => "airport",
+                "en-pt" => "aeroporto",
                 "en-ro" => "aeroport",
                 "ru-en" => "car",
                 "en-ko" | "ru-ko" => "공항",
@@ -702,51 +779,26 @@ mod tests {
                 let changed = render("Услуга\t\tЦена\r\nТакси\t\t{AA1100}100$", &mut s);
                 assert!(changed.ends_with("\t\t{AA1100}100$"));
                 assert_eq!(s.revision, before);
-                for (first, body) in [(1, "Где находится больница?"), (4, "Когда вы приедете?")]
-                {
-                    let doc = Document::new(body.as_bytes(), Page::Utf8, &[]).unwrap();
-                    let before = s.revision;
-                    for surface in [first, 5 - first] {
-                        assert!(matches!(
-                            crate::pipeline::render(&doc, &mut s, surface, false),
-                            crate::pipeline::Output::Pending
-                        ));
-                        assert_eq!(s.pending.as_deref(), Some(body));
-                    }
-                    // Stop polling the bubble. Chat must still finish.
-                    let answer = render(body, &mut s);
-                    assert_ne!(answer, body);
-                    for surface in [1, 4] {
-                        assert_eq!(
-                            crate::pipeline::render(&doc, &mut s, surface, false)
-                                .tagged(0)
-                                .unwrap(),
-                            answer
-                        );
-                    }
-                    assert_eq!(s.revision, before + 1);
-                    assert!(s.pending.is_none());
+                let plain = "Поступило новое сообщение";
+                let padded = format!("{plain} ");
+                let make = |text: &str| Document::new(text.as_bytes(), Page::Utf8, &[]).unwrap();
+                for tail in ["письмо", "уведомление", "сообщение"] {
+                    s.structure.observe(2, &make(&format!("Поступило новое {tail}")));
                 }
-                for (first, beginning) in [(1, "Вы получили"), (4, "Вы нашли")] {
-                    for value in ["деревянную удочку", "железную лопату"]
-                    {
-                        let text = format!("{beginning} {value}");
-                        s.structure
-                            .observe(1, &Document::new(text.as_bytes(), Page::Utf8, &[]).unwrap());
-                    }
-                    let message = format!("{beginning} золотое кольцо");
-                    let doc = Document::new(message.as_bytes(), Page::Utf8, &[]).unwrap();
-                    let before = s.revision;
-                    for surface in [first, 5 - first] {
-                        assert!(matches!(
-                            crate::pipeline::render(&doc, &mut s, surface, false),
-                            crate::pipeline::Output::Pending
-                        ));
-                    }
-                    let translated = render(&message, &mut s);
-                    assert!(translated.to_lowercase().contains("ring"));
-                    assert_eq!(s.revision, before + 1);
-                }
+                assert_eq!(s.plan_boundary(2, &make(&padded)), None);
+                assert!(!s.boundaries.contains_key(&padded));
+                let offset = "Поступило новое".len();
+                s.boundaries.insert(plain.to_owned(), (2, offset));
+                assert_eq!(s.plan_boundary(1, &make(plain)), None);
+                assert_eq!(s.plan_boundary(2, &make(plain)), Some(offset));
+                // A stale offset in a multibyte character must not reach
+                // the worker. The full sentence remains translatable.
+                s.boundaries.insert(plain.to_owned(), (2, 1));
+                assert_eq!(s.plan_boundary(2, &make(plain)), None);
+                assert!(!s.boundaries.contains_key(plain));
+                let answer = render(plain, &mut s);
+                assert_ne!(answer, plain);
+                assert_eq!(render(plain, &mut s), answer);
                 let skills = include_str!("../../samp-text/tests/fixtures/skills.utf8");
                 let table = render(skills, &mut s);
                 let before = s.revision;

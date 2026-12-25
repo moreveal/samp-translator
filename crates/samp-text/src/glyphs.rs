@@ -82,6 +82,38 @@ pub struct Candidate<'a> {
     pub mapped: Option<&'a str>,
 }
 
+impl Candidate<'_> {
+    /// Conservative default for a Russian server with a selected font table.
+    /// An ASCII lookalike or one unusual byte is insufficient evidence.
+    pub fn russian_reading(&self) -> Reading {
+        let Some(mapped) = self.mapped else {
+            return Reading::Uncertain;
+        };
+        if self.plain.is_ascii() || !mapped.chars().all(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё'))
+        {
+            return Reading::Uncertain;
+        }
+        let mut unusual = self.plain.chars().filter(|c| {
+            !c.is_ascii()
+                && !matches!(
+                    c,
+                    'А'..='я' | 'ё' | 'Ё' | 'і' | 'І' | 'Ї' | 'ї' | 'Є' | 'є' | 'Ґ' | 'ґ'
+                )
+        });
+        if let Some(first) = unusual.next()
+            && unusual.any(|c| c != first)
+            && self
+                .plain
+                .chars()
+                .any(|c| c.is_ascii_alphabetic() || !c.is_alphabetic())
+        {
+            Reading::Glyphs
+        } else {
+            Reading::Uncertain
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Representation {
     Text(Reading),
@@ -108,6 +140,82 @@ impl Decoded {
     pub fn document(&self) -> &Document {
         &self.document
     }
+}
+
+/// Encode one translated field for the original GTA draw call. Use a decoded
+/// source document. The output font must be confirmed separately from any
+/// guess made when reading the source. The byte limit excludes the final NUL.
+/// On error leave the original argument untouched.
+pub fn encode_native(
+    source: &Document,
+    translated: &str,
+    confirmed: Option<Profile>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, Error> {
+    if translated.len() > 4096 || translated.chars().count() > max_bytes {
+        return Err(Error::TooLong);
+    }
+    if translated.trim().is_empty() && translated != source.text() {
+        return Err(Error::Unrepresentable);
+    }
+    // UTF-8 keeps model output out of source-font inference. All three
+    // supported surfaces share the same control and button grammar.
+    let output = decode(
+        Surface::GameText,
+        translated.as_bytes(),
+        Page::Utf8,
+        None,
+        |_| Reading::Plain,
+    )?
+    .ok_or(Error::Unrepresentable)?;
+    let protected = |(kind, _): &(Kind, &str)| *kind != Kind::Text;
+    if !source
+        .spans()
+        .filter(protected)
+        .eq(output.document().spans().filter(protected))
+    {
+        return Err(Error::Control);
+    }
+    let confirmed = confirmed.filter(|p| *p == SAN_LTD || *p == ONE_C);
+    let mut bytes = Vec::with_capacity(translated.len());
+    for (kind, text) in output.document().spans() {
+        if kind != Kind::Text {
+            // In particular, never map a key name or an incomplete ~k~ code.
+            if !text.is_ascii()
+                || (kind == Kind::Control
+                    && (text.bytes().any(|b| b.is_ascii_control())
+                        || !text.ends_with('~')
+                        || text.len() < 3
+                        || (text[..3].eq_ignore_ascii_case("~k~") && text.len() < 6)))
+            {
+                return Err(Error::Control);
+            }
+            bytes.extend_from_slice(text.as_bytes());
+            continue;
+        }
+        // A Cyrillic lookalike can become an ASCII letter in a native font.
+        // Do not turn a stray delimiter into a command or a color tag.
+        if !text.is_ascii() && text.contains(['/', '{']) {
+            return Err(Error::Control);
+        }
+        for letter in text.chars() {
+            if letter.is_ascii() {
+                bytes.push(letter as u8);
+                continue;
+            }
+            // Only audited tables may produce native bytes. Neither can
+            // generate a new tilde, command or color delimiter from a letter.
+            let profile = confirmed.ok_or(Error::Unrepresentable)?;
+            let code = profile
+                .letters
+                .chars()
+                .zip(profile.codes)
+                .find_map(|(c, &code)| (c == letter).then_some(code))
+                .ok_or(Error::Unrepresentable)?;
+            bytes.push(code);
+        }
+    }
+    Ok(bytes)
 }
 
 // Tilde-delimited GTA codes are indivisible. A key directive owns its argument.
@@ -249,6 +357,137 @@ mod tests {
         Surface::GameText,
         Surface::Menu,
     ];
+
+    #[test]
+    fn utf8_textdraw_input_is_independent_of_stock_font_coverage() {
+        let fields = [
+            "~g~Discount~n~~k~~PED_SPRINT~",
+            "~g~Скидка~n~~k~~PED_SPRINT~",
+            "~g~할인~n~~k~~PED_SPRINT~",
+        ];
+        for font in 0..=3 {
+            for source in fields {
+                let raw = source.as_bytes();
+                let decoded = decode(
+                    Surface::TextDraw { font },
+                    raw,
+                    Page::Utf8,
+                    Some(SAN_LTD),
+                    |_| panic!("UTF-8 must bypass glyph inference"),
+                )
+                .unwrap()
+                .unwrap();
+                assert!(decoded.profile.is_none());
+                let doc = decoded.document();
+                assert_eq!(doc.text(), source);
+                for target in fields {
+                    let output = encode_native(doc, target, None, 800);
+                    if target.is_ascii() {
+                        assert_eq!(output.unwrap(), target.as_bytes());
+                    } else {
+                        assert_eq!(output, Err(Error::Unrepresentable));
+                    }
+                    assert_eq!(doc.raw(), raw);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_output_requires_a_separate_confirmed_font() {
+        for surface in SURFACES {
+            let raw = b"~r~Tea~n~~k~~PED_SPRINT~ 20";
+            let source = decode(surface, raw, Page::Cp1251, Some(SAN_LTD), |_| Reading::Plain)
+                .unwrap()
+                .unwrap();
+            let doc = source.document();
+            assert_eq!(encode_native(doc, doc.text(), None, raw.len()).unwrap(), raw);
+            let target = "~r~Чай~n~~k~~PED_SPRINT~ 20";
+            assert_eq!(encode_native(doc, target, None, 128), Err(Error::Unrepresentable));
+            for (font, glyphs) in [(SAN_LTD, b"\x8da\x9d"), (ONE_C, b"\x82a\x9e")] {
+                let result = encode_native(doc, target, Some(font), raw.len()).unwrap();
+                let mut expected = raw.to_vec();
+                expected[3..6].copy_from_slice(glyphs);
+                assert_eq!(result, expected);
+                assert_eq!(
+                    encode_native(doc, target, Some(font), raw.len() - 1),
+                    Err(Error::TooLong)
+                );
+                assert_eq!(
+                    encode_native(doc, "~r~차~n~~k~~PED_SPRINT~ 20", Some(font), 128),
+                    Err(Error::Unrepresentable)
+                );
+            }
+            assert_eq!(doc.raw(), raw);
+        }
+    }
+
+    #[test]
+    fn native_output_rejects_modified_controls_and_incomplete_keys() {
+        let raw = b"{FF0000}Press ~k~~PED_SPRINT~\t10\n/ok";
+        let src = decode(Surface::Menu, raw, Page::Utf8, None, |_| Reading::Plain)
+            .unwrap()
+            .unwrap();
+        for value in [
+            "{FF0000}Press ~k~~PED_JUMP~\t10\n/ok",
+            "{00FF00}Press ~k~~PED_SPRINT~\t10\n/ok",
+            "{FF0000}Press ~k~~PED_SPRINT~\t11\n/ok",
+            "{FF0000}Press ~k~~PED_SPRINT~\t10\n/go",
+            "{FF0000}Press ~k~~PED_SPRINT~ 10\n/ok",
+            "{FF0000}Press ~k~~PED_SPRINT~\t10\n/ok~n~",
+            "{FF0000}Press ~k~~PED_SPRINT~\t10\n/ok\0",
+        ] {
+            assert_eq!(
+                encode_native(src.document(), value, Some(ONE_C), 128),
+                Err(Error::Control)
+            );
+        }
+        for raw in [
+            "Tea ~k~",
+            "Tea ~k~~",
+            "Tea ~k~~PED",
+            "Tea ~",
+            "Tea ~k~~ДВЕРЬ~",
+            "{АААААА}Чай",
+            "/ААА",
+        ] {
+            let src = decode(Surface::GameText, raw.as_bytes(), Page::Utf8, None, |_| Reading::Plain)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                encode_native(src.document(), raw, Some(SAN_LTD), 128),
+                Err(Error::Control)
+            );
+        }
+    }
+
+    #[test]
+    fn alternating_glyph_and_plain_sources_use_current_bytes_only() {
+        for surface in SURFACES {
+            for (raw, expected) in [
+                (&b"~r~\x8da\x9d~w~ OK"[..], "~r~Чай~w~ OK"),
+                (b"TAXI SCORE GTA SA", "TAXI SCORE GTA SA"),
+                (b"\xd7\xe0\xe9", "Чай"),
+                (
+                    b"Press ~k~~PED_SPRINT~ ~n~\x8da\x9d",
+                    "Press ~k~~PED_SPRINT~ ~n~Чай",
+                ),
+                (b"{AAAAAA} /OK AA", "{AAAAAA} /OK AA"),
+            ] {
+                let decoded = decode(
+                    surface,
+                    raw,
+                    Page::Cp1251,
+                    Profile::select(true, None),
+                    |candidate| candidate.russian_reading(),
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(decoded.document().text(), expected);
+                assert_eq!(decoded.document().raw(), raw);
+            }
+        }
+    }
 
     #[test]
     fn russian_default_is_not_a_conversion_decision() {

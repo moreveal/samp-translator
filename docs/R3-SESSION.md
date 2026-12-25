@@ -2,7 +2,7 @@
 
 SAMP-23 · SAMP Translator 2.0 beta 11 · SA-MP 0.3.7 R3-1 · Windows x64
 
-The reference ASI is `dist/SAMPTranslator.asi` from `dist/SAMPTranslator.zip`. Record the file hash before starting. For SAMP-32, capture the detected client profile in startup.log before checking any surface. The reference SHA-256 is `E7352F680BDD2C5B86C382E3B6881402E4E69467D26FA6016FB53FDDBD8EDC7A`. Use the actual hash in reports if testing a newer build.
+The reference ASI is `dist/SAMPTranslator.asi` from `dist/SAMPTranslator.zip`. Record the file hash before starting. For SAMP-32, capture the detected client profile in startup.log before checking any surface. The reference SHA-256 is `746FC0732E8E2041F48728C0844071ABBBAA9681D4E421D02FAFE86EB7578CC5`. Use the actual hash in reports if testing a newer build.
 
 ## Prepare the private server
 
@@ -17,14 +17,14 @@ Use your own disposable R3-1 setup with an ASI loader and one copy of the test A
 
 ## At spawn
 
-Open **Ctrl + Alt + T**. Enable translation, select Russian as the server language, English as your language, Windows-1251 and Fast. Enable chat, original on hover, dialogs, bubbles and 3D labels. Allow the language packs to finish downloading.
+Open **Ctrl + Alt + T**. Enable translation, select Russian as the server language, English as your language, Windows-1251 and Fast. Enable chat, original on hover, dialogs, bubbles, 3D labels and On-screen text. Allow the language packs to finish downloading.
 
 | Screen and tasks | Action and expected result | If it fails, capture |
 | --- | --- | --- |
 | Settings · SAMP-5, 28, 29 | Check the centered 2.0 badge, by moreveal credit and interface flags. Open each language list. Scroll both ways away from the ends without clicking. Rows move and the selection stays put. Close the list. Hover over the translated spawn line outside the panel. Chat stays visible and the original retains its colors. Repeat at a small resolution. | Video with the pointer, resolution and the wheel or hover entries in startup.log. |
 | Replacement chat · SAMP-35 | With the room UI loaded before joining, receive a plain line, a repeated line and a colored line. Scroll back, change the target language, then disable translation. Check the same messages in place, hover and copy the originals and open a context menu. Confirm linked items remain clickable. Repeat the input checks below in the room editor with a second private player. | Record the host build and startup.log room capabilities, text drawn, translation drawn, editor active, edit applied and translated submit. Compare the recipient's text, channel and count against the draft. |
 | Chat · SAMP-1, 4, 5, 15, 19 | Compare the colored disagreement at spawn with its original. Check whether highlighting follows the negation. Run `/burst`, scroll history, cycle F7 and return. Toggle translation off and on. Look for clipped, doubled or overlapping rows. Repeat hover, selection, copying and right click with moved chat. | Original and translated screenshots at the same scroll position, font size and chat position. |
-| Load and bubbles · SAMP-12, 14, 17 | Run `/burst` then `/say`. The latter posts the same sentence to chat and a short bubble. Have the other player watch within 40 units. Compare wording and order. The bubble should expire after about 1.5 seconds without reappearing. Check that the language settings stayed put. | A short recording on the receiving side with the chat and speaker in view. |
+| Load and bubbles · SAMP-12, 14 | Run `/burst` then `/say`. The latter posts the same sentence to chat and a short bubble. Have the other player watch within 40 units. Check both originals and the order of the messages. The bubble should expire after about 1.5 seconds without reappearing. Check that the language settings stayed put. | A short recording on the receiving side with the chat and speaker in view. |
 | 3D labels · SAMP-6, 8, 9, 16 | Turn around, walk toward the 48 labels and watch the countdown for a minute. Check nearby labels first, changing digits and missing or stale text. Run `/reuse` once. The cash desk should become a pharmacy, with no old translation returning. | Before and after shots, approximate wait and the **Label replacement** log line. |
 
 ## Input and dialogs
@@ -34,17 +34,32 @@ Use harmless test text only. Turn on **My chat messages** and **Dialog replies**
 | Screen and tasks | Action and expected result | If it fails, capture |
 | --- | --- | --- |
 | Chat input · SAMP-4, 5, 11, 14, 29, 30 | Type “Meet me at the station”, then change the destination before the draft settles. Toggle settings during typing. The draft stays visible and nothing sends. Wait for the final translation and press Enter once. Verify one translated message on the receiving side. Repeat with Alt+Enter for one unchanged message. Then use the up arrow, edit and send once. Repeat with moved chat. | Video of the field, draft, pressed key and received message count. |
-| Dialogs · SAMP-2, 3, 4, 13 | Open `/d0` for a message, `/d1` for input, `/d2` for a list, `/d3` for an empty password, `/d4` for columns and `/d5` for columns with a header. Compare on and off. Check the empty middle cell, prices, row selection and both buttons. Reopen to check warm display. | Screenshot and one **Dialog** log line with dialog ID, button and row per action. |
+| Dialogs · SAMP-2, 3, 4 | Open `/d0` for a message, `/d1` for input, `/d2` for a list, `/d3` for an empty password, `/d4` for columns and `/d5` for columns with a header. Compare on and off. Check the empty middle cell, prices, row selection and both buttons. Switch between INPUT and PASSWORD and verify that no draft carries over. | Screenshot and one **Dialog** log line with dialog ID, button and row per action. |
 | Reply · SAMP-3, 5, 14 | In `/d1`, try a short reply with translation disabled, enabled and bypassed with Alt+Enter. Confirm once each. Cancel a fourth attempt. The log should show one response per action. In `/d3` no draft should appear. | Record the draft and response counts. The fixture does not log the reply text, so counts alone cannot prove its contents. |
+
+### Player menu with commands
+
+Open `/commands` (dialog 12, LIST) and `/commandtable` (dialog 14, TABLIST). Both send the same 36 rows without a header. The first 18 reproduce the visible rows in the reported menu. The remaining rows are synthetic scroll targets. Run each with translation off and then on. Compare each style against its own original.
+
+1. Check the title, buttons and **row text** independently. The reported failure translated the title and buttons while leaving the entire list in Russian. Wait for the first visible rows to settle, scroll to the end and back, then reopen. Check that the orange and green entries and the gray command captions translate.
+2. Check the SIM card and automatic vehicle locking rows. The green `[ On ]` and red `[ Off ]` indicators must stay on the correct rows. Check command spelling, brackets, colors, tab stops, long captions and the selection highlight. A row without a second field must not borrow a value from a neighbor.
+3. Select `/stats`, `/skill` and the last row `/report` on separate visits. Expect one **Dialog** log entry per selection with button 1 and zero-based row 14, 15 or 35 respectively. The fixture only records the selection. It never executes a listed command. Reopen, cancel with button 0 and immediately open the other style. Check for late rows from the previous window.
+
+Capture the top and bottom of both lists, the dialog IDs and response lines. Record any untranslated caption separately from any changed command or indicator.
 
 ## Native displays and reconnect
 
-These native display checks establish a baseline. Translation of TextDraw, GameText and classic Menu is unconfirmed in this build.
+Restart the local fixture after updating the Pawn source. An existing server keeps the old commands. No spectator mode is required by [ShowMenuForPlayer](https://open.mp/docs/scripting/functions/ShowMenuForPlayer). The [GameText style reference](https://open.mp/docs/scripting/resources/gametextstyles) lists suppression for style 0 and timing exceptions for 1 and 5. It does not guarantee simultaneous display of 3 and 4.
+
+These native display checks establish a baseline. The [offline presentation tests](glyphs.md#fixture-coverage-and-integration-limits) exercise the decoder, model and late replies. For TextDraw, check startup.log for the active font bridge, metrics and bindings. Also record the GameText and classic menu activation lines. Check each screen with translation enabled and disabled.
 
 | Screen and tasks | Action and expected result | If it fails, capture |
 | --- | --- | --- |
-| TextDraw · SAMP-20 | Use `/draw` and click the global prompt and personal score. Reopen if needed. Run `/change`, then `/hide`. Check the sprint key, TAXI line break, personal OK, click targets and complete disappearance. | Before and after images and **Global click** or **Player click** IDs. |
-| GameText and Menu · SAMP-21, 22 | Run `/game`. The two-line message should disappear after about 1.2 seconds without restarting. Open `/menu`. Check two columns and 12 items. Item 2 is disabled and Item 3 has no price. Select a row, reopen and exit. | Video, **Selected row** and **Menu exit** log entries. |
+| TextDraw · SAMP-20 | With RU→EN enabled, use `/draw` and click both fields. Reopen with `/draw`. Run `/glyph` and then `/bind`. Expect one red Tea per field where it fits, with the current sprint binding after `/bind`. Check proportional spacing above and fixed spacing below. Rebind sprint while visible and restore it afterwards. Toggle translation off and on. Run `/change`, then `/hide`. Check the sprint key, TAXI line break, personal OK, click targets and complete disappearance. | Before and after images and **Global click** or **Player click** IDs. |
+| On-screen text | Turn off only this switch. Check the original TextDraw, GameText and menu fields. Chat, dialog text and 3D labels keep their previous settings. Turn it back on and reopen settings. | Capture the switch and both states. |
+| Stock fonts | Use UTF-8 and run `/utf8` for Russian and Korean input. Check one source language at a time with English as target. Use `/latin` and EN→RU or EN→KO. A stock font without the required glyphs must keep the original English. Restore Windows-1251 and RU→EN. | Capture the native and translated views, encoding and language pair. |
+| GameText · SAMP-21 | Run `/game3` alone (red Tea, 5 s). After expiry run `/game4` alone (green Discount, 7 s). Compare to translation off. Then use `/gameglyph` and within 5 s run `/game`. The two-line replacement in style 3 lasts about 1.2 s. Check style 4 wherever the client keeps it visible. No replay or color mixing. | Record the GameText startup line, client build and video of each style, including expiry. |
+| Classic menu · SAMP-22 | Spawn normally. After closing dialogs, run `/minimenu` for Test with One and Two. Exit and use `/market` or `/menu`. Expect a server receipt. Check both columns and 12 items. Item 2 is disabled and Item 3 has no price. Check the translations for tea and discount on row index 10. Select that row, reopen and exit. | Save the receipt and **Menu 1 request** or **Menu 2 request** and the startup.log display stages even if no window appears. Screenshots before and after translation, **Selected row** and **Menu exit** log entries. |
 | Reset · SAMP-5, 27, 28, 29 | With chat and settings visible, Alt+Tab out and back. Change resolution and return. Reopen a language list and a dialog. Check the cursor, scrolling, text and one copy of each surface. | Resolution before and after, display mode, video and startup.log. |
 | Reconnect · SAMP-7, 8, 19 | Leave A during a burst. On B choose a different server language and encoding, then change your language to a third language. Return to A. Its Russian and Windows-1251 settings should return with the new player language. Check for late rows from B. Repeat after restarting if possible. | Port order, settings on A/B/A and any stale rows. |
 | Exit · SAMP-5, 24 | Close GTA normally. Check that its translation workers exit. Stop the fixture terminals with Enter. | Time to exit and remaining runtime process names and paths. |
@@ -53,7 +68,7 @@ Send the build hash, task number, steps, expected and actual behavior, and the i
 
 ## Evidence limits
 
-The [fixture](../tests/loopback/translator.pwn) compiled, bound only to 127.0.0.1 on port 17777 and released that port. No player connected. The [automated checks](VALIDATION.md) measure fixture work. Actual frame times, physical input, device resets, network delivery and other plugins require the game. The stock fixture cannot prove wrapping beyond 144 bytes in one native entry, all Unicode encodings or custom GTA font mappings. Do not join messages or bypass server limits to simulate these cases.
+The [fixture](../tests/loopback/translator.pwn) compiled, bound only to 127.0.0.1 on port 17777 and released that port. No player connected. The [automated checks](VALIDATION.md) measure fixture work. Actual frame times, physical input, device resets, network delivery and other plugins require the game. The stock fixture cannot prove all Unicode encodings or custom GTA font mappings. Do not join messages or bypass server limits to simulate these cases.
 
 ## Room adapter checks
 
