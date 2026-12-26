@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="338" height="26" viewBox="0 0 338 26" fill="none" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" font-family="Arial, sans-serif" font-size="12" font-weight="bold" text-anchor="middle">
+  <g transform="translate(0 0)">
+    <rect x=".5" y=".5" width="89" height="25" rx="12.5" fill="#272434" stroke="#494259"/>
+    <circle cx="16" cy="13" r="4" fill="#68e2b9"/>
+    <text x="54" y="17.4" fill="#ebe7f7">Офлайн</text>
+  </g>
+  <g transform="translate(97 0)">
+    <rect x=".5" y=".5" width="87" height="25" rx="12.5" fill="#272434" stroke="#494259"/>
+    <path d="M11 8h10v10H11zM14 6v2m4-2v2m-4 10v2m4-2v2M9 11h2m-2 4h2m10-4h2m-2 4h2M14 11h4v4h-4z" stroke="#bea7ff"/>
+    <text x="53" y="17.4" fill="#ebe7f7">На CPU</text>
+  </g>
+  <g transform="translate(192 0)">
+    <rect x=".5" y=".5" width="145" height="25" rx="12.5" fill="#272434" stroke="#494259"/>
+    <path d="M9 8h14v9H9zM12 19h6m2-8v3" stroke="#bea7ff"/><circle cx="14" cy="12.5" r="2" stroke="#bea7ff"/>
+    <text x="82" y="17.4" fill="#ebe7f7">GPU по желанию</text>
+  </g>
+</svg>

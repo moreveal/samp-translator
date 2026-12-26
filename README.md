@@ -4,11 +4,13 @@
 
 # SAMP Translator 2.0
 
-Talk to players on foreign-language servers without leaving the game.
+<img src="docs/features.svg" alt="Offline, Runs on CPU, Optional GPU">
 
-![Version 2.0](https://img.shields.io/badge/Version%202.0-6853A6?style=for-the-badge) ![Offline](https://img.shields.io/badge/Offline-343B52?style=for-the-badge) ![Windows](https://img.shields.io/badge/Windows-243F64?style=for-the-badge) ![Rust](https://img.shields.io/badge/Rust-35333D?style=for-the-badge&logo=rust&logoColor=white)
+Translate chat and dialogs in place. Preview messages before sending.<br>Download a model once, then translate offline without an API key.
 
-[Getting started](#getting-started) · [Support the project](https://godonate.ru/s/moreveal)
+<a href="#getting-started"><img src="docs/start.svg" alt="Getting started"></a>&nbsp;&nbsp;<a href="https://godonate.ru/s/moreveal"><img src="docs/support.svg" alt="Support the project"></a>
+
+Open settings &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd>
 
 <img src="docs/chat.gif" alt="Live chat translation and the original message on hover" width="960">
 

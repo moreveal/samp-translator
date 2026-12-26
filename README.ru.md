@@ -4,11 +4,13 @@
 
 # SAMP Translator 2.0
 
-Общайся с игроками на иноязычных серверах, не выходя из игры.
+<img src="docs/features.ru.svg" alt="Офлайн, На CPU, GPU по желанию">
 
-![Версия 2.0](https://img.shields.io/badge/%D0%92%D0%B5%D1%80%D1%81%D0%B8%D1%8F%202.0-6853A6?style=for-the-badge) ![Офлайн](https://img.shields.io/badge/%D0%9E%D1%84%D0%BB%D0%B0%D0%B9%D0%BD-343B52?style=for-the-badge) ![Windows](https://img.shields.io/badge/Windows-243F64?style=for-the-badge) ![Rust](https://img.shields.io/badge/Rust-35333D?style=for-the-badge&logo=rust&logoColor=white)
+Переводи чат и диалоги прямо в игре. Проверяй перевод перед отправкой.<br>Скачай модель один раз и переводи без интернета и API-ключа.
 
-[Как начать](#как-начать) · [Поддержать проект](https://godonate.ru/s/moreveal)
+<a href="#как-начать"><img src="docs/start.ru.svg" alt="Как начать"></a>&nbsp;&nbsp;<a href="https://godonate.ru/s/moreveal"><img src="docs/support.ru.svg" alt="Поддержать проект"></a>
+
+Открыть настройки &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd>
 
 <img src="docs/chat.gif" alt="Перевод во время набора и оригинал сообщения при наведении" width="960">
 

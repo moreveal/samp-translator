@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="208" height="42" viewBox="0 0 208 42">
+  <rect x=".5" y=".5" width="207" height="41" rx="10" fill="#231e32" stroke="#60445f"/>
+  <path fill="#ff789f" d="M26 29C23 26 17 22 17 18a5 5 0 0 1 9-3 5 5 0 0 1 9 3c0 4-6 8-9 11Z"/>
+  <text x="116" y="26" text-anchor="middle" fill="#fff" font-family="Arial, sans-serif" font-weight="bold" font-size="15">Поддержать проект</text>
+</svg>
