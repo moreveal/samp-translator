@@ -1,0 +1,6 @@
+# Only the adapted font table is third-party data. Keep the Rust logic and tests visible.
+crates/samp-text/src/glyphs/rustext/rows.rs linguist-vendored
+
+# These headers and inline definitions are compiled as C++17.
+crates/asi/native/*.h linguist-language=C++
+crates/asi/native/*.inl linguist-language=C++

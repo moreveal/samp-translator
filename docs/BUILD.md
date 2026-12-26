@@ -2,6 +2,16 @@
 
 Use Windows x64, PowerShell 7, Rust stable MSVC, Visual Studio with x86 and x64 C++ tools, a Windows SDK, curl.exe, tar.exe and DirectX 9 with d3dx9_25.dll.
 
+## Source checkout
+
+    git clone https://github.com/moreveal/samp-translator.git
+    cd samp-translator
+    git submodule update --init --depth 1 third_party/imgui
+
+For an existing checkout, repeat the last command after pulling. GitHub source archives omit submodule contents. Once initialized, the x86 build reads Dear ImGui from disk. Player installations use the release ZIP and need no Git checkout.
+
+The [Dear ImGui](https://github.com/ocornut/imgui/tree/cb16be3a3fc1f9cd146ae24d52b615f8a05fa93d) submodule pins v1.90.9. Its core and DirectX 9 backend match the previously bundled sources. Keep the pin and MIT notice in THIRD-PARTY.txt in sync when upgrading. Run the DX9 fixture after changing the pin. The [rustext mapping](../crates/samp-text/src/glyphs/rustext/rows.rs) stays in the text crate because it adapts upstream C++ data to Rust. Only this table is marked as vendored.
+
 ## Client matrix
 
 Supply your own legally obtained client libraries under target/clients. Each subdirectory must contain samp.dll. The repository and release archives exclude these libraries.

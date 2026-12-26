@@ -56,11 +56,19 @@ fn main() {
     routes(&out);
     println!("cargo:rerun-if-changed=native");
     if env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "x86" {
+        let imgui = PathBuf::from("../../third_party/imgui");
+        let backends = imgui.join("backends");
+        assert!(
+            imgui.join("imgui.cpp").is_file() && backends.join("imgui_impl_dx9.cpp").is_file(),
+            "Dear ImGui is missing. Run git submodule update --init --depth 1 third_party/imgui from the repository root."
+        );
+        println!("cargo:rerun-if-changed={}", imgui.display());
         verify_clients();
         let mut build = cc::Build::new();
         build
             .cpp(true)
-            .include("native/imgui")
+            .include(&imgui)
+            .include(&backends)
             .include(&out)
             .flag("/std:c++17")
             .flag("/utf-8")
@@ -69,16 +77,11 @@ fn main() {
             .define("IMGUI_DISABLE_DEMO_WINDOWS", None)
             .define("IMGUI_DISABLE_DEBUG_TOOLS", None)
             .define("IMGUI_DISABLE_OBSOLETE_FUNCTIONS", None);
-        for f in [
-            "imgui",
-            "imgui_draw",
-            "imgui_widgets",
-            "imgui_tables",
-            "imgui_impl_dx9",
-        ] {
-            build.file(format!("native/imgui/{f}.cpp"));
+        for f in ["imgui", "imgui_draw", "imgui_widgets", "imgui_tables"] {
+            build.file(imgui.join(format!("{f}.cpp")));
         }
         build
+            .file(backends.join("imgui_impl_dx9.cpp"))
             .file("native/chat.cpp")
             .file("native/input.cpp")
             .file("native/demo.cpp")

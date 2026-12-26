@@ -1,5 +1,8 @@
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
+if (!(Test-Path third_party/imgui/imgui.cpp) -or !(Test-Path third_party/imgui/backends/imgui_impl_dx9.cpp)) {
+    throw 'Dear ImGui is missing. Run git submodule update --init --depth 1 third_party/imgui from the repository root.'
+}
 if(!$env:SAMP_CLIENTS){$env:SAMP_CLIENTS=(Resolve-Path target/clients).Path}
 . ./build-gpu.ps1
 function Invoke-CargoChecked {
