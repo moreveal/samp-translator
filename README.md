@@ -4,48 +4,108 @@
 
 # SAMP Translator 2.0
 
-Translate chat and dialogs in place. Preview messages before sending.<br>Download a model once, then translate offline without an API key.
+**Read chat in your language. Preview your reply right below the chat box.**
+
+Choose a translation service, connect your own OpenAI-compatible API<br>
+or translate offline on your CPU or NVIDIA GPU.
 
 <a href="https://github.com/moreveal/samp-translator/releases/download/v2.0.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.0-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.0"></a>&nbsp; <a href="#getting-started"><img src="https://img.shields.io/badge/Quick%20start-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Quick start"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
 
-Open settings &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd> &nbsp; · &nbsp; Close settings &nbsp; <kbd>Esc</kbd>
+[Online & API](#online-and-api) · [Translation modes](#translation-modes) · [Controls](#controls) · [Compatibility](#compatibility)
 
 <img src="docs/chat.webp" alt="Live chat translation and the original message on hover" width="960">
 
 </div>
 
-## What it does
+## Online and API
 
-- Translates chat, dialogs, speech bubbles and 3D text in place, preserving supported color tags and layout.
-- Shows the original while a translation is loading. Hover over a chat line to read the original again.
-- Previews outgoing translations before sending, so you can edit the result or send your own text unchanged.
-- Improves text display across encodings. Translation can be disabled independently.
+**Already have an API you like?** Choose **OpenAI Compatible** and enter your server URL and model. Providers beyond the ones below can work too. The endpoint needs to accept non-streaming OpenAI Chat Completions requests and return a supported response format. Online translation requires no model download.
 
-Fast and Quality run locally without API keys, Python, MoonLoader or SAMPFUNCS. Online is optional and may cost money.
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openai.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openai.png" width="34" height="34" alt=""></picture><br><strong>OpenAI</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepseek-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepseek-color.png" width="34" height="34" alt=""></picture><br><strong>DeepSeek</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/gemini-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/gemini-color.png" width="34" height="34" alt=""></picture><br><strong>Gemini</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openrouter-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openrouter-color.png" width="34" height="34" alt=""></picture><br><strong>OpenRouter</strong></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/groq.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/groq.png" width="34" height="34" alt=""></picture><br><strong>Groq</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/qwen-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/qwen-color.png" width="34" height="34" alt=""></picture><br><strong>Qwen</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/ollama.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/ollama.png" width="34" height="34" alt=""></picture><br><strong>Ollama</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/lmstudio.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/lmstudio.png" width="34" height="34" alt=""></picture><br><strong>LM Studio</strong></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepl-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepl-color.png" width="34" height="34" alt=""></picture><br><strong>DeepL</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/google-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/google-color.png" width="34" height="34" alt=""></picture><br><strong>Google Translate</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/yandex.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/yandex.png" width="34" height="34" alt=""></picture><br><strong>Yandex</strong></td>
+    <td align="center" width="25%"><img src="https://raw.githubusercontent.com/LibreTranslate/LibreTranslate/main/libretranslate/static/icon.svg" width="34" height="34" alt=""><br><strong>LibreTranslate</strong></td>
+  </tr>
+</table>
+</div>
 
-## Choose your translation mode
+**Want to start without a key?** Choose **YandexFree**. It needs neither a key nor a model ID. Availability depends on your network. You can also connect **Yandex Cloud**, **DeepL Free / Pro**, **Google Translate** or your own **LibreTranslate** server directly.
 
-| Fast | Quality |
-| :--- | :--- |
-| Firefox Translations on CPU | MADLAD-400 3B on NVIDIA GPU |
-| Lightweight, intended for most PCs | Optional model for better translation quality |
-| RU → EN pack: ~31 MiB | ~3.55 GB download; allow 5 GB storage and 4 GiB VRAM |
+### Connect your own API
 
-If the NVIDIA download fails, open **Trouble installing automatically?** in **Translation mode**. Copy the PowerShell command, close the game and run it in PowerShell. Restart the game and choose **NVIDIA GPU**.
+1. Press **Ctrl + Alt + T** and open **Translation mode → Add service**. For online-only use, set up your service before enabling translation.
+2. Pick a preset or **OpenAI Compatible**. For a custom server, enter the base URL, such as `https://api.example.com/v1`. The plugin appends `/chat/completions` for you.
+3. Enter a key if required. Pick a model from the list or type its ID. Click **Test translation**, then **Save connection**.
+4. Choose the connection for incoming messages, outgoing text or both.
 
-**Online · API** uses a provider or your own compatible server without downloading a model. Choose a service and enter its key and model ID as needed. Set incoming and outgoing defaults in **Translation mode**. Use the gear beside each switch to choose a translator and local fallback for that item. The eye icon in the header controls original text on hover. Selected external services receive the text and may bill you. [Setup and local test coverage](docs/ONLINE.md).
+<details>
+<summary><strong>Connection screen, local server URLs and model checks</strong></summary>
 
-Switch modes in the game. [Model details and benchmarks](docs/MODELS.md)
+<p align="center"><img src="docs/connection.png" width="600" alt="OpenAI Compatible connection settings in the translation menu"></p>
+
+| Server | Base URL |
+| --- | --- |
+| OpenAI | `https://api.openai.com/v1` |
+| Ollama on your PC | `http://127.0.0.1:11434/v1` |
+| LM Studio on your PC | `http://127.0.0.1:1234/v1` |
+
+Remote endpoints require HTTPS. The refresh icon checks whether the server responds. Run a test translation to check the key and selected model. Duplicate a saved connection to try a second model on the same server.
+
+[Response formats, limits and troubleshooting](docs/ONLINE.md)
+
+</details>
+
+> [!IMPORTANT]
+> External services receive the text you route to them, including drafts. Providers may charge for requests, including test translations. Choose a local model to keep text on your PC.
+
+## Translation modes
+
+**Read chat with one translator and reply with another.** For example, keep incoming chat on the CPU, use an online model for your replies and leave dialog replies untranslated. The gear beside each of the eight switches lets you choose a translator and set local fallback for that item.
+
+| Mode | When to use it | What you need |
+| --- | --- | --- |
+| **Online · API** | You already have a favorite model or translation service | A service connection. Some providers require a key |
+| **CPU · Firefox Translations** | You want to translate offline after setup | About 31 MiB for RU → EN. Replies may need a second language pack |
+| **NVIDIA GPU · MADLAD-400 3B** | You want a larger model running on your PC | About 3.55 GB to download, 5 GB of disk space and at least 4 GiB of VRAM |
+
+If the service is unavailable, local fallback tries an installed model. If translation fails, the original stays visible and your draft stays unsent.
 
 ## Getting started
 
-1. Close GTA and remove duplicate copies of the translator.
-2. Copy `SAMPTranslator.asi` from the 2.0 release package into the directory used by your existing ASI loader.
-3. Launch the game, press **Ctrl + Alt + T**, choose both languages and the server encoding, then enable translation.
+1. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip), close GTA and remove older copies of the translator.
+2. Put one copy of `SAMPTranslator.asi` in your ASI loader’s folder, usually beside `gta_sa.exe` or in `scripts`.
+3. Launch the game and press **Ctrl + Alt + T**. Check the server language, your language and the server encoding. Choose a mode and enable translation.
 
-Internet is needed for model downloads and remote services. The game, ASI loader and model weights are not bundled. See the [build guide](docs/BUILD.md) for the 2.0 build.
+The game, ASI loader and models are separate downloads. Local translation runs without an API key, Python, MoonLoader or SAMPFUNCS. [Model setup and NVIDIA download help](INSTALL.md)
 
-**Enter** sends the translated draft; **Alt + Enter** sends the original. The arrow beside a completed draft lets you edit it. [Full player guide](docs/USAGE.md)
+## Controls
+
+| Action | How to do it |
+| --- | --- |
+| Open or close settings | Press **Ctrl + Alt + T** to open the menu. Release **Esc** to close it |
+| Read the original | Hover over a chat line. The eye icon toggles this feature |
+| Send the translation | Press **Enter**. If translation is still in progress, the plugin waits for the final result |
+| Edit the translation | Click **↑** beside the completed draft, edit the text and press **Enter** |
+| Send the field unchanged | Press **Alt + Enter** |
+
+Chat, dialogs, speech bubbles and 3D labels translate in place. The original stays visible while you wait. You can enable dialog replies separately. Password fields are excluded and slash commands pass through unchanged.
+
+[Player guide](docs/USAGE.md) · [Models and benchmarks](docs/MODELS.md)
 
 ## Compatibility
 
@@ -54,3 +114,5 @@ Targets **SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1**. All four have fixture check
 [Validation status](docs/VALIDATION.md) · [Report an issue](https://github.com/moreveal/samp-translator/issues)
 
 <sub>[Build & test](docs/BUILD.md) · [Benchmarks](bench/GPU.md) · [Third-party notices](THIRD-PARTY.txt)</sub>
+
+<sub>[Lobe Icons](https://github.com/lobehub/lobe-icons) · [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate)</sub>

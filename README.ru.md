@@ -4,48 +4,108 @@
 
 # SAMP Translator 2.0
 
-Переводи чат и диалоги прямо в игре. Проверяй перевод перед отправкой.<br>Скачай модель один раз и переводи без интернета и API-ключа.
+**Читай чат на своём языке. Проверяй перевод ответа прямо под строкой ввода.**
+
+Выбирай готовый сервис, подключай свой API с поддержкой OpenAI Chat Completions<br>
+или переводи офлайн на CPU или NVIDIA GPU.
 
 <a href="https://github.com/moreveal/samp-translator/releases/download/v2.0.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.0-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.0"></a>&nbsp; <a href="#как-начать"><img src="https://img.shields.io/badge/%D0%9A%D0%B0%D0%BA%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Как начать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
 
-Открыть настройки &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd> &nbsp; · &nbsp; Закрыть настройки &nbsp; <kbd>Esc</kbd>
+[Онлайн и API](#онлайн-и-api) · [Режимы перевода](#режимы-перевода) · [Управление](#управление) · [Совместимость](#совместимость)
 
 <img src="docs/chat.webp" alt="Перевод во время набора и оригинал сообщения при наведении" width="960">
 
 </div>
 
-## Возможности
+## Онлайн и API
 
-- Переводит чат, диалоги, текст над игроками и 3D-текст прямо в игре, сохраняя поддерживаемые цветовые теги и структуру текста.
-- Показывает оригинал, пока идёт перевод. Наведи курсор на строку чата, чтобы снова увидеть исходный текст.
-- Показывает перевод исходящего сообщения до отправки: его можно отредактировать или отправить свой текст без изменений.
-- Улучшает отображение текста в разных кодировках. Перевод можно отключить отдельно.
+**Уже пользуешься своим API?** Выбери **OpenAI Compatible** и укажи адрес сервера и модель. Подойдёт и провайдер, которого нет в списке ниже, если он поддерживает запросы OpenAI Chat Completions без стриминга и возвращает ответ в нужном формате. Скачивать модель для онлайн-перевода не нужно.
 
-Быстрый и качественный режимы работают локально без API-ключей, Python, MoonLoader и SAMPFUNCS. Онлайн-перевод подключается по желанию и может быть платным.
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openai.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openai.png" width="34" height="34" alt=""></picture><br><strong>OpenAI</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepseek-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepseek-color.png" width="34" height="34" alt=""></picture><br><strong>DeepSeek</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/gemini-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/gemini-color.png" width="34" height="34" alt=""></picture><br><strong>Gemini</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openrouter-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openrouter-color.png" width="34" height="34" alt=""></picture><br><strong>OpenRouter</strong></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/groq.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/groq.png" width="34" height="34" alt=""></picture><br><strong>Groq</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/qwen-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/qwen-color.png" width="34" height="34" alt=""></picture><br><strong>Qwen</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/ollama.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/ollama.png" width="34" height="34" alt=""></picture><br><strong>Ollama</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/lmstudio.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/lmstudio.png" width="34" height="34" alt=""></picture><br><strong>LM Studio</strong></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepl-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepl-color.png" width="34" height="34" alt=""></picture><br><strong>DeepL</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/google-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/google-color.png" width="34" height="34" alt=""></picture><br><strong>Google Translate</strong></td>
+    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/yandex.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/yandex.png" width="34" height="34" alt=""></picture><br><strong>Yandex</strong></td>
+    <td align="center" width="25%"><img src="https://raw.githubusercontent.com/LibreTranslate/LibreTranslate/main/libretranslate/static/icon.svg" width="34" height="34" alt=""><br><strong>LibreTranslate</strong></td>
+  </tr>
+</table>
+</div>
 
-## Выбор режима
+**Хочешь начать без ключа?** Выбери **YandexFree**. Для него не нужны ни API-ключ, ни название модели. Доступность зависит от сети. Напрямую можно подключить и **Yandex Cloud**, **DeepL Free / Pro**, **Google Translate** или свой **LibreTranslate**.
 
-| Быстрый | Качественный |
-| :--- | :--- |
-| Firefox Translations на CPU | MADLAD-400 3B на NVIDIA GPU |
-| Лёгкий режим для большинства ПК | Дополнительная модель для более качественного перевода |
-| Пакет RU → EN: ~31 МиБ | Загрузка ~3,55 ГБ; нужно 5 ГБ диска и 4 ГиБ VRAM |
+### Как подключить свой API
 
-Если модель NVIDIA не скачивается, откройте «Режим перевода» → «Проблемы с автоматической установкой?». Скопируйте команду, закройте игру и выполните её в PowerShell. Снова запустите игру и выберите видеокарту NVIDIA.
+1. Нажми **Ctrl + Alt + T** и открой **Режим перевода → Добавить сервис**. Если планируешь переводить только онлайн, настрой сервис до включения перевода.
+2. Выбери готовый сервис или **OpenAI Compatible**. Для своего сервера укажи базовый URL, например `https://api.example.com/v1`. Плагин сам добавит `/chat/completions`.
+3. Введи ключ, если он нужен. Выбери модель из списка или впиши её ID. Нажми **Проверить перевод**, затем **Сохранить подключение**.
+4. Выбери это подключение для входящих сообщений, исходящих или сразу для обоих направлений.
 
-**Онлайн · API** работает без загрузки моделей. Выбери сервис или свой совместимый сервер, при необходимости укажи ключ и модель. В разделе «Режим перевода» выберите переводчики для входящих и исходящих сообщений. Нажмите шестерёнку рядом с переключателем, чтобы отдельно выбрать переводчик и локальный резерв для этого пункта. Значок глаза в шапке включает показ оригинала при наведении. Выбранные внешние сервисы получают текст и могут списывать деньги. [Настройка и локальные проверки (EN)](docs/ONLINE.md).
+<details>
+<summary><strong>Форма подключения, адреса локальных серверов и проверка модели</strong></summary>
 
-Переключай режимы прямо в игре. [Подробнее о моделях и тестах](docs/MODELS.md)
+<p align="center"><img src="docs/connection.png" width="600" alt="Настройка OpenAI Compatible в меню перевода"></p>
+
+| Сервер | Базовый URL |
+| --- | --- |
+| OpenAI | `https://api.openai.com/v1` |
+| Ollama на твоём ПК | `http://127.0.0.1:11434/v1` |
+| LM Studio на твоём ПК | `http://127.0.0.1:1234/v1` |
+
+Для удалённого сервера нужен HTTPS. Значок обновления проверяет доступность сервера. Чтобы проверить ключ и выбранную модель, запусти тестовый перевод. Для второй модели на том же сервере можно создать копию подключения.
+
+[Форматы ответов, лимиты и диагностика (EN)](docs/ONLINE.md)
+
+</details>
+
+> [!IMPORTANT]
+> Внешний сервис получает текст, который ты направляешь ему на перевод, включая черновики. Провайдер может брать плату за запросы, в том числе тестовые. Чтобы текст оставался на компьютере, выбери локальную модель.
+
+## Режимы перевода
+
+**Можно читать чат через один переводчик, а отвечать через другой.** Например, оставь входящий чат на CPU, подключи онлайн-модель для своих ответов в чате и отключи перевод ответов в диалогах. Шестерёнка рядом с каждым из восьми переключателей позволяет выбрать переводчик и включить локальный резерв отдельно для этого пункта.
+
+| Режим | Когда выбрать | Что понадобится |
+| --- | --- | --- |
+| **Онлайн · API** | У тебя есть любимая модель или сервис перевода | Подключение к сервису. Для некоторых нужен ключ |
+| **CPU · Firefox Translations** | Хочешь переводить офлайн после загрузки модели | Около 31 МиБ для RU → EN. Для ответов может понадобиться обратный языковой пакет |
+| **NVIDIA GPU · MADLAD-400 3B** | Хочешь использовать более крупную модель на своём ПК | Загрузка около 3,55 ГБ, 5 ГБ на диске и от 4 ГиБ видеопамяти |
+
+Если сервис недоступен, локальный резерв попробует перевести текст установленной моделью. Если перевод получить не удалось, ты увидишь оригинал, а черновик останется неотправленным.
 
 ## Как начать
 
-1. Закрой GTA и убери дублирующиеся копии переводчика.
-2. Скопируй `SAMPTranslator.asi` из релизного пакета 2.0 в каталог, из которого твой ASI-загрузчик загружает плагины.
-3. Запусти игру, нажми **Ctrl + Alt + T**, выбери языки и кодировку сервера, затем включи перевод.
+1. [Скачай SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip), закрой GTA и убери старые копии переводчика.
+2. Положи один файл `SAMPTranslator.asi` в папку своего ASI-загрузчика, обычно рядом с `gta_sa.exe` или в `scripts`.
+3. Запусти игру и нажми **Ctrl + Alt + T**. Проверь поля **Язык сервера**, **Ваш язык** и **Кодировка сервера**. Выбери режим и включи перевод.
 
-Интернет нужен для загрузки моделей и работы с внешними сервисами. Игра, ASI-загрузчик и веса моделей не входят в пакет. Для сборки версии 2.0 смотри [инструкцию по сборке](docs/BUILD.md).
+В архив не входят игра, ASI-загрузчик и модели. Для локального перевода не нужны API-ключ, Python, MoonLoader или SAMPFUNCS. [Установка моделей и помощь с загрузкой NVIDIA (EN)](INSTALL.md)
 
-**Enter** отправляет переведённое сообщение, **Alt + Enter** — оригинал. Стрелка рядом с готовым переводом позволяет его отредактировать. [Подробное руководство (EN)](docs/USAGE.md)
+## Управление
+
+| Действие | Как это сделать |
+| --- | --- |
+| Открыть или закрыть настройки | **Ctrl + Alt + T** открывает меню. Отпусти **Esc**, чтобы закрыть его |
+| Посмотреть оригинал | Наведи курсор на строку чата. Показ оригинала переключается значком глаза |
+| Отправить перевод | Нажми **Enter**. Если перевод ещё готовится, плагин дождётся окончательного варианта |
+| Исправить перевод | Нажми **↑** рядом с готовым черновиком, отредактируй текст и нажми **Enter** |
+| Отправить текст как есть | Нажми **Alt + Enter** |
+
+Чат, диалоги, текст над игроками и 3D-метки переводятся прямо в игре. Пока перевод готовится, на экране остаётся оригинал. **Ответы в диалоги** включаются отдельно. Пароли исключены из перевода, команды со слешем отправляются без изменений.
+
+[Руководство игрока (EN)](docs/USAGE.md) · [Модели и замеры (EN)](docs/MODELS.md)
 
 ## Совместимость
 
@@ -54,3 +114,5 @@
 [Статус проверки](docs/VALIDATION.md) · [Сообщить о проблеме](https://github.com/moreveal/samp-translator/issues)
 
 <sub>[Сборка и тестирование](docs/BUILD.md) · [Бенчмарки](bench/GPU.md) · [Сторонние лицензии](THIRD-PARTY.txt)</sub>
+
+<sub>[Lobe Icons](https://github.com/lobehub/lobe-icons) · [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate)</sub>
