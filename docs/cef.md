@@ -6,11 +6,40 @@ launcher compatibility depends on its CEF implementation.
 
 The common DOM component owns text-node identity, revisions, document
 generation, bounded batches, retries, mutation observation and conditional
-restoration. It excludes form controls, editing regions and invisible
-nodes before transmission. It never writes HTML or input values.
-The current implementation handles the main document and ordinary text
-nodes. Nested frames, closed shadow roots, canvas text and text represented
-only by images remain outside the verified coverage.
+restoration. Visible text, search, email, URL, telephone, number and textarea
+controls expose only their placeholder attribute. Password fields, password
+and one-time-code autocomplete hints, editable regions and hidden nodes
+are excluded. The bridge never reads or writes input values. A placeholder
+update invalidates an earlier reply. Disable restores only owned changes.
+Both transports discover nested iframe and frame documents on each
+one-second sweep. They share the top-level bridge and node ID space.
+Only documents accessible via contentDocument participate. A detached
+or navigated frame cannot receive stale replies. The traversal covers up
+to 32 documents per browser including the main document. The internal
+mailbox is excluded. Cross-origin or sandbox-restricted documents, shadow
+roots, canvas text and images remain outside this path.
+
+Pages can replace a label on every timer tick. While a request is pending,
+replacement nodes in the same frame can share it for up to five seconds
+if their source text matches exactly. The bridge tracks up to 256 such
+requests and checks each target's revision, source and visibility before
+applying the result. A new node can still receive the answer after the
+original node disappears.
+
+The top-level document and its accessible frames share up to 256 exact
+final answers per translation epoch. Each source and answer together
+must fit in 2048 UTF-16 code units to enter this cache. Restoring the
+same source or recreating a label can reuse its answer immediately.
+Writes are limited to 128 per 16 ms to bound feedback from page scripts.
+Disabling translation, changing the epoch or navigating the top-level
+document discards this cache. The bridge no longer writes a diagnostic log.
+
+Run `python tests/check-cef-frames.py` from the repository root with Chrome
+installed to exercise both simulated transports. The fixture checks one
+request across 14 replacements before the first reply and one request
+including the initial translation across six subsequent redraws. It counts
+bridge requests. Model execution and live client rendering require separate
+checks.
 
 The in-process transport discovers CEF interfaces in loaded modules,
 verifies the selected ABI without changing it and posts work to the CEF
@@ -56,10 +85,23 @@ Source text remains session-scoped.
 ## Bounded bootstrap installation
 
 The first integrated Arizona run rejected the 4668-character bootstrap
-with "parse deadline". Installation now uses ten independently parsed,
+with "parse deadline". External installation uses independently parsed,
 idempotent commands. The configured command-size test enforces at most
 1024 bytes per command. Missing stages can be retried on the next pass.
 No runtime eval or changes to host validation are used.
+
+In-process CEF installs the same script in one UI poll. Both transports
+prioritize ready replies over periodic installation. In-process messages
+carry up to 32 nodes per batch. A mailbox acknowledgement releases the
+next batch immediately for scheduling. External requests retain the
+eight-node limit. Document, revision and epoch checks apply per reply.
+A bootstrap can remove the previous mailbox while the UI thread still
+sees its frame. Skip the mailbox lookup on that poll. A missing read
+callback triggers a retry after ten mailbox polls. The callback remains
+bound to its browser until every outstanding read has returned. A page
+that removes the mailbox triggers recreation on the next sweep.
+The Chromium fixture simulates ready answers to isolate transport time.
+Its timings exclude actual inference, the game and native thread scheduling.
 
 External-host pages first send an empty local handshake. Source text is
 released only after the ASI acknowledges the same document and epoch.

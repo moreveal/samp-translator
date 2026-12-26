@@ -133,9 +133,6 @@ unsafe fn execute(frame: usize, script: &str) {
 }
 unsafe extern "stdcall" fn received(visitor: *mut Visitor, text: *const Text) {
     unsafe {
-        (*(visitor as *mut OwnedVisitor))
-            .busy
-            .store(false, Ordering::Release);
         if readable(text as usize, mem::size_of::<Text>()) {
             let len = (*text).len;
             let data = (*text).data;
@@ -165,13 +162,44 @@ unsafe extern "stdcall" fn received(visitor: *mut Visitor, text: *const Text) {
                 }
             }
         }
-        // This visitor is heap-owned and ref-counted below.
+        // Release ownership only after the callback's last browser access.
+        (*visitor.cast::<OwnedVisitor>()).reads.complete();
     }
 }
 #[repr(C)]
 struct OwnedVisitor {
     interface: Visitor,
-    busy: AtomicBool,
+    reads: ReadState,
+}
+
+// CEF may discard a read when the frame disappears. Retry after ten
+// mailbox polls, but never lend an outstanding callback to another browser.
+#[derive(Default)]
+struct ReadState {
+    age: AtomicU32,
+    outstanding: AtomicU32,
+}
+impl ReadState {
+    fn begin(&self) -> bool {
+        let age = self.age.fetch_add(1, Ordering::AcqRel);
+        if (1..10).contains(&age) {
+            return false;
+        }
+        if age >= 10 {
+            self.age.store(1, Ordering::Release);
+        }
+        self.outstanding.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+
+    fn complete(&self) {
+        self.age.store(0, Ordering::Release);
+        self.outstanding.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn idle(&self) -> bool {
+        self.outstanding.load(Ordering::Acquire) == 0
+    }
 }
 static VISITORS: LazyLock<Mutex<Vec<(u32, usize)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 unsafe fn visitor(browser: u32) -> Option<*mut OwnedVisitor> {
@@ -183,7 +211,7 @@ unsafe fn visitor(browser: u32) -> Option<*mut OwnedVisitor> {
         let known = KNOWN.lock().ok()?;
         for (previous, address) in visitors.iter_mut() {
             let pointer = *address as *mut OwnedVisitor;
-            if !known.contains(previous) && !unsafe { (*pointer).busy.load(Ordering::Acquire) } {
+            if !known.contains(previous) && unsafe { (*pointer).reads.idle() } {
                 *previous = browser;
                 unsafe {
                     (*pointer).interface.browser = browser;
@@ -201,7 +229,7 @@ unsafe fn visitor(browser: u32) -> Option<*mut OwnedVisitor> {
             visit: received,
             browser,
         },
-        busy: AtomicBool::new(false),
+        reads: ReadState::default(),
     }));
     visitors.push((browser, pointer as usize));
     Some(pointer)
@@ -213,6 +241,16 @@ unsafe extern "stdcall" fn poll(_: usize) {
             return;
         };
         let mut ids = KNOWN.lock().unwrap().clone();
+        // Revisit early IDs while the full scan progresses. The first
+        // sweep can pass them before the launcher creates its UI.
+        static ROUND: AtomicU32 = AtomicU32::new(0);
+        let round = ROUND.fetch_add(1, Ordering::Relaxed);
+        let start = 1 + (round % 8) * 4;
+        for id in start..start + 4 {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
         for _ in 0..32 {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             if id > 8192 {
@@ -226,8 +264,12 @@ unsafe extern "stdcall" fn poll(_: usize) {
         for id in ids {
             let browser = (api.lookup)(id as i32);
             if browser == 0 {
-                KNOWN.lock().unwrap().retain(|v| *v != id);
-                super::closed(id | 0x80000000);
+                let mut known = KNOWN.lock().unwrap();
+                if let Some(index) = known.iter().position(|v| *v == id) {
+                    known.swap_remove(index);
+                    drop(known);
+                    super::closed(id | 0x80000000);
+                }
                 continue;
             }
             if !readable(browser, 104) || ptr::read(browser as *const usize) != 104 {
@@ -250,8 +292,15 @@ unsafe extern "stdcall" fn poll(_: usize) {
                 unref(browser);
                 continue;
             }
-            if let Some(script) = super::script_for(id | 0x80000000, false, &api.bridge) {
-                execute(main, &script);
+            if let Some(command) = super::script_for(id | 0x80000000, false, &api.bridge) {
+                execute(main, &command.js);
+                // The bootstrap may remove the very frame that a same-poll
+                // lookup would still return. Resolve it on the next UI task.
+                if command.bootstrap {
+                    unref(main);
+                    unref(browser);
+                    continue;
+                }
             }
             if let Some(function) = method(browser, 88) {
                 let wide: Vec<_> = api.bridge.encode_utf16().collect();
@@ -266,7 +315,7 @@ unsafe extern "stdcall" fn poll(_: usize) {
                 if mailbox != 0 {
                     if let Some(function) = method(mailbox, 64) {
                         if let Some(visitor) = visitor(id) {
-                            if !(*visitor).busy.swap(true, Ordering::AcqRel) {
+                            if (*visitor).reads.begin() {
                                 let get: unsafe extern "stdcall" fn(usize, *mut Visitor) =
                                     mem::transmute(function);
                                 get(mailbox, visitor.cast());
@@ -360,5 +409,27 @@ pub(super) unsafe fn start() {
         if thread != 0 {
             CloseHandle(thread);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discarded_mailbox_read_recovers_without_reassigning_late_callback() {
+        let reads = ReadState::default();
+        assert!(reads.begin());
+        for _ in 0..9 {
+            assert!(!reads.begin());
+        }
+        assert!(reads.begin());
+        reads.complete();
+        assert!(!reads.idle());
+        assert!(reads.begin());
+        reads.complete();
+        reads.complete();
+        assert!(reads.idle());
+        assert!(reads.begin());
+        reads.complete();
     }
 }

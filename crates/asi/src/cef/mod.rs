@@ -69,9 +69,14 @@ fn closed(browser: u32) {
     }
 }
 fn script(browser: u32) -> Option<String> {
-    script_for(browser, true, "")
+    script_for(browser, true, "").map(|command| command.js)
 }
-fn script_for(browser: u32, external: bool, bridge: &str) -> Option<String> {
+struct Command {
+    js: String,
+    bootstrap: bool,
+}
+
+fn script_for(browser: u32, external: bool, bridge: &str) -> Option<Command> {
     let mut hub = HUB.try_lock().ok()?;
     let enabled = hub.enabled;
     let epoch = hub.epoch;
@@ -84,26 +89,53 @@ fn script_for(browser: u32, external: bool, bridge: &str) -> Option<String> {
         last: Instant::now() - Duration::from_secs(2),
         replies: VecDeque::new(),
     });
-    let stages = &*DOM_STAGES;
-    if entry.stage > 0 || entry.last.elapsed() >= Duration::from_secs(1) {
-        let command = stages.get(entry.stage)?;
-        entry.stage += 1;
-        if entry.stage == stages.len() {
-            entry.stage = 0;
-            entry.last = Instant::now();
+    let bootstrap = entry.replies.is_empty();
+    next_command(entry, enabled, epoch, external, bridge).map(|js| Command { js, bootstrap })
+}
+
+fn next_command(
+    entry: &mut Browser,
+    enabled: bool,
+    epoch: u32,
+    external: bool,
+    bridge: &str,
+) -> Option<String> {
+    // Replies are already bound to the document, epoch and node revision.
+    // Do not block them behind another periodic bootstrap.
+    if !entry.replies.is_empty() {
+        let mut command = String::new();
+        let limit = if external { 1024 } else { 32768 };
+        for _ in 0..32 {
+            let Some(reply) = entry.replies.front() else {
+                break;
+            };
+            let call = format!("window[Symbol.for('samp.translator.dom.v1')]?.apply({reply});");
+            if !command.is_empty() && command.len() + call.len() > limit {
+                break;
+            }
+            command.push_str(&call);
+            entry.replies.pop_front();
         }
-        return Some(
-            command.replace(
-                "__CEF_CONFIG__",
-                &json!({"enabled":enabled,"epoch":epoch,"external":external,"bridge":bridge})
-                    .to_string(),
-            ),
-        );
+        return Some(command);
     }
-    let reply = entry.replies.pop_front()?;
-    Some(format!(
-        "window[Symbol.for('samp.translator.dom.v1')]?.apply({reply});"
-    ))
+    if entry.stage == 0 && entry.last.elapsed() < Duration::from_secs(1) {
+        return None;
+    }
+    let config =
+        json!({"enabled":enabled,"epoch":epoch,"external":external,"bridge":bridge}).to_string();
+    // The external host has a per-command parser deadline. In-process CEF
+    // executes standard JS directly and can install all stages in one poll.
+    if !external {
+        entry.last = Instant::now();
+        return Some(include_str!("dom.js").replace("__CEF_CONFIG__", &config));
+    }
+    let command = DOM_STAGES.get(entry.stage)?;
+    entry.stage += 1;
+    if entry.stage == DOM_STAGES.len() {
+        entry.stage = 0;
+        entry.last = Instant::now();
+    }
+    Some(command.replace("__CEF_CONFIG__", &config))
 }
 fn receive(owner: usize, payload: &str) -> bool {
     if payload.len() > 32768 {
@@ -131,7 +163,7 @@ fn receive_browser(browser: u32, payload: &str) -> bool {
     let Some(document) = value["document"].as_str().filter(|v| v.len() <= 128) else {
         return false;
     };
-    let Some(nodes) = value["nodes"].as_array().filter(|v| v.len() <= 8) else {
+    let Some(nodes) = value["nodes"].as_array().filter(|v| v.len() <= 32) else {
         return false;
     };
     let Ok(mut hub) = HUB.lock() else {
@@ -262,11 +294,37 @@ mod tests {
     #[test]
     fn bootstrap_commands_stay_small_after_configuration() {
         let config=json!({"enabled":true,"epoch":u32::MAX,"external":false,"bridge":"samp-translator-4294967295"}).to_string();
-        assert_eq!(DOM_STAGES.len(), 10);
+        assert_eq!(DOM_STAGES.len(), 17);
         for stage in DOM_STAGES.iter() {
             assert!(stage.replace("__CEF_CONFIG__", &config).len() <= 1024);
         }
     }
+    #[test]
+    fn ready_replies_bypass_bootstrap_and_drain_in_batches() {
+        let mut entry = Browser {
+            stage: 0,
+            document: String::new(),
+            last: Instant::now() - Duration::from_secs(2),
+            replies: (0..29)
+                .map(|id| json!({"id":id,"text":"Label","epoch":7,"revision":1,"document":"test"}))
+                .collect(),
+        };
+        let batch = next_command(&mut entry, true, 7, false, "test").unwrap();
+        assert_eq!(batch.matches("?.apply(").count(), 29);
+        assert!(entry.replies.is_empty());
+        let bootstrap = next_command(&mut entry, true, 7, false, "test").unwrap();
+        assert!(bootstrap.contains("s.ready=true"));
+        assert!(!bootstrap.contains("__CEF_CONFIG__"));
+        entry.stage = 2;
+        entry.replies = (0..29).map(|id| json!({"id":id,"text":"Label"})).collect();
+        while !entry.replies.is_empty() {
+            let command = next_command(&mut entry, true, 7, true, "").unwrap();
+            assert!(command.len() <= 1024);
+            assert!(command.contains("?.apply("));
+            assert_eq!(entry.stage, 2);
+        }
+    }
+
     #[test]
     fn rejects_old_documents_and_disabled_admission() {
         let browser = 77u32;
