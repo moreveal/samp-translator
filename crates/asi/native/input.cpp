@@ -5,7 +5,8 @@
 extern "C" void chat_event(unsigned);
 extern "C" unsigned translation_epoch();
 extern "C" void cancel_draft();
-extern "C" unsigned online_delay();
+extern "C" bool online_outgoing(bool);
+extern "C" bool outgoing_preview(const char *, unsigned, bool);
 extern "C" bool outgoing_route(const char *, unsigned, bool);
 extern "C" int outgoing_result(char *, unsigned);
 extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr);
@@ -111,7 +112,7 @@ struct Draft {
     std::string source, translated;
     int mode = 0, page = 0, state = 0;
     ULONGLONG started = 0, enterUntil = 0;
-    bool queued = false, receiving = false;
+    bool queued = false, receiving = false, finalRequested = false, editWhenReady = false;
     std::string errorValue;
     int error = 0;
 };
@@ -150,7 +151,7 @@ const char *__fastcall getText(void *edit, void *) {
     return readText(edit);
 }
 #include "outgoing_rpc.inl"
-void request(const Field &field, const Frame &f, const std::string &value, bool enter) {
+void request(const Field &field, const Frame &f, const std::string &value, bool enter, bool edit = false) {
     cancelPendingReply();
     auto now = GetTickCount64();
     if (draft.epoch != translation_epoch() || !(draft.field == field) || draft.page != f.page || draft.mode != f.mode) {
@@ -171,6 +172,17 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
         draft.page = f.page;
         draft.mode = f.mode;
     }
+    if (enter)
+        draft.editWhenReady = false;
+    if ((enter || edit) && draft.state != 3 && !draft.finalRequested && online_outgoing(field.dialog)) {
+        if (draft.queued)
+            cancel_draft();
+        draft.finalRequested = true;
+        draft.editWhenReady = edit;
+        draft.queued = draft.receiving = false;
+        draft.state = 1;
+        draft.started = now;
+    }
     if (enter && draft.state < 0) {
         draft.state = 1;
         draft.queued = false;
@@ -185,9 +197,9 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
         draft.enterUntil = 0;
         return;
     }
-    const auto delay = online_delay();
-    if (!draft.queued && (enter || now - draft.started >= (delay ? delay : (value.back() == ' ' ? 0 : 65)))) {
-        draft.queued = outgoing_route(value.data(), unsigned(value.size()), field.dialog);
+    if (!draft.queued && (draft.finalRequested || enter || now - draft.started >= (value.back() == ' ' ? 0 : 65))) {
+        auto enqueue = draft.finalRequested ? outgoing_route : outgoing_preview;
+        draft.queued = enqueue(value.data(), unsigned(value.size()), field.dialog);
     }
     if (draft.queued) {
         char text[4096]{};
@@ -200,12 +212,15 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
             }
         } else if (r) {
             draft.translated = text;
-            draft.state = r > 0 ? 2 : -1;
+            // Without an installed preview model, keep both explicit actions available.
+            draft.state = r > 0 || (!draft.finalRequested && online_outgoing(field.dialog)) ? 2 : -1;
             draft.started = now;
         }
     }
 }
 void submit(const Field &field, const Frame &f, const std::string &value) {
+    if (draft.state == 2 && !draft.finalRequested && online_outgoing(field.dialog))
+        return;
     if (draft.epoch != translation_epoch() || (draft.state != 2 && draft.state != 3))
         return;
     if (field.dialog && (!(f.flags & 512) || (f.flags & 16) || !f.mode ||
@@ -692,6 +707,26 @@ bool __fastcall captureReply(void *client, void *, int *id, RpcStream *stream,
     return receiver.valid;
 }
 }
+extern "C" bool st_check_online_draft(bool dialog, bool edit) {
+    clear();
+    Frame frame{};
+    frame.mode = 1;
+    Field field{};
+    field.dialog = dialog;
+    request(field, frame, "Ready ", false);
+    const auto revision = draft_revision();
+    bool ok = draft.queued && !draft.finalRequested;
+    request(field, frame, "Ready ", !edit, edit);
+    const auto finalRevision = draft_revision();
+    ok = ok && draft.queued && draft.finalRequested && revision != finalRevision &&
+         draft.editWhenReady == edit && bool(draft.enterUntil) != edit;
+    request(field, frame, "Ready ", !edit);
+    ok = ok && draft_revision() == finalRevision;
+    request(field, frame, "Changed ", false);
+    ok = ok && draft.queued && !draft.finalRequested && !draft.enterUntil && !draft.editWhenReady;
+    clear();
+    return ok;
+}
 extern "C" bool st_check_delayed_reply(unsigned step) {
     Frame frame;
     frame.mode = 1;
@@ -860,8 +895,10 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
             return;
     }
     // Keep the draft visible, but never complete a queued send behind settings.
-    if (settings && !settingsVisible.load())
+    if (settings && !settingsVisible.load()) {
         draft.enterUntil = 0;
+        draft.editWhenReady = false;
+    }
     auto field = active(f.flags);
     if (focused && field.edit && !field.dialog)
         chat_event(1u << 23);
@@ -878,6 +915,11 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
     }
     request(field, f, value, false);
     auto now = GetTickCount64();
+    if (draft.editWhenReady && draft.state == 2) {
+        draft.editWhenReady = false;
+        editDraft();
+        return;
+    }
     if (draft.enterUntil && draft.state == 2 && now <= draft.enterUntil) {
         submit(field, f, value);
         return;
@@ -923,6 +965,12 @@ void editDraft() {
     if (!f || draft.epoch != translation_epoch() || draft.page != f->page || draft.mode != f->mode || (f->flags & 16) || draft.state != 2 ||
         !(active(f->flags) == draft.field) || draft.field.value() != draft.source)
         return;
+    if (!draft.finalRequested && online_outgoing(draft.field.dialog)) {
+        auto field = draft.field;
+        auto source = draft.source;
+        request(field, *f, source, false, true);
+        return;
+    }
     if (draft.field.hosted()) {
         if (room::set && room::event) {
             room::edit = draft.translated;

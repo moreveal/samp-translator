@@ -1,5 +1,5 @@
 struct OnlineForm {
-    unsigned incoming, outgoing, backup, preview, tokens, format, completion;
+    unsigned incoming, outgoing, backup, tokens, format, completion;
     char url[512], key[1024], model[256];
 };
 extern "C" bool online_form(unsigned, OnlineForm *, unsigned);

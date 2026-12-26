@@ -930,6 +930,7 @@ void draftBar(float scaleX, float scaleY, float scale) {
         hint.state == -2
             ? tr("Ответ слишком длинный для этого диалога", "Reply does not fit", "Відповідь не вміщується")
         : hint.state < 0 ? tr("Не удалось перевести", "Translation unavailable", "Не вдалося перекласти")
+        : hint.state == 2 && hint.text.empty() ? tr("Enter — перевести и отправить", "Enter to translate and send", "Enter — перекласти й надіслати")
         : hint.state == 3 && hint.text.empty() ? tr("Продолжение", "Next part", "Продовження")
                                                : hint.text.c_str();
     bool animated = (hint.state == 1 || hint.state == 2) && !hint.text.empty();

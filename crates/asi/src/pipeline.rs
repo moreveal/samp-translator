@@ -127,6 +127,15 @@ impl Output {
         Some(out)
     }
 }
+// Typing must bypass both remote route selection and any previously selected worker.
+pub fn local_draft(doc: &Document, service: &mut Service, source: u8) -> Output {
+    if service.remote.is_some() || service.local_unavailable {
+        return Output::Failed;
+    }
+    service.selected = 0;
+    render_with(doc, service, source, true, None)
+}
+
 pub fn render(doc: &Document, engine: &mut impl Engine, source: u8, live: bool) -> Output {
     engine.surface(if live && source == 0 { 64 } else { source });
     render_with(doc, engine, source, live, None)

@@ -18,7 +18,9 @@ The worker calls Chat Completions without streaming. In the connection form, set
 
 Incoming messages on the same path can share a request. The plugin collects up to eight short messages for 12 ms and sends a full batch immediately. It reduces the batch size for longer messages or smaller output budgets. The token limit applies to the whole response. A large backlog clears faster, though the first message in a batch waits for the entire response.
 
-Connections with the same endpoint and key share four concurrent translation requests. Background work can use up to three, leaving room for a draft. Online previews wait for a 275 ms typing pause and skip batching. Pressing Enter skips the pause. Shorter pauses can generate more billable previews.
+Connections with the same endpoint and key share four concurrent translation requests. Background work can use up to three, leaving room for a final reply.
+
+While typing in chat or a dialog, only an installed local model can preview the text. A pause never starts a provider request. Without a local model, the editor still accepts **Enter** to translate and send or **↑** to translate for editing. An explicit dialog submission also requests the final translation. **Alt+Enter** sends the current field unchanged. Local fallback controls delivery after a service failure independently of preview availability. The provider can phrase the final translation differently. Editing the source invalidates any pending action.
 
 All Chat Completions models start with `reasoning_effort` set to `none`. If an HTTP 400 or 422 error explicitly rejects the field or value, the worker retries once without it, letting the provider choose its default. This applies to single translations and batches. Some servers silently ignore the setting. See [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 

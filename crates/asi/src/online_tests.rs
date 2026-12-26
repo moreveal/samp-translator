@@ -146,7 +146,6 @@ fn only_effective_routes_invalidate_their_direction() {
         assert_eq!(new.changes(old), changed);
     };
     let mut next = cfg.clone();
-    next.preview = !cfg.preview;
     next.profiles[3].key = "unselected".into();
     next.saved.push(3);
     next.paths[0] = 2;
@@ -270,7 +269,21 @@ fn unchanged_keyless_connection_is_saved_once() {
 }
 
 #[test]
-fn saving_preview_keeps_the_active_route_and_usage() {
+fn editor_requests_online_only_on_explicit_actions() {
+    unsafe extern "C" {
+        fn st_check_online_draft(dialog: bool, edit: bool) -> bool;
+    }
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let previous = ONLINE_OUT.swap(192, Relaxed);
+    let ok = [false, true].into_iter().all(|dialog| {
+        [false, true].into_iter().all(|edit| unsafe { st_check_online_draft(dialog, edit) })
+    });
+    ONLINE_OUT.store(previous, Relaxed);
+    assert!(ok);
+}
+
+#[test]
+fn saving_unused_profile_keeps_the_active_route_and_usage() {
     let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
     let mut cfg = Settings {
         output: 10,
@@ -282,7 +295,6 @@ fn saving_preview_keeps_the_active_route_and_usage() {
         mode: 1,
         initialized: true,
     };
-    cfg.preview = false;
     cfg.profiles[3].model = "unused".into();
     let old = {
         let mut st = STATE.lock().unwrap();
@@ -292,13 +304,13 @@ fn saving_preview_keeps_the_active_route_and_usage() {
         st.stats[10].tokens = 123;
         old
     };
-    let delay = online_delay();
+    let previous = ONLINE_OUT.load(Relaxed);
     let changes = session.tick(Path::new("."), 1);
-    let updated = DELAY.swap(delay, Relaxed);
+    let updated = ONLINE_OUT.swap(previous, Relaxed);
     let saved = std::mem::replace(&mut *STATE.lock().unwrap(), old);
     PATH_CONTEXT.with(|c| *c.borrow_mut() = None);
     assert_eq!(changes, Changes::default());
-    assert_eq!(updated, u32::MAX);
+    assert_eq!(updated, 192);
     assert_eq!(saved.stats[10].tokens, 123);
     assert_eq!(session.cfg.profiles[3].model, "unused");
 }
@@ -333,6 +345,7 @@ fn paths_inherit_types_and_keep_one_local_family() {
     };
     assert!(!session.enabled(false));
     assert!(session.enabled(true));
+    assert!(session.owner(true) == Owner::Installed);
     cfg.local_backup[6] = true;
     let session = Session {
         cfg,
@@ -412,4 +425,36 @@ fn per_path_api_and_local_fallback() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!local.paths.contains_key(&2));
+
+    // A typing pause must never reach the provider, even after a previous final.
+    for source in [64, 128] {
+        let (profile, task) = endpoint("Итог", 200);
+        let mut cfg = Settings { output: 10, local_backup: [false; 8], ..Default::default() };
+        cfg.profiles[10] = profile;
+        PATH_CONTEXT.with(|c| *c.borrow_mut() = Some((std::rc::Rc::new(cfg), root.clone(), 1)));
+        let began = Instant::now();
+        loop {
+            assert!(local.poll() && began.elapsed() < Duration::from_secs(20));
+            match crate::pipeline::local_draft(&doc, &mut local, source) {
+                Output::Pending | Output::Preview(_) => std::thread::sleep(Duration::from_millis(5)),
+                output => {
+                    assert!(output.tagged(0xffffff).unwrap().contains("аэропорт"));
+                    break;
+                }
+            }
+        }
+        assert!(!local.paths.contains_key(&source));
+        let final_doc = Document::new(b"Ready", Page::Utf8, &[]).unwrap();
+        loop {
+            assert!(local.poll() && began.elapsed() < Duration::from_secs(20));
+            if let Some(text) = render(&final_doc, &mut local, source, true).tagged(0xffffff) {
+                assert_eq!(text, "Итог");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(task.join().unwrap(), "Ready");
+        assert!(crate::pipeline::local_draft(&doc, &mut local, source)
+            .tagged(0xffffff).unwrap().contains("аэропорт"));
+    }
 }

@@ -71,7 +71,7 @@ Remote endpoints require HTTPS. The refresh icon checks whether the server respo
 </details>
 
 > [!IMPORTANT]
-> External services receive the text you route to them, including drafts. Providers may charge for requests, including test translations. Choose a local model to keep text on your PC.
+> Typing stays on your PC. An installed model previews your reply. With an online translator, **Enter** requests the final translation and sends it. **↑** requests it for editing. The wording may differ from the preview. Providers may charge for translations and connection tests.
 
 ## Translation modes
 

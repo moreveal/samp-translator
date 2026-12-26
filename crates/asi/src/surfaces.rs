@@ -109,6 +109,7 @@ struct Queue {
     ready_order: VecDeque<(Surface, Arc<[u8]>)>,
     outgoing: Option<String>,
     outgoing_path:u8,
+    local_preview: bool,
     reply: Option<String>,
     preview: Option<String>,
 }
@@ -503,13 +504,17 @@ fn local_page() -> Option<Page> {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn outgoing_route(text:*const u8,n:u32,dialog:bool)->bool{
- unsafe{enqueue_outgoing(text,n,dialog)}
+ unsafe { enqueue_outgoing(text, n, dialog, false) }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn outgoing_preview(text: *const u8, n: u32, dialog: bool) -> bool {
+    unsafe { enqueue_outgoing(text, n, dialog, true) }
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn outgoing(text:*const u8,n:u32)->bool{
- unsafe{enqueue_outgoing(text,n,false)}
+ unsafe { enqueue_outgoing(text, n, false, false) }
 }
-unsafe fn enqueue_outgoing(text:*const u8,n:u32,dialog:bool)->bool{
+unsafe fn enqueue_outgoing(text: *const u8, n: u32, dialog: bool, local_preview: bool) -> bool {
     if text.is_null() || n == 0 || n > 1024 {
         return false;
     }
@@ -527,7 +532,8 @@ unsafe fn enqueue_outgoing(text:*const u8,n:u32,dialog:bool)->bool{
         return false;
     };
     q.revision = DRAFT.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-    q.outgoing_path=if dialog{128}else{64};
+    q.outgoing_path = if dialog { 128 } else { 64 };
+    q.local_preview = local_preview;
     q.outgoing = Some(value.to_string());
     q.reply = None;
     q.preview = None;
@@ -646,7 +652,7 @@ pub fn tick(
     }) {
         *reverse = None;
     }
-    let (draft, task, revision, epoch, draft_epoch, path) = {
+    let (draft, task, revision, epoch, draft_epoch, path, local_preview) = {
         let Ok(mut q) = QUEUE.lock() else {
             return;
         };
@@ -665,7 +671,7 @@ pub fn tick(
             }
             q.front_work()
         });
-        (q.outgoing.clone(), task, q.revision, translation_epoch(), outgoing_epoch(), q.outgoing_path)
+        (q.outgoing.clone(), task, q.revision, translation_epoch(), outgoing_epoch(), q.outgoing_path, q.local_preview)
     };
     if draft.is_none() && reverse.as_mut().is_some_and(|r| !r.service.poll()) {
         *reverse = None;
@@ -687,7 +693,12 @@ pub fn tick(
                 return Some(String::new());
             }
             let doc = Document::new(value.as_bytes(), Page::Utf8, &[]).ok()?;
-            let result = match render(&doc, &mut rev.service, path, true) {
+            let output = if local_preview {
+                crate::pipeline::local_draft(&doc, &mut rev.service, path)
+            } else {
+                render(&doc, &mut rev.service, path, true)
+            };
+            let result = match output {
                 Output::Pending => return None,
                 Output::Preview(v) => {
                     partial = v;

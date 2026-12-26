@@ -20,7 +20,6 @@ struct Settings {
     input: usize,
     output: usize,
     backup: usize,
-    preview: bool,
     profiles: Vec<Profile>,
     #[serde(default)]
     saved: Vec<usize>,
@@ -48,7 +47,6 @@ impl Default for Settings {
             input: 0,
             output: 0,
             backup: 0,
-            preview: true,
             profiles: (0..BASE.len()).map(Profile::preset).collect(),
         }
     }
@@ -234,13 +232,13 @@ pub fn preview_path(render: impl FnOnce() -> i32) -> i32 {
     result
 }
 
-static DELAY: AtomicU32 = AtomicU32::new(0);
+static ONLINE_OUT: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
-extern "C" fn online_delay() -> u32 {
-    DELAY.load(Relaxed)
+extern "C" fn online_outgoing(dialog: bool) -> bool {
+    ONLINE_OUT.load(Relaxed) & (if dialog { 128 } else { 64 }) != 0
 }
 pub fn outgoing_enabled() -> bool {
-    online_delay() != 0
+    ONLINE_OUT.load(Relaxed) != 0
 }
 pub fn observe(id: usize, r: &Reply) {
     let mut state = STATE.lock().unwrap();
@@ -261,7 +259,6 @@ pub struct Form {
     input: u32,
     output: u32,
     backup: u32,
-    preview: u32,
     tokens: u32,
     format: u32,
     completion: u32,
@@ -295,7 +292,6 @@ unsafe extern "C" fn online_form(id: u32, data: *mut Form, action: u32) -> bool 
         f.input = s.input as _;
         f.output = s.output as _;
         f.backup = s.backup as _;
-        f.preview = s.preview as _;
         f.tokens = p.tokens;
         f.format = p.format as _;
         f.completion = p.completion_limit as _;
@@ -318,7 +314,6 @@ unsafe extern "C" fn online_form(id: u32, data: *mut Form, action: u32) -> bool 
     if matches!(action, 1 | 6 | 7 | 8) {
         let mut next = s.clone();
 
-        next.preview = f.preview != 0;
         let url = read(&f.url);
         let key = read(&f.key);
         if p.url != url && !key.is_empty() && key == p.key {
@@ -469,26 +464,17 @@ impl Session {
             path,
             ..Default::default()
         };
-        let mut session = Self {
+        let session = Self {
             cfg: settings,
             checks: vec![],
             mode: 0,
             initialized: false,
         };
-        session.delay();
+        session.publish_routes();
         session
     }
-    fn delay(&mut self) {
-        DELAY.store(
-            if self.cfg.selected(6) == 0 && self.cfg.selected(7) == 0 {
-                0
-            } else if self.cfg.preview {
-                275
-            } else {
-                u32::MAX
-            },
-            Relaxed,
-        )
+    fn publish_routes(&self) {
+        ONLINE_OUT.store(u32::from(!self.local_paths().0 & 192), Relaxed);
     }
     pub fn enabled(&self, out: bool) -> bool {
         let start = if out { 6 } else { 0 };
@@ -502,7 +488,11 @@ impl Session {
     }
 
     pub fn owner(&self, out: bool) -> Owner {
-        if self.cfg.local_gpu || self.enabled(out) {
+        // Fully online outgoing routes have no GPU worker. Preview with an
+        // installed CPU model without enabling downloads or delivery fallback.
+        if out && self.enabled(true) {
+            Owner::Installed
+        } else if self.cfg.local_gpu || self.enabled(out) {
             Owner::Network
         } else if self.local_paths().0 & (if out { 192 } else { 63 }) != 0 {
             Owner::Cpu
@@ -566,7 +556,7 @@ impl Session {
                 crate::accelerator::model_action(if st.settings.local_gpu { 1 } else { 3 });
             }
             self.cfg = st.settings.clone();
-            self.delay();
+            self.publish_routes();
             let path = st.path.clone();
             drop(st);
             let saved = path.and_then(|path| {

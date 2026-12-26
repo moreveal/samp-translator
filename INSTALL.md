@@ -10,7 +10,7 @@ Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windo
 3. Launch SA-MP and press **Ctrl + Alt + T**. Turn on **Enable translation**. You can also use `/translate` when the command is available.
 4. Choose the server language and your language. Open the server encoding list to compare the same chat message in each encoding. Many Russian servers use Windows-1251. Changes apply immediately.
 
-To use an API without a model download, select **Translation mode → Add service** before enabling translation. Save the service and model in the connection hub, then select that connection for incoming or outgoing text. Use the gear beside a translation switch to override its default or change local fallback for that item. New profiles start with fallback enabled. Selected services receive text and may charge you for drafts, messages and test translations. The refresh icon checks the network without sending player text. Choose **On this PC** for local translation.
+To use an API without a model download, select **Translation mode → Add service** before enabling translation. Save the service and model in the connection hub, then select that connection for incoming or outgoing text. Use the gear beside a translation switch to override its default or change local fallback for that item. New profiles start with fallback enabled. Selected services receive text you request for translation and may charge for translations and connection tests. The refresh icon checks the network without sending player text. Choose **On this PC** for local translation.
 
 The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
 
@@ -30,8 +30,8 @@ In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD transl
 ## In game
 
 - Use the eye icon in the header to control whether hovering over a line shows its original text. The translator leaves chat history intact.
-- Enable outgoing chat translation to preview a translation below the input. Wait for the final translation and press **Enter** to send. Pressing Enter early can send it as soon as it is ready. **Alt + Enter** sends exactly what you typed. Slash commands pass through unchanged.
-- Click the up arrow to edit a completed translation in the input. Press Enter to send your edits without translating them again.
+- With outgoing translation enabled, an installed local model previews your text as you type. If you use an online service, **Enter** requests the final translation and sends it. It may differ from the preview. **Alt + Enter** sends exactly what you typed. Slash commands pass through unchanged.
+- Click the up arrow to request the final translation for editing. Press **Enter** to send your edits without translating them again. Both actions work without a local preview.
 - Enable dialog replies separately. Password fields are excluded. Use Enter if another plugin handles the confirmation button.
 - Server limits still apply. Confirm each part of a long outgoing message separately. The mod avoids replacing unsupported characters with question marks.
 
