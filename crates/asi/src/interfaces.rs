@@ -58,6 +58,29 @@ fn code_offset(sections: &[Section], rva: usize) -> Option<usize> {
     })
 }
 
+// RakClient::RPC(BitStream*) has two relocated globals and a relative call.
+pub(crate) fn rpc_entry(code: &[u8]) -> bool {
+    code.len() >= 98
+        && code.starts_with(b"\x8b\x81\x56\xf5\xff\xff\x85\xc0\x56\x75\x06\x32\xc0\x5e\xc2\x18\x00\x8b\x15")
+        && code[23..28] == [0x6a, 0, 0x52, 0x8b, 0x15]
+        && code[32..40] == [0x52, 0x8b, 0x54, 0x24, 0x28, 0x52, 0x6a, 0]
+        && code[83..90] == [0x81, 0xc1, 0x22, 0xf2, 0xff, 0xff, 0xe8]
+        && code[94..98] == [0x5e, 0xc2, 0x18, 0]
+}
+
+fn rpc_site(bytes: &[u8], sections: &[Section]) -> Option<usize> {
+    let mut found = None;
+    for s in sections.iter().filter(|s| s.flags & 0x20000000 != 0) {
+        let code = bytes.get(s.offset..)?.get(..s.raw.min(s.size))?;
+        for (i, window) in code.windows(98).enumerate() {
+            if rpc_entry(window) && found.replace(s.start + i).is_some() {
+                return None;
+            }
+        }
+    }
+    found
+}
+
 fn resolve(bytes: &[u8], sections: &[Section], mut p: Profile) -> Option<Profile> {
     for address in p.globals.into_iter().chain([p.net.0]) {
         if !sections.iter().any(|s| {
@@ -73,6 +96,7 @@ fn resolve(bytes: &[u8], sections: &[Section], mut p: Profile) -> Option<Profile
             *rva = 0;
         }
     }
+    p.rpc = rpc_site(bytes, sections).unwrap_or_default();
     let m = &mut p.methods;
     // Require a frame path, resource lifecycle and cursor control. Optional
     // callbacks can be missing without disabling unrelated surfaces.
@@ -117,6 +141,15 @@ mod tests {
             let mut bytes = std::fs::read(root.join(p.id).join("samp.dll")).unwrap();
             let (_, sections) = sections(&bytes).unwrap();
             assert_eq!(identify(&bytes).unwrap().methods, p.methods);
+            let rpc = identify(&bytes).unwrap().rpc;
+            assert_ne!(rpc, 0);
+            let start = code_offset(&sections, rpc).unwrap();
+            let mut changed = bytes.clone();
+            changed.copy_within(start..start + 98, start + 128);
+            assert_eq!(identify(&changed).unwrap().rpc, 0);
+            changed[start] ^= 1;
+            changed[start + 128] ^= 1;
+            assert_eq!(identify(&changed).unwrap().rpc, 0);
             let pe = number(&bytes, 60).unwrap();
             bytes[pe + 88] ^= 1;
             bytes[pe + 40] ^= 1;

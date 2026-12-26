@@ -790,6 +790,23 @@ fn publish(result: Output, task: Work) -> bool {
     QUEUE.lock().is_ok_and(|mut q| q.deliver(task, ready) && valid)
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn decode_reply(page: u32, raw: *const u8, len: u32, out: *mut u8) -> u32 {
+    let Some(&(codec, _)) = crate::view::PAGES.get(page as usize) else {
+        return 0;
+    };
+    if raw.is_null() || out.is_null() || !(1..=128).contains(&len) {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+    let Ok(value) = codec.decode(bytes) else { return 0 };
+    if value.len() > 512 || codec.encode_chat(&value, 128).as_deref().ok() != Some(bytes) {
+        return 0;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()) };
+    value.len() as u32
+}
+
 /// One native submit consumes only the first part. The rest stays editable.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn encode_draft(

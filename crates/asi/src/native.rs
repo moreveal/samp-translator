@@ -75,6 +75,7 @@ struct Message {
 }
 unsafe extern "C" {
     fn st_profile(methods: *const usize, globals: *const usize);
+    fn st_install_rpc(target: *mut c_void, slot: usize, offset: usize) -> bool;
     fn st_input(process: *mut c_void, read: *mut c_void, close: *mut c_void, cursor: *mut c_void);
     fn st_callback(index: u32) -> *mut c_void;
     fn st_bind(module: HMODULE, entry: *mut c_void, draw: *mut c_void, lost: *mut c_void);
@@ -241,6 +242,24 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
                 log += unsafe { crate::menu_bridge::install(module as usize) };
                 log += unsafe { crate::hud::install(module as usize) };
             }
+            let address = module as usize + profile.rpc;
+            let offset = match profile.id {
+                "R1" => 969,
+                "R5" => 0,
+                "R3" | "DL" => 44,
+                _ => usize::MAX,
+            };
+            let rpc = profile.rpc != 0
+                && crate::client::copy::<98>(address)
+                    .is_some_and(|code| crate::interfaces::rpc_entry(&code))
+                && unsafe {
+                    st_install_rpc(address as *mut c_void, module as usize + profile.net.0, offset)
+                };
+            log += if rpc {
+                "Outgoing RPC adapter active\n"
+            } else {
+                "Outgoing RPC missing, ambiguous or busy. Using editor fallback.\n"
+            };
             let room = unsafe { room_start() };
             log += &format!("Chat room capabilities: {room:#x}\n");
             let world = unsafe { world_text_start() };
@@ -562,7 +581,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     "translated draw after display change",
                     "outgoing translated submit",
                     "outgoing original submit",
-                    "client read submit bytes",
+                    "client consumed outgoing text",
                     "Enter handled from message queue",
                     "original drawn at EndScene",
                     "language list received wheel input",
@@ -976,6 +995,13 @@ unsafe extern "C" fn room_original(raw: *const u8, len: u32, color: u32) {
 mod tests {
     use super::*;
     #[test]
+    fn outgoing_rpc_preserves_routes_and_headers() {
+        unsafe extern "C" {
+            fn st_check_rpc() -> bool;
+        }
+        assert!(unsafe { st_check_rpc() });
+    }
+    #[test]
     fn editor_preserves_ansi_and_unicode_characters() {
         unsafe extern "C" {
             fn st_check_editor_encoding() -> bool;
@@ -1094,10 +1120,13 @@ mod tests {
                 // Standalone test process only. No DLL initialization or installed hooks.
                 let module = LoadLibraryExW(w.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
                 assert!(!module.is_null());
-                assert_eq!(
-                    Client::open(std::path::Path::new(&path)).unwrap().1.id,
-                    profile.id
-                );
+                let detected = Client::open(std::path::Path::new(&path)).unwrap().1;
+                assert_eq!(detected.id, profile.id);
+                assert_ne!(detected.rpc, 0);
+                let rpc = module as usize + detected.rpc;
+                assert!(crate::interfaces::rpc_entry(&crate::client::copy::<98>(rpc).unwrap()));
+                MinHook::create_hook(rpc as *mut c_void, st_callback(7)).unwrap();
+                MinHook::remove_hook(rpc as *mut c_void).unwrap();
                 let entry = dxut(module, profile).expect("DXUT profile");
                 if profile.id == "R3" {
                     crate::gta::check_layout(module as usize);

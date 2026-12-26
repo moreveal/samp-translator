@@ -134,18 +134,23 @@ bool nativeInput(const std::string &value) {
 // Only the original UI submit routine sees these bytes, once, on its own thread.
 struct Submit {
     void *edit;
-    char bytes[129];
+    char bytes[129]{};
+    bool packet = false, consumed = false, dialog = false;
+    unsigned id = 0, epoch = 0;
+    std::string source;
 };
 thread_local Submit *submitting = nullptr;
 const char *__fastcall getText(void *edit, void *) {
-    if (submitting && submitting->edit == edit) {
+    if (submitting && !submitting->packet && submitting->edit == edit) {
         if (inputBase)
             chat_event(512);
         return submitting->bytes;
     }
     return readText(edit);
 }
+#include "outgoing_rpc.inl"
 void request(const Field &field, const Frame &f, const std::string &value, bool enter) {
+    cancelPendingReply();
     auto now = GetTickCount64();
     if (draft.epoch != translation_epoch() || !(draft.field == field) || draft.page != f.page || draft.mode != f.mode) {
         clear();
@@ -207,6 +212,7 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
         clear();
         return;
     }
+    cancelPendingReply();
     auto text = draft.state == 3 ? value : draft.translated;
     Submit sub{field.edit};
     char rest[4096]{};
@@ -239,8 +245,17 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
         chat_event(1u << 30);
         return;
     }
+    if (rpcOriginal && n > 0) {
+        sub.packet = true;
+        sub.dialog = field.dialog;
+        sub.id = field.id;
+        sub.epoch = draft.epoch;
+        sub.source = nativeBytes(value);
+        if (sub.source.empty() || sub.source.size() > 128 || command(text))
+            n = -1;
+    }
     // Other UI handlers can read the Unicode field directly, without calling GetText.
-    if (n > 0 && (inputBase || fixtureSet) && !field.dialog && draft.state == 2) {
+    if (!sub.packet && n > 0 && (inputBase || fixtureSet) && !field.dialog && draft.state == 2) {
         if (!field.set(first) || field.value() != first) {
             if (field.value() != value)
                 field.set(value);
@@ -257,12 +272,17 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
         chat_event(draft.state == 2 ? 128 : 256);
     std::string tail(rest);
     clear();
+    auto previous = submitting;
     submitting = &sub;
     if (field.dialog)
         closeDialog(field.owner, 1);
     else
         process(field.owner);
-    submitting = nullptr;
+    submitting = previous;
+    if (sub.packet && sub.consumed)
+        chat_event(512);
+    if (sub.packet && !sub.consumed)
+        return;
     // A direct Unicode reader can close the editor without calling GetText.
     // Reopen only the same input object, never overwrite a newly active field.
     if (!field.dialog && !tail.empty() && inputBase && get<void *>(inputBase, api.input) == field.owner &&
@@ -611,6 +631,74 @@ void bindChatKeys(HWND hwnd) {
 }
 // Exercise the real window chain in the isolated test process. The owner
 // selects its decoder at message time, just like a hosted chat editor.
+extern "C" bool st_check_rpc() {
+    Submit sub{};
+    sub.packet = true;
+    sub.source = "hello";
+    memcpy(sub.bytes, "hi", 3);
+    RpcStream in, out;
+    composeRpc(in, "", 1, "hello");
+    if (replaceRpc(sub, 50, in, out) || !replaceRpc(sub, 101, in, out) ||
+        out.bits != 24 || memcmp(out.data, "\x02hi", 3) ||
+        replaceRpc(sub, 101, in, out) || memcmp(in.data + 1, "hello", 5))
+        return false;
+    sub.consumed = false;
+    composeRpc(in, "", 1, "/help");
+    if (replaceRpc(sub, 101, in, out))
+        return false;
+    sub.dialog = true;
+    sub.id = 513;
+    char header[] = {1, 2, 1, -1, -1, 5};
+    composeRpc(in, header, 6, "hello");
+    unsigned owner[16]{};
+    owner[12] = sub.id;
+    owner[11] = 3;
+    if (replyPacket(owner, in))
+        return false;
+    owner[11] = 1;
+    owner[10] = 1;
+    if (!replyPacket(owner, in))
+        return false;
+    owner[10] = 0;
+    if (!replyPacket(owner, in) || replyPacket(nullptr, in))
+        return false;
+    Frame frame;
+    frame.flags = 512;
+    frame.mode = 1;
+    PendingReply reply{};
+    reply.dialog = owner;
+    reply.mode = 1;
+    reply.deadline = 1800;
+    reply.epoch = translation_epoch();
+    memcpy(reply.header, header, 6);
+    if (!sameReply(reply, frame, owner, 1700) || sameReply(reply, frame, owner, 1801) ||
+        finishReply(reply, 2, "partial", out) != ReplyAction::Wait ||
+        finishReply(reply, 1, "/help", out) != ReplyAction::Cancel ||
+        finishReply(reply, 1, "final", out) != ReplyAction::Send ||
+        out.bits != 88 || memcmp(out.data, header, 6) || memcmp(out.data + 6, "final", 5))
+        return false;
+    ++frame.profile;
+    if (sameReply(reply, frame, owner, 1700))
+        return false;
+    --frame.profile;
+    ++owner[12];
+    if (replyPacket(owner, in) || sameReply(reply, frame, owner, 1700))
+        return false;
+    in.data[2] = 0;
+    if (replaceRpc(sub, 62, in, out))
+        return false;
+    in.data[2] = 1;
+    in.data[0] = 2;
+    if (replaceRpc(sub, 62, in, out))
+        return false;
+    in.data[0] = 1;
+    in.bits--;
+    if (replaceRpc(sub, 62, in, out))
+        return false;
+    in.bits++;
+    return replaceRpc(sub, 62, in, out) && out.bits == 64 &&
+           !memcmp(out.data, header, 5) && !memcmp(out.data + 5, "\x02hi", 3);
+}
 extern "C" bool st_check_editor_encoding() {
     if (attached)
         return false;
@@ -658,6 +746,11 @@ extern "C" bool st_check_editor_encoding() {
     return ok && !attached;
 }
 void updateDraft(const Frame &f, bool focused, bool settings) {
+    if (rpcOriginal) {
+        rpcThread = GetCurrentThreadId();
+        if (pumpReply(f, focused && !settings))
+            return;
+    }
     // Keep the draft visible, but never complete a queued send behind settings.
     if (settings && !settingsVisible.load())
         draft.enterUntil = 0;
@@ -732,6 +825,11 @@ void editDraft() {
     if (draft.field.set(draft.translated)) {
         beginEdit();
     }
+}
+extern "C" bool st_install_rpc(void *target, size_t slot, size_t offset) {
+    netSlot = slot;
+    rpcOffset = offset;
+    return st_end_scene(target, reinterpret_cast<void *>(outgoingRpc), reinterpret_cast<void **>(&rpcOriginal));
 }
 extern "C" void st_input(Process p, Read r, Close c, Cursor e) {
 

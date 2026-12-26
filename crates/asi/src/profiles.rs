@@ -5,12 +5,15 @@ pub struct Profile {
     #[allow(dead_code)] // Only build fixtures are pinned.
     pub sha256: &'static str,
     pub methods: [usize; 20],
+    #[allow(dead_code)] // Resolved from executable sections at runtime.
+    pub rpc: usize,
     pub net: (usize, usize),
     pub globals: [usize; 4],
 }
 pub static PROFILES: [Profile; 4] = [
     Profile {
         id: "R1",
+        rpc: 0,
         net: (0x21a0f8, 32),
         sha256: "7e30f3c9cd99d5e2932410f486e8139affa2dad19bd65ad9c328f6a4071943f7",
         methods: [
@@ -22,6 +25,7 @@ pub static PROFILES: [Profile; 4] = [
     },
     Profile {
         id: "R3",
+        rpc: 0,
         net: (0x26e8dc, 48),
         sha256: "9c9b2cc31a4ced6967420b1880c096b5c4e7630e227aa379be4019c21b6fddc1",
         methods: [
@@ -33,6 +37,7 @@ pub static PROFILES: [Profile; 4] = [
     },
     Profile {
         id: "R5",
+        rpc: 0,
         net: (0x26eb94, 48),
         sha256: "b72b5dbe725f81864ca3f78bc7063bda56cc05fc7188af822fa7a754432553a2",
         methods: [
@@ -44,6 +49,7 @@ pub static PROFILES: [Profile; 4] = [
     },
     Profile {
         id: "DL",
+        rpc: 0,
         net: (0x2aca24, 48),
         sha256: "bccdb297464bd382625635be25585df07a8fa6668bc0015650708e3eb4ffcd4b",
         methods: [
