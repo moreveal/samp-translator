@@ -7,16 +7,17 @@ pub enum Lane {
     History,
     Display,
     Labels,
+    Cef,
 }
 
 use Lane::*;
 
-// Three foreground, two history, two GTA and one background opportunity per
-// eight starts under saturation. An idle lane gives its turn away immediately.
-const ROTATION: [Lane; 8] = [
-    Visible, History, Display, Visible, Labels, History, Visible, Display,
+// Rotate foreground, history, GTA, label and browser work independently.
+// An idle lane gives its admission opportunity away immediately.
+const ROTATION: [Lane; 9] = [
+    Visible, History, Display, Visible, Labels, History, Visible, Display, Cef,
 ];
-const FALLBACK: [Lane; 4] = [Visible, History, Display, Labels];
+const FALLBACK: [Lane; 5] = [Visible, History, Display, Labels, Cef];
 
 #[derive(Default)]
 pub struct Scheduler {
@@ -73,6 +74,7 @@ impl Cycle<'_> {
                     self.router,
                 ),
                 Labels => crate::surfaces::labels_tick(self.page, svc),
+                Cef => crate::cef::tick(svc),
                 Display => {
                     if let (Some(worker), Some(display)) = (svc, self.display.as_deref_mut()) {
                         display.tick(self.page, self.mode, self.root, self.router, worker);
@@ -108,7 +110,7 @@ mod tests {
                 visits.push(lane);
                 visits.len() == 1
             });
-            assert_eq!(visits.len(), 4);
+            assert_eq!(visits.len(), 5);
             assert_eq!(visits[0], expected);
         }
     }

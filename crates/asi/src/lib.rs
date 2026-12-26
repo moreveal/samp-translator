@@ -1,5 +1,6 @@
 #![cfg(all(windows, target_arch = "x86"))]
 mod accelerator;
+mod cef;
 mod alignment;
 mod client;
 #[cfg(test)]
@@ -97,6 +98,7 @@ fn run() -> Option<()> {
                     );
                     return None;
                 }
+                cef::start();
                 return native::session(source, root, null_mut(), false);
             }
             std::thread::sleep(Duration::from_millis(200));

@@ -101,7 +101,7 @@ pub fn load(
         .and_then(|s| s.split_once(' '))
         .and_then(|(dst, bits)| {
             let flags = bits.parse::<u32>().ok()?;
-            (flags <= 2047
+            (flags <= 4095
                 && MODES
                     .iter()
                     .any(|m| m.0.split_once('-').is_some_and(|(_, d)| d == dst)))
@@ -232,8 +232,8 @@ mod tests {
         assert_eq!(load(Some(&dir), a, start).2 & 16, 16);
         assert!(!endpoint(&dir, address).exists());
         assert_eq!(fs::read_to_string(dir.join("player")).unwrap(), "ru 47");
-        store(&dir, a, start.0, start.1, start.2 | 1024);
-        assert_eq!(load(Some(&dir), a, start).2, start.2 | 1024);
+        store(&dir, a, start.0, start.1, start.2 | 1024 | 2048);
+        assert_eq!(load(Some(&dir), a, start).2, start.2 | 1024 | 2048);
         store(&dir, a, start.0, start.1, start.2);
         assert_eq!(load(Some(&dir), a, start), start);
         assert_eq!(load(Some(&dir), b, start).2 & 16, 16);

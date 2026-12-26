@@ -43,7 +43,7 @@ fn take_settings() -> u32 {
 #[unsafe(no_mangle)]
 extern "C" fn apply_settings(page: i32, mode: i32, flags: u32, profile: u32) {
     if (0..PAGES.len() as i32).contains(&page) && (0..MODES.len() as i32).contains(&mode) {
-        let action = 1 + ((page as u32) << 8) + mode as u32 + ((flags & 2047) << 16);
+        let action = 1 + ((page as u32) << 8) + mode as u32 + ((flags & 4095) << 16);
         let _ = ACTION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             (old >> 32 == profile as u64).then_some((profile as u64) << 32 | action as u64)
         });
@@ -426,7 +426,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         .map(|x| x.parse::<usize>().unwrap_or_default());
     let mut page = fields.next().unwrap_or_default() % PAGES.len();
     let mut mode = fields.next().unwrap_or_default() % MODES.len();
-    let mut flags = fields.next().unwrap_or(47) as u32 & 2047;
+    let mut flags = fields.next().unwrap_or(47) as u32 & 4095;
     let legacy = (page, mode, flags);
     let prefs = preferences::dir();
     let mut connection = source.connection();
@@ -442,7 +442,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         mode = 1;
         flags = 47 | 64;
     }
-    let available = AVAILABLE.load(Ordering::Acquire) | if demo { SCREEN_TEXT_OFF } else { 0 };
+    let available = AVAILABLE.load(Ordering::Acquire) | 2048 | if demo { SCREEN_TEXT_OFF } else { 0 };
     let mut last_size = 0;
     let mut recorded = 0;
     let mut recorded_display = 0;
@@ -632,6 +632,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         let use_gpu = gpu.tick(&root, mode, active, demo);
         if !demo {
             crate::gta::configure(screen_text_enabled(active, flags, available));
+            crate::cef::configure(active && flags & 2048 == 0);
         }
         if use_gpu != gpu_active {
             last = None;
@@ -836,6 +837,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     (34, "tip-en-screen.bmp"),
                     (35, "tip-uk-screen.bmp"),
                     (16, "locale.bmp"),
+                    (36, "menu-moved.bmp"),
                 ] {
                     let path: Vec<_> = root
                         .join(file)

@@ -43,10 +43,15 @@ int testSelected = -1;
 ImGuiContext *ctx = nullptr;
 IDirect3DDevice9 *device = nullptr;
 bool menu = false, enabled = false;
+ImVec2 menuOffset{}, menuMeasured{448, 400};
+bool menuDragging = false;
+int moveTest = -1;
+ImVec2 movePoint{}, moveStart{};
 int choice = 0, codec = 0, src = 0, dst = 1, locale = 0;
 unsigned options = 47;
 constexpr unsigned screenTextOff = 1024;
-constexpr unsigned optionMask = 815 | screenTextOff;
+constexpr unsigned cefTextOff = 2048;
+constexpr unsigned optionMask = 815 | screenTextOff | cefTextOff;
 
 auto accent = ImVec4(.80f, .70f, 1.f, 1);
 auto muted = ImVec4(.76f, .72f, .83f, 1);
@@ -178,7 +183,7 @@ void toggleRow(const char *label, unsigned mask, float width) {
     auto pos = GetCursorScreenPos();
     if (InvisibleButton("switch", {width, 24}))
         options ^= mask;
-    bool on = ((options ^ screenTextOff) & mask) != 0;
+    bool on = ((options ^ (screenTextOff | cefTextOff)) & mask) != 0;
     float t = ease(GetID("on"), on), hover = ease(GetID("hover"), IsItemHovered());
     auto d = GetWindowDrawList();
     float x = pos.x + width - 32, y = pos.y + 3;
@@ -357,7 +362,21 @@ void settings(const Frame &f, bool demo) {
         modelPanel();
         return;
     }
-    SetNextWindowPos({size.x * .5f - (panel ? (sideWidth() + sideGap) * .5f : 0), size.y * .5f},
+    if (menuDragging && GetIO().MouseDown[0]) {
+        menuOffset.x += GetIO().MouseDelta.x;
+        menuOffset.y += GetIO().MouseDelta.y;
+    } else {
+        menuDragging = false;
+    }
+    const float centerX = size.x * .5f - (panel ? (sideWidth() + sideGap) * .5f : 0);
+    const float expectedWidth = std::min(448.f, size.x - 10);
+    const float groupExtra = panel ? sideWidth() + sideGap : 0.f;
+    const float left = std::clamp(centerX + menuOffset.x - expectedWidth * .5f, 4.f,
+                                 std::max(4.f, size.x - expectedWidth - groupExtra - 4));
+    const float upper = std::clamp(size.y * .5f + menuOffset.y - menuMeasured.y * .5f, 4.f,
+                                  std::max(4.f, size.y - menuMeasured.y - 4));
+    menuOffset = {left + expectedWidth * .5f - centerX, upper + menuMeasured.y * .5f - size.y * .5f};
+    SetNextWindowPos({centerX + menuOffset.x, size.y * .5f + menuOffset.y},
                      ImGuiCond_Always, {.5f, .5f});
     const bool tight = size.y < 490 || (enabled && f.status != 0 && size.y < 550);
     const float pad = tight ? 13.f : 20.f;
@@ -382,6 +401,7 @@ void settings(const Frame &f, bool demo) {
                                IM_COL32(51, 30, 95, 85), IM_COL32(45, 28, 82, 70), IM_COL32(79, 45, 138, 70));
     d->AddLine({x - pad, bottom}, {x + w + pad, bottom}, IM_COL32(161, 116, 227, 75));
     const float mid = std::round((top + bottom) * .5f);
+    if (moveTest == 0) {movePoint = {x + 40, mid}; moveStart = menuOffset;}
     const float titleMid = mid - 8.f;
     d->AddRectFilled({x, mid - 13}, {x + 24, mid + 5}, lilac, 6);
     d->AddTriangleFilled({x + 4, mid + 3}, {x + 4, mid + 10}, {x + 12, mid + 3}, lilac);
@@ -420,7 +440,9 @@ void settings(const Frame &f, bool demo) {
             d->AddText({badge + inset - left, textY}, IM_COL32(221, 202, 255, 255), version);
         }
     }
-    Dummy({w - headerControls, h});
+    SetCursorScreenPos({x, top});
+    InvisibleButton("##move-settings", {w - headerControls, bottom - top});
+    menuDragging = IsItemActive() && GetIO().MouseDown[0];
     SameLine();
     SetCursorPosY(mid - GetWindowPos().y - 12);
     if (enabled)
@@ -572,6 +594,11 @@ void settings(const Frame &f, bool demo) {
             tr("Переводить текст в TextDraw, GameText и классических меню SA-MP. Если в шрифте GTA нет нужных символов, останется исходный текст.",
                "Translate text in TextDraws, GameText and classic SA-MP menus. If the GTA font lacks the required characters, the original text stays visible.",
                "Перекладати текст у TextDraw, GameText і класичних меню SA-MP. Якщо у шрифті GTA немає потрібних символів, залишиться оригінальний текст."));
+    SameLine(pad + cell + gap);
+    feature(tr("CEF-интерфейсы", "CEF interfaces", "CEF-інтерфейси"), cefTextOff, cell,
+            tr("Переводить текст веб-интерфейсов в кастомных лаунчерах. Совместимость зависит от реализации CEF: работа поддерживается не во всех сборках.",
+               "Translate text in web interfaces used by custom launchers. Compatibility depends on the CEF implementation. Support varies between game builds.",
+               "Перекладати текст вебінтерфейсів у кастомних лаунчерах. Сумісність залежить від реалізації CEF: підтримуються не всі збірки."));
     feature(tr("Показывать оригинал при наведении", "Show original when hovering over chat",
                "Оригінал при наведенні на рядок чату"),
             32, w,
@@ -617,6 +644,7 @@ void settings(const Frame &f, bool demo) {
             }
         }
     }
+    menuMeasured = GetWindowSize();
     End();
     PopStyleVar(3);
     if (panel && menu)
@@ -1108,6 +1136,16 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MousePos = ImVec2(55, 60);
         io.MouseDown[0] = false;
     }
+    if (check == 36) {
+        menu = true;
+        panel = false;
+        ++moveTest;
+        io.MousePos = moveTest == 0 ? ImVec2(12, 12) : movePoint;
+        if (moveTest >= 3) {io.MousePos.x += 50; io.MousePos.y += 35;}
+        io.MouseDown[0] = moveTest == 0 || moveTest == 2 || moveTest == 3;
+    } else {
+        moveTest = -1;
+    }
     const bool screenTip = check >= 33 && check <= 35;
     const bool checkTip = check >= 18 && check <= 35;
     const int tipCase = (check - 18) % 5;
@@ -1224,6 +1262,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
                 return true;
         return false;
     }
+    if (check == 36)
+        return moveTest >= 4 && menuOffset.x - moveStart.x > 20 && menuOffset.y - moveStart.y > 10;
     if (check == 14)
         return menu && drewOriginal;
     if (check == 15)

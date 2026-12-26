@@ -56,7 +56,7 @@ void modelPanel() {
     auto size = GetIO().DisplaySize;
     float width = compactPanel() ? std::min(size.x - 12, 348.f) : sideWidth();
     float cx = compactPanel() ? size.x * .5f : size.x * .5f + (448.f + sideGap) * .5f;
-    SetNextWindowPos({cx, size.y * .5f}, ImGuiCond_Always, {.5f, .5f});
+    SetNextWindowPos({cx + menuOffset.x, size.y * .5f + menuOffset.y}, ImGuiCond_Always, {.5f, .5f});
     SetNextWindowSize({width, modelData[0] == 4 ? 298.f : 370.f});
     PushStyleVar(ImGuiStyleVar_WindowPadding, {15, 15});
     Begin("###models", nullptr,
