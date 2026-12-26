@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 # Keep a release floor independent of the prose. Removing a table row must
 # not silently waive a shipped regression. New named cases apply immediately.
 $baseline = @'
-1.1 surfaces::tests::opt_in_and_input_validation st_check_editor
+1.1 native::tests::editor_preserves_ansi_and_unicode_characters surfaces::tests::opt_in_and_input_validation st_check_editor
 1.1 client::r3_label_snapshot surfaces::tests::last_label_cancels_only_its_visible_work
 1.1 menu_tests::pears_reorder_replace_and_reopen surfaces::tests::reconnect_discards_in_flight_dialog_and_draft
 1.1 service::tests::lexical_digits_do_not_authorize_unrelated_numbers service::tests::offline_routes_and_exit

@@ -976,6 +976,14 @@ unsafe extern "C" fn room_original(raw: *const u8, len: u32, color: u32) {
 mod tests {
     use super::*;
     #[test]
+    fn editor_preserves_ansi_and_unicode_characters() {
+        unsafe extern "C" {
+            fn st_check_editor_encoding() -> bool;
+        }
+        assert!(unsafe { st_check_editor_encoding() });
+    }
+
+    #[test]
     fn screen_text_switch_is_independent_and_defaults_on() {
         for flags in 0..1024 {
             assert!(screen_text_enabled(true, flags, SCREEN_TEXT_OFF));

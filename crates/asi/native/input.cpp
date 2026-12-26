@@ -490,13 +490,13 @@ void listenWheel(bool visible) {
 bool arrowDown = false;
 ULONGLONG arrowDraft = 0;
 unsigned editClicks = 0;
-LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR id, DWORD_PTR) {
+bool consumeChatMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM data) {
     if (msg == WM_NCDESTROY) {
         listenEnter(false);
         listenWheel(false);
-        RemoveWindowSubclass(hwnd, chatKeys, id);
         attached = nullptr;
         enterHandled = false;
+        arrowDown = false;
     }
     if (msg == WM_KILLFOCUS || msg == WM_CANCELMODE || msg == WM_CAPTURECHANGED)
         arrowDown = false;
@@ -508,7 +508,7 @@ LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR
             arrowDraft = hint.since;
             arrowDown = true;
             SetCapture(hwnd);
-            return 0;
+            return true;
         }
         if (msg == WM_LBUTTONUP && arrowDown) {
             arrowDown = false;
@@ -518,7 +518,7 @@ LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR
                 ++editClicks;
                 editDraft();
             }
-            return 0;
+            return true;
         }
     }
     if (msg == WM_SETFOCUS || msg == WM_DISPLAYCHANGE || (msg == WM_SIZE && key != SIZE_MINIMIZED) ||
@@ -532,11 +532,29 @@ LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR
         readWheel(data);
     if (msg == WM_MOUSEWHEEL && settingsVisible.load()) {
         scrollDelta.fetch_add(GET_WHEEL_DELTA_WPARAM(key));
-        return 0;
+        return true;
     }
-    if (handleEnter(msg, key, data))
+    return handleEnter(msg, key, data);
+}
+LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY)
+        RemoveWindowSubclass(hwnd, chatKeys, id);
+    if (consumeChatMessage(hwnd, msg, key, data))
         return 0;
     return DefSubclassProc(hwnd, msg, key, data);
+}
+// SetWindowSubclass installs a Unicode procedure. An ANSI editor can then
+// see IsWindowUnicode == TRUE while still receiving single-byte WM_CHAR.
+// Preserve the original window contract and the previous procedure chain.
+WNDPROC previousAnsi = nullptr;
+LRESULT CALLBACK chatKeysAnsi(HWND hwnd, UINT msg, WPARAM key, LPARAM data) {
+    const auto previous = previousAnsi;
+    if (msg == WM_NCDESTROY &&
+        GetWindowLongPtrA(hwnd, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(chatKeysAnsi))
+        SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(previous));
+    if (consumeChatMessage(hwnd, msg, key, data))
+        return 0;
+    return CallWindowProcA(previous, hwnd, msg, key, data);
 }
 } // namespace
 bool testEditClick(HWND hwnd) {
@@ -580,9 +598,64 @@ void bindChatKeys(HWND hwnd) {
         }
         // Message queue handling does not depend on window subclass support.
         attached = hwnd;
-        if (!SetWindowSubclass(hwnd, chatKeys, 1, 0))
-            chat_event(1048576);
+        if (IsWindowUnicode(hwnd)) {
+            if (!SetWindowSubclass(hwnd, chatKeys, 1, 0))
+                chat_event(1048576);
+        } else {
+            previousAnsi = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(chatKeysAnsi)));
+            if (!previousAnsi)
+                chat_event(1048576);
+        }
     }
+}
+// Exercise the real window chain in the isolated test process. The owner
+// selects its decoder at message time, just like a hosted chat editor.
+extern "C" bool st_check_editor_encoding() {
+    if (attached)
+        return false;
+    WNDCLASSA wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = "SAMPTranslatorEditorTest";
+    wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+        if (m != WM_CHAR)
+            return DefWindowProcA(h, m, w, l);
+        if (IsWindowUnicode(h))
+            return w;
+        char byte = static_cast<char>(w);
+        wchar_t decoded = 0;
+        return MultiByteToWideChar(1251, 0, &byte, 1, &decoded, 1) == 1 ? decoded : 0;
+    };
+    if (!RegisterClassA(&wc))
+        return false;
+    HWND ansi = CreateWindowA(wc.lpszClassName, "", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                              wc.hInstance, nullptr);
+    bool ok = ansi && !IsWindowUnicode(ansi);
+    if (ansi) {
+        const auto original = GetWindowLongPtrA(ansi, GWLP_WNDPROC);
+        bindChatKeys(ansi);
+        bindChatKeys(ansi);
+        ok = ok && !IsWindowUnicode(ansi) &&
+             GetWindowLongPtrA(ansi, GWLP_WNDPROC) != original &&
+             SendMessageA(ansi, WM_CHAR, 'Z', 0) == 'Z' &&
+             SendMessageA(ansi, WM_CHAR, 0xe2, 0) == L'в' &&
+             SendMessageA(ansi, WM_CHAR, 0xff, 0) == L'я';
+        DestroyWindow(ansi);
+    }
+    UnregisterClassA(wc.lpszClassName, wc.hInstance);
+    if (!ok || attached)
+        return false;
+    HWND wide = CreateWindowW(L"EDIT", L"", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr,
+                              wc.hInstance, nullptr);
+    if (!wide)
+        return false;
+    bindChatKeys(wide);
+    SendMessageW(wide, WM_CHAR, L'в', 0);
+    SendMessageW(wide, WM_CHAR, L'я', 0);
+    wchar_t result[4]{};
+    ok = IsWindowUnicode(wide) && GetWindowTextW(wide, result, 4) == 2 && !wcscmp(result, L"вя");
+    DestroyWindow(wide);
+    return ok && !attached;
 }
 void updateDraft(const Frame &f, bool focused, bool settings) {
     // Keep the draft visible, but never complete a queued send behind settings.
