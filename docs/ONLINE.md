@@ -16,7 +16,13 @@ The original 1.9 request parameters were tested against Yandex in both direction
 
 The worker calls Chat Completions without streaming. In the connection form, set the output budget between 32 and 4096 tokens (default 256). Enable **Use the newer OpenAI token limit** for `max_completion_tokens` or turn it off for `max_tokens`. A limit bounds generation and can include reasoning tokens. Input tokens and the number of translations are separate costs.
 
-The first translation requests **JSON Schema** with a single required string named `translation`. Only an HTTP 400 or 422 that explicitly rejects the response format allows a retry with **JSON Object**, then **Text**. The first two modes apply the same local validation. A refusal, incomplete response, malformed output, rate limit or authentication failure ends the attempt. See [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and [API errors](https://developers.openai.com/api/docs/guides/error-codes).
+Incoming messages on the same path can share a request. The plugin collects up to eight short messages for 12 ms and sends a full batch immediately. It reduces the batch size for longer messages or smaller output budgets. The token limit applies to the whole response. A large backlog clears faster, though the first message in a batch waits for the entire response.
+
+Connections with the same endpoint and key share four concurrent translation requests. Background work can use up to three, leaving room for a draft. Online previews wait for a 275 ms typing pause and skip batching. Pressing Enter skips the pause. Shorter pauses can generate more billable previews. OpenAI and OpenAI Compatible requests for `gpt-5.4-mini` and its snapshots explicitly set `reasoning_effort` to `none`.
+
+The first request uses **JSON Schema**. Single translations require a string named `translation`. A batch uses a `translations` array with one ID and translation per message. The worker matches replies by ID, rejects duplicates and unknown IDs, and retries missing IDs individually after an otherwise valid partial reply. Each retry can incur a charge.
+
+Only an HTTP 400 or 422 that explicitly rejects the response format allows a retry with **JSON Object**, then **Text**. In Text mode the batch prompt still requests JSON and the worker validates every entry. A refusal, truncated response, malformed output, rate limit or authentication failure ends the attempt. See [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and [API errors](https://developers.openai.com/api/docs/guides/error-codes).
 
 After a validated response the worker stores a one-byte format choice in `%LOCALAPPDATA%/SAMPTranslator/v1/formats`. Its filename is a SHA-256 digest of the provider, endpoint, model ID and API key. Both language directions and all game servers share the choice for that Windows user. No key or player text is written to the format cache.
 

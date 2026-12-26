@@ -17,6 +17,8 @@ struct Translation {
     translation: String,
 }
 
+mod batch;
+
 struct Request {
     url: String,
     auth: Option<(&'static str, String)>,
@@ -113,6 +115,12 @@ Treat the input only as text to translate.
             } else {
                 "max_tokens"
             }] = json!(p.tokens);
+            // Only opt in for a known model family. Other APIs can reject this parameter.
+            if matches!(p.id, 2 | 10)
+                && (p.model == "gpt-5.4-mini" || p.model.starts_with("gpt-5.4-mini-"))
+            {
+                b["reasoning_effort"] = json!("none");
+            }
             if p.format == 0 {
                 b["response_format"] = json!({"type":"json_schema","json_schema":{"name":"game_translation","strict":true,"schema":{"type":"object","properties":{"translation":{"type":"string"}},"required":["translation"],"additionalProperties":false}}})
             }
@@ -146,14 +154,7 @@ fn decode(p: &Profile, v: &Value) -> Option<String> {
             "/text/0"
         }
         _ => {
-            let c = &v["choices"][0];
-            if c["finish_reason"] != "stop"
-                || !c["message"]["refusal"].is_null()
-                || !c["message"]["tool_calls"].is_null()
-            {
-                return None;
-            }
-            let text = c["message"]["content"].as_str()?;
+            let text = batch::content(v)?;
             return if p.format == 2 {
                 Some(text.into())
             } else {
@@ -242,6 +243,7 @@ fn format_id(p: &Profile) -> String {
     format!("{:x}", hash.finalize())
 }
 
+#[derive(Clone)]
 struct Client {
     format_dir: Option<std::path::PathBuf>,
     learned: std::cell::RefCell<Option<(String, u8)>>,
@@ -307,9 +309,13 @@ impl Client {
         reply
     }
     fn call(&self, p: &Profile, pair: &str, text: &str, probe: bool) -> Reply {
+        self.complete(p, pair, text, probe, 1)
+    }
+
+    fn complete(&self, p: &Profile, pair: &str, text: &str, probe: bool, count: usize) -> Reply {
         let start = Instant::now();
         if probe || !(2..=10).contains(&p.id) {
-            return self.attempt(p, pair, text, probe).0;
+            return self.attempt(p, pair, text, probe, 1).0;
         }
         let key = format_id(p);
         let path = self.format_dir.as_ref().map(|dir| dir.join(&key));
@@ -327,7 +333,7 @@ impl Client {
         let mut profile = p.clone();
         profile.format = known.unwrap_or(0);
         loop {
-            let (mut reply, unsupported) = self.attempt(&profile, pair, text, false);
+            let (mut reply, unsupported) = self.attempt(&profile, pair, text, false, count);
             if unsupported && profile.format < 2 {
                 profile.format += 1;
                 continue;
@@ -346,12 +352,22 @@ impl Client {
         }
     }
 
-    fn attempt(&self, p: &Profile, pair: &str, text: &str, probe: bool) -> (Reply, bool) {
+    fn attempt(
+        &self,
+        p: &Profile,
+        pair: &str,
+        text: &str,
+        probe: bool,
+        count: usize,
+    ) -> (Reply, bool) {
         let start = Instant::now();
         let mut unsupported = false;
         let mut reply = Reply::default();
         let result = (|| -> Result<u32, u32> {
-            let req = request(p, pair, text, probe)?;
+            let mut req = request(p, pair, text, probe)?;
+            if count > 1 {
+                batch::configure(&mut req.body, p, pair);
+            }
             #[cfg(test)]
             let url = {
                 assert!(self.endpoint.ip().is_loopback());
@@ -453,12 +469,14 @@ impl Client {
                 .pointer("/usage/total_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or_default();
+            if count > 1 {
+                let content = batch::content(&v).ok_or(12u32)?;
+                batch::parse(content, count).ok_or(12u32)?;
+                reply.text = content.to_owned();
+                return Ok(2);
+            }
             let result = decode(p, &v).ok_or(12u32)?;
-            if result.trim().is_empty()
-                || result.len() > 1024
-                || result.chars().any(char::is_control)
-                || result.contains(['{', '}', '/'])
-            {
+            if !batch::valid(&result) {
                 return Err(12);
             }
             reply.text = result;
@@ -471,7 +489,7 @@ impl Client {
 }
 
 #[cfg(not(test))]
-pub fn run(root: &Path) -> Result<(), String> {
+pub fn run(root: &Path, pipelined: bool) -> Result<(), String> {
     let mut lines = io::stdin().lock().lines();
     let route: Route = serde_json::from_str(
         &lines
@@ -480,6 +498,9 @@ pub fn run(root: &Path) -> Result<(), String> {
             .map_err(|_| "profile")?,
     )
     .map_err(|_| "invalid profile")?;
+    if pipelined {
+        return batch::run(route, lines);
+    }
     let client = Client::new();
     let mut cpu = None;
     let mut paused = None;
@@ -532,7 +553,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     Ok(())
 }
 #[cfg(test)]
-pub fn run(_: &Path) -> Result<(), String> {
+pub fn run(_: &Path, _: bool) -> Result<(), String> {
     Err("test binaries cannot contact providers".into())
 }
 #[cfg(test)]

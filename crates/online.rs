@@ -76,3 +76,18 @@ pub struct Reply {
     pub text: String,
     pub backup: bool,
 }
+
+pub const BATCH_SIZE: usize = 8;
+pub const PARALLEL: usize = 4;
+
+#[derive(Serialize, Deserialize)]
+pub struct Batch {
+    pub id: u64,
+    pub items: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BatchResult {
+    pub id: u64,
+    pub replies: Vec<Reply>,
+}

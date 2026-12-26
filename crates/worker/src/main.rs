@@ -556,7 +556,7 @@ fn main() -> Result<(), String> {
         std::process::exit(if gpu::driver().is_ok() { 0 } else { 42 });
     }
     if pair == "online" {
-        return online::run(&root);
+        return online::run(&root, mode == "batch");
     }
     if pair == "madlad" {
         return gpu::run(&root, mode == "install", legacy.as_deref()).inspect_err(|e| println!("ERROR {e}"));

@@ -349,7 +349,10 @@ impl std::ops::Index<&str> for Answers {
     }
 }
 
+mod batch;
+
 pub struct Service {
+    llm: Option<batch::Queue>,
     pub hub_owner: bool,
     pub local_unavailable: bool,
     pub paths: std::collections::HashMap<u8, Box<Service>>,
@@ -490,11 +493,17 @@ impl Service {
         let (src, dst) = pair.split_once('-')?;
         let shared = gpu.is_some();
         let remote = network.as_ref().map(|n| n.profile.id);
+        let mut llm = network.as_ref().and_then(batch::Queue::new);
+        let pipelined = llm.is_some();
         let progress = Arc::new(AtomicU32::new(0));
         let meter = progress.clone();
         let job = Arc::new(Job::new()?);
         let weak = Arc::downgrade(&job);
-        let (tx, requests) = mpsc::sync_channel::<(String, bool, bool)>(2);
+        let (tx, requests) = mpsc::sync_channel::<(String, bool, bool)>(if pipelined {
+            crate::contract::PARALLEL
+        } else {
+            2
+        });
         let preview = Arc::new(std::sync::Mutex::new(None));
         let snapshots = preview.clone();
         let (results, rx) = mpsc::sync_channel(2);
@@ -509,6 +518,9 @@ impl Service {
                 cmd.arg(&storage);
                 if network.is_some() {
                     cmd.arg("online");
+                    if pipelined {
+                        cmd.arg("batch");
+                    }
                 } else if let Some((allow, _)) = gpu.as_ref() {
                     cmd.arg("madlad")
                         .arg(if *allow { "install" } else { "offline" });
@@ -561,6 +573,23 @@ impl Service {
                         let n = line.strip_prefix("PROGRESS ")?;
                         meter.store(1 + n.parse::<u32>().ok()?.min(99), Ordering::Relaxed);
                     }
+                }
+                if pipelined {
+                    // The reader can receive completions out of order while the writer feeds new work.
+                    std::thread::Builder::new()
+                        .name("llm-input".into())
+                        .spawn(move || {
+                            for (msg, _, _) in requests {
+                                if writeln!(input, "{msg}").is_err() || input.flush().is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .ok()?;
+                    for line in output {
+                        results.send(line.ok()?).ok()?;
+                    }
+                    return Some(());
                 }
                 let mut times = std::collections::VecDeque::new();
                 loop {
@@ -618,7 +647,8 @@ impl Service {
                 Some(())
             })
             .ok()?;
-        let make = |rx, reverse| Self {
+        let mut make = |rx, reverse| Self {
+            llm: llm.take(),
             hub_owner: false,
             local_unavailable: false,
             path_errors: Default::default(),
@@ -676,6 +706,9 @@ impl Service {
     // Keep an installed model loaded across an encoding change. A pending
     // request still occupies the worker until its one final response arrives.
     pub fn reset_decoder(&mut self) {
+        if let Some(queue) = &mut self.llm {
+            queue.reset();
+        }
         self.paths.clear();
         self.path_errors.clear();
         self.cache.clear();
@@ -734,6 +767,9 @@ impl Service {
                 self.cache.remove(&key);
             }
             self.revision = self.revision.wrapping_add(1);
+        }
+        if self.ready && self.llm.is_some() {
+            return self.poll_llm();
         }
         match self.rx.try_recv() {
             Ok(value) if !self.ready => {
@@ -809,7 +845,10 @@ impl Service {
         {
             return None;
         }
-        if self.cache.contains_key(text) || self.pending.as_deref() == Some(text) {
+        if self.cache.contains_key(text)
+            || self.pending.as_deref() == Some(text)
+            || self.llm.as_ref().is_some_and(|queue| queue.contains(text))
+        {
             return None;
         }
         if let Some(&(owner, i)) = self.boundaries.get(text) {
@@ -837,7 +876,7 @@ impl Service {
         Some(i)
     }
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.llm.as_ref().is_some_and(batch::Queue::busy)
     }
     pub fn available(&self) -> bool {
         self.ready && self.pending.is_none()
@@ -881,6 +920,10 @@ impl Service {
         if self.cache.items.contains_key(key) {
             self.evict(key);
         }
+        if self.llm.is_some() {
+            self.enqueue_llm(key, live);
+            return;
+        }
         let mut message = key.to_owned();
         // The worker can score an existing final answer without decoding it
         // again. Tabs cannot occur in a validated answer or a styled phrase.
@@ -908,7 +951,7 @@ pub(crate) static MODEL_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(()
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn ready_service(
+    pub(super) fn ready_service(
         shared: bool,
     ) -> (
         Service,
@@ -918,6 +961,7 @@ mod tests {
         let (tx, requests) = mpsc::sync_channel(4);
         let (replies, rx) = mpsc::channel();
         let service = Service {
+            llm: None,
             hub_owner: false,
             local_unavailable: false,
             path_errors: Default::default(),

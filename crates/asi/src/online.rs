@@ -483,7 +483,7 @@ impl Session {
             if self.cfg.selected(6) == 0 && self.cfg.selected(7) == 0 {
                 0
             } else if self.cfg.preview {
-                600
+                275
             } else {
                 u32::MAX
             },

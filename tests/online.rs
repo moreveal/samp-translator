@@ -409,3 +409,70 @@ fn format_retries_require_explicit_rejection() {
         assert!(!unsupported_format(code, &json!({"error":error})));
     }
 }
+
+#[test]
+fn llm_batch_keeps_ids_and_retries_only_the_missing_row() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = std::thread::spawn(move || {
+        let response = chat(
+            r#"{"translations":[{"id":2,"translation":"Three"},{"id":0,"translation":"One"}]}"#,
+        );
+        let (_, body) = serve(&socket, 200, &response.to_string());
+        assert_eq!(body["stream"], false);
+        assert_eq!(body["reasoning_effort"], "none");
+        assert_eq!(body["max_completion_tokens"], 256);
+        let schema = &body["response_format"]["json_schema"]["schema"];
+        assert_eq!(
+            schema["properties"]["translations"]["items"]["required"],
+            json!(["id", "translation"])
+        );
+        let input: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(input[1], json!({"id":1,"text":"Два"}));
+        let (_, retry) = serve(&socket, 200, &chat(r#"{"translation":"Two"}"#).to_string());
+        assert_eq!(retry["messages"][1]["content"], "Два");
+    });
+    let mut profile = fixture(2);
+    profile.model = "gpt-5.4-mini".into();
+    let route = Route {
+        profile,
+        pair: "ru-en".into(),
+        probe: false,
+        catalog: false,
+        fallback: None,
+        cpu: false,
+    };
+    let batch = Batch {
+        id: 57,
+        items: vec!["Один".into(), "Два".into(), "Три".into()],
+    };
+    let result = batch::translate(&Client::new(addr), &route, batch);
+    assert_eq!(result.id, 57);
+    assert_eq!(
+        result
+            .replies
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect::<Vec<_>>(),
+        ["One", "Two", "Three"]
+    );
+    assert_eq!(result.replies.iter().map(|r| r.tokens).sum::<u64>(), 142);
+    task.join().unwrap();
+}
+
+#[test]
+fn llm_batches_reject_bad_ids_and_unsafe_output() {
+    assert_eq!((BATCH_SIZE, PARALLEL), (8, 4));
+    for content in [
+        r#"{"translations":[]}"#,
+        r#"{"translations":[{"id":0,"translation":"Hello"},{"id":0,"translation":"Again"}]}"#,
+        r#"{"translations":[{"id":2,"translation":"Unexpected"}]}"#,
+        r#"{"translations":[{"id":1,"translation":"/command"}]}"#,
+        r#"{"translations":[{"id":1,"translation":"Hello","other":true}]}"#,
+    ] {
+        assert!(batch::parse(content, 2).is_none());
+    }
+    let body = request(&fixture(3), "en-ru", "Hello", false).unwrap().body;
+    assert!(body.get("reasoning_effort").is_none());
+}
