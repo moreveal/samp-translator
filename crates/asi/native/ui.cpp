@@ -8,7 +8,6 @@ extern "C" void chat_event(unsigned);
 namespace {
 
 Snapshot latest;
-unsigned revision = 0;
 int scrollTest = -1;
 int codecTest = -1;
 int localeTest = -1;
@@ -964,6 +963,55 @@ static std::string clientString(const Item &item) {
         return {};
     return {bytes, size_t(n)};
 }
+// Compare on the publishing thread. Service progress alone must not
+// invalidate the native chat texture or clear the current hover geometry.
+static unsigned chatVersion(const Frame *old, const Frame &next) {
+    if (!old)
+        return 1;
+    const unsigned changed = old->version + 1;
+    if (old->profile != next.profile || old->page != next.page ||
+        old->external != next.external)
+        return changed;
+    for (size_t i = 0; i < next.entries.size(); ++i) {
+        const auto &a = old->entries[i];
+        const auto &b = next.entries[i];
+        if (a.raw != b.raw || a.original != b.original || a.display != b.display ||
+            a.native != b.native || a.source != b.source || a.parts.size() != b.parts.size())
+            return changed;
+        for (size_t j = 0; j < a.parts.size(); ++j)
+            if (a.parts[j].color != b.parts[j].color || a.parts[j].text != b.parts[j].text)
+                return changed;
+    }
+    return old->version;
+}
+
+extern "C" bool st_check_chat_version() {
+    Frame before;
+    before.version = 7;
+    auto &line = before.entries[99];
+    line.raw = line.original = "hello";
+    line.display = "hola";
+    line.parts.push_back({123, L"hola"});
+    Frame after = before;
+    after.status = 2;
+    if (chatVersion(nullptr, after) != 1 || chatVersion(&before, after) != 7)
+        return false;
+    auto &item = after.entries[99];
+    item.parts[0].color++;
+    if (chatVersion(&before, after) != 8)
+        return false;
+    item = line;
+    item.display = item.original;
+    if (chatVersion(&before, after) != 8)
+        return false;
+    item = {};
+    if (chatVersion(&before, after) != 8)
+        return false;
+    item = line;
+    after.external = true;
+    return chatVersion(&before, after) == 8;
+}
+
 extern "C" void st_publish(unsigned profile, int page, int mode, int status, unsigned flags, bool external, const Message *data,
                            unsigned count, const char *const *samples) {
     auto f = std::make_shared<Frame>();
@@ -975,7 +1023,6 @@ extern "C" void st_publish(unsigned profile, int page, int mode, int status, uns
     f->page = page;
     f->mode = mode;
     f->status = status;
-    f->version = ++revision;
     for (unsigned i = 0; i < count; i++) {
         auto &m = data[i];
         if (m.slot >= 100)
@@ -997,6 +1044,7 @@ extern "C" void st_publish(unsigned profile, int page, int mode, int status, uns
         if (e.original != e.display)
             e.native = clientString(e);
     }
+    f->version = chatVersion(current().get(), *f);
     std::atomic_store(&latest, Snapshot(std::move(f)));
 }
 Snapshot current() { return std::atomic_load(&latest); }

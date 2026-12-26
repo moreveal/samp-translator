@@ -982,6 +982,13 @@ unsafe extern "C" fn room_original(raw: *const u8, len: u32, color: u32) {
 mod tests {
     use super::*;
     #[test]
+    fn chat_redraw_tracks_content_and_owner() {
+        unsafe extern "C" {
+            fn st_check_chat_version() -> bool;
+        }
+        assert!(unsafe { st_check_chat_version() });
+    }
+    #[test]
     fn outgoing_rpc_preserves_routes_and_headers() {
         unsafe extern "C" {
             fn st_check_rpc() -> bool;
