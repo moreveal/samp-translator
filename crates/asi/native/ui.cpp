@@ -121,6 +121,16 @@ void fonts(ImGuiIO &io, bool chinese) {
     if (!io.Fonts->AddFontFromFileTTF(file.c_str(), 17.5f, &cfg, latin))
         io.Fonts->AddFontDefault();
     auto titleFile = file;
+    // Use Windows Settings and Refresh glyphs without bundling a font.
+    static const ImWchar refresh[] = {0xe713, 0xe713, 0xe72c, 0xe72c, 0};
+    for (auto icons : {"SegoeIcons.ttf", "segmdl2.ttf"}) {
+        file = dir + icons;
+        ImFontConfig icon;
+        icon.MergeMode = true;
+        if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES &&
+            io.Fonts->AddFontFromFileTTF(file.c_str(), 16, &icon, refresh))
+            break;
+    }
     file = dir + "malgun.ttf";
     if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES) {
         cfg.MergeMode = true;
@@ -623,15 +633,16 @@ void settings(const Frame &f, bool demo) {
         enabled = true;
     }
     if (!demo) {
-        AlignTextToFramePadding();
         TextColored(muted, "%s", tr("Кодировка сервера", "Server encoding", "Кодування сервера"));
         SameLine(pad + half + 48);
+    }
+    TextColored(muted, "%s", tr("Режим перевода", "Translation mode", "Режим перекладу"));
+    if (!demo) {
         pick("##codec", codec, pages, 5, half, &f.samples);
+        SameLine(pad + half + 48);
     }
     {
-        AlignTextToFramePadding();
-        TextColored(muted, "%s", tr("Режим перевода", "Translation mode", "Режим перекладу"));
-        SameLine(pad + half + 48);
+        const float modeWidth = demo ? w : half;
         char label[96];
         if (modelData[0] == 2 && modelData[2])
             snprintf(label, sizeof label, "%s %.0f%%", profileLabel(), 100. * modelData[1] / modelData[2]);
@@ -639,11 +650,15 @@ void settings(const Frame &f, bool demo) {
             snprintf(label, sizeof label, "%s", profileLabel());
         auto bp = GetCursorScreenPos();
         PushStyleVar(ImGuiStyleVar_ButtonTextAlign, {0.f, .5f});
-        if (Button(label, {half, GetFrameHeight()})){
-            panel = !panel;if(panel){onlinePanel=hubPanel=true;routesPanel=advancedPanel=false;online_form(provider,&form,0);}
+        if (Button(label, {modeWidth, GetFrameHeight()})){
+            panel = !panel;
+            if (panel) {
+                onlinePanel = hubPanel = true;
+                online_form(provider, &form, 0);
+            }
         }
         PopStyleVar();
-        float bx = bp.x + half - 15, by = bp.y + GetFrameHeight() * .5f;
+        float bx = bp.x + modeWidth - 15, by = bp.y + GetFrameHeight() * .5f;
         for (float k : {-4.f, 4.f})
             d->AddLine({bx - 2, by + k}, {bx + 2, by}, GetColorU32(accent), 1.7f);
         if (modelData[0] > 0 && modelData[0] <= 5 && modelData[0] != 4)
@@ -678,9 +693,10 @@ void settings(const Frame &f, bool demo) {
                    GetColorU32(ImGuiCol_Separator));
         Dummy({w, 21});
     };
-    auto feature = [&](const char *label, unsigned bit, float width, const char *help) {
+    online_hub(&hub, false);
+    auto feature = [&](const char *label, unsigned bit, int path, const char *help) {
         BeginDisabled(!(f.flags >> 16 & bit));
-        toggleRow(label, bit, width);
+        toggleRow(label, bit, path < 0 ? w : cell - 30);
         if (bit == screenTextOff && tipProbe.item == 3)
             hoverTip(3);
         if (IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
@@ -693,44 +709,48 @@ void settings(const Frame &f, bool demo) {
             EndTooltip();
         }
         EndDisabled();
+        if (path >= 0) {
+            SameLine(0, 6);
+            pathSettings(label, unsigned(path));
+        }
     };
     section(tr("Входящие сообщения", "Incoming translation", "Переклад із сервера"), false);
-    feature(tr("Сообщения в чате", "Chat messages", "Повідомлення в чаті"), 1, cell,
+    feature(tr("Сообщения в чате", "Chat messages", "Чат сервера"), 1, 0,
             tr("Переводить сообщения игроков и сервера.", "Translate player and server messages.",
                "Перекладати повідомлення гравців і сервера."));
     SameLine(pad + cell + gap);
-    feature(tr("Текст диалогов", "Dialog text", "Текст діалогів"), 2, cell,
+    feature(tr("Текст диалогов", "Dialog text", "Текст діалогів"), 2, 1,
             tr("Переводить текст, который сервер показывает в диалоговых окнах.",
                "Translate text in server dialogs.", "Перекладати текст у вікнах сервера."));
-    feature(tr("Реплики над игроками", "Chat bubbles", "Репліки над гравцями"), 4, cell,
+    feature(tr("Над игроками", "Chat bubbles", "Над гравцями"), 4, 2,
             tr("Переводить фразы, которые появляются над головой игрока.", "Translate speech above players.",
                "Перекладати репліки над головою гравця."));
     SameLine(pad + cell + gap);
-    feature(tr("3D-надписи", "3D labels", "3D-написи"), 8, cell,
+    feature(tr("3D-надписи", "3D labels", "3D-написи"), 8, 3,
             tr("Переводить надписи у зданий, машин и других объектов.",
                "Translate labels near buildings and vehicles.", "Перекладати написи біля будівель і машин."));
-    feature(tr("Экранные надписи", "On-screen text", "Екранні написи"), screenTextOff, cell,
+    feature(tr("Текст на экране", "On-screen text", "Текст на екрані"), screenTextOff, 4,
             tr("Переводить текст в TextDraw, GameText и классических меню SA-MP. Если в шрифте GTA нет нужных символов, останется исходный текст.",
                "Translate text in TextDraws, GameText and classic SA-MP menus. If the GTA font lacks the required characters, the original text stays visible.",
                "Перекладати текст у TextDraw, GameText і класичних меню SA-MP. Якщо у шрифті GTA немає потрібних символів, залишиться оригінальний текст."));
     SameLine(pad + cell + gap);
-    feature(tr("CEF-интерфейсы", "CEF interfaces", "CEF-інтерфейси"), cefTextOff, cell,
+    feature(tr("CEF-интерфейсы", "CEF interfaces", "CEF-інтерфейси"), cefTextOff, 5,
             tr("Переводить текст веб-интерфейсов в кастомных лаунчерах. Совместимость зависит от реализации CEF: работа поддерживается не во всех сборках.",
                "Translate text in web interfaces used by custom launchers. Compatibility depends on the CEF implementation. Support varies between game builds.",
                "Перекладати текст вебінтерфейсів у кастомних лаунчерах. Сумісність залежить від реалізації CEF: підтримуються не всі збірки."));
     feature(tr("Показывать оригинал при наведении", "Show original when hovering over chat",
                "Оригінал при наведенні на рядок чату"),
-            32, w,
+            32, -1,
             tr("Наведите курсор на перевод в чате, чтобы прочитать исходное сообщение.",
                "Hover over translated chat text to see the original.",
                "Наведіть курсор на переклад у чаті, щоб побачити оригінал."));
     section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням"), true);
-    feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат"), 256, cell,
+    feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат"), 256, 6,
             tr("Enter — отправить перевод\nAlt+Enter — отправить без перевода",
                "Enter — send translation\nAlt+Enter — send original",
                "Enter — надіслати переклад\nAlt+Enter — надіслати оригінал"));
     SameLine(pad + cell + gap);
-    feature(tr("Ответы в диалоги", "Dialog replies", "Відповіді в діалогах"), 512, cell,
+    feature(tr("Ответы в диалоги", "Dialog replies", "Відповіді в діалогах"), 512, 7,
             tr("Переводить введённый ответ на язык сервера. Пароли не переводятся.",
                "Translate text you type in server dialogs. Password fields are skipped.",
                "Перекладати текст, який ви вводите у вікнах сервера. Поля паролів пропускаються."));
@@ -1316,7 +1336,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     auto &io = GetIO();
     // A very small viewport scales the entire settings canvas and its hit targets together.
-    const float scale = menu ? std::min({1.f, vp.Width / 464.f, vp.Height / (panel ? (onlinePanel&&hubPanel?688.f:452.f) : 440.f)}) : 1.f;
+    const float scale = menu ? std::min({1.f, vp.Width / 464.f, vp.Height / (panel ? (onlinePanel ? onlineHeight() + 12.f : 452.f) : 440.f)}) : 1.f;
     io.DisplaySize = {vp.Width / scale, vp.Height / scale};
     POINT p{};
     GetCursorPos(&p);
@@ -1411,7 +1431,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.GetClipboardTextFn=[](void*)->const char*{++pasteReads;return "fixture-key";};
     }
 
-    if (check >= 37 && check <= 41) {
+    if (check >= 37 && check <= 45) {
         io.MousePos = check == 40 && onlineTest >= 2 ? keyPoint : ImVec2(2, 2);
         io.MouseDown[0] = check == 40 && onlineTest == 3;
         if (check == 40 && onlineTest == 6)
@@ -1433,9 +1453,15 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             }
         }
     }
+    pathPreview = check == 46 ? pathPreview + 1 : 0;
+    if (pathPreview) {
+        io.MousePos = pathPreview < 7 ? gearPoint : pathPreview < 13 ? servicePoint : backupPoint;
+        io.MouseDown[0] = pathPreview == 4 || pathPreview == 9 || pathPreview == 15;
+    }
     listWheel = takeListWheel();
-    if (menu && panel && onlinePanel && listWheel)
+    if (menu && ((panel && onlinePanel) || pathOpen) && listWheel)
         io.AddMouseWheelEvent(0, float(listWheel) / 120.f);
+    pathOpen = false;
     ImGui_ImplDX9_NewFrame();
     if (screenTip)
         io.DeltaTime = 0.1f;
@@ -1455,17 +1481,32 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     if (check == 3)
         enabled = false;
+
+    if (pathPreview) {
+        menu = enabled = true;
+        panel = false;
+        menuOffset = {};
+        locale = 1;
+    }
     model_info(modelData);
+    gpuFixture = check >= 41 && check <= 45 ? check : 0;
     if (checkTip)
         modelData[0] = tipCase == 4 ? 11 : 0;
-    if (check >= 37 && check <= 41) {
+    if (check >= 37 && check <= 45) {
         enabled = menu = panel = onlinePanel = true;
         menuOffset = {};
         locale = 1;
-        hubPanel=check==41;
-        routesPanel = check == 38;
-        advancedPanel = check == 39;
-        provider = check == 40 ? 2 : 10;
+        hubPanel = check >= 41;
+        if (hubPanel) {
+            gpuHelp = check == 45;
+            modelData[0] = check == 42 ? 2 : check == 43 ? 4 : 0;
+            modelData[1] = 1230000000;
+            modelData[2] = 3553000000u;
+            modelData[3] = 211;
+            modelData[4] = 0;
+            modelData[5] = check == 43 ? 0 : 3553000000u;
+        }
+        provider = check == 38 ? 16 : check == 39 ? 1 : check == 40 ? 2 : 10;
         if (check != 40 || onlineTest == 0)
             online_form(provider, &form, 0);
         if (check == 40)
@@ -1553,6 +1594,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         ImGui_ImplDX9_RenderDrawData(draws);
     settingsVisible.store(menu);
     updateWheel(menu);
+    if (pathPreview)
+        return pathOpen && pathPreview >= 17;
     if (checkTip) {
         if (!tipProbe.shown || !*tipProbe.shown)
             return false;

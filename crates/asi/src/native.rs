@@ -669,35 +669,45 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             }
             start = true;
         }
-        if online.tick(&root, mode) {
-            gpu.pair=None;
+        let routes = online.tick(&root, mode);
+        if routes.incoming {
             svc = None;
+            if let Some((worker, _)) = &mut gpu.pair {
+                worker.reset_decoder();
+            }
+        }
+        if routes.outgoing {
             reverse = None;
-            start = true;
-            crate::surfaces::invalidate_translations();
+            if let Some((_, Some(back))) = &mut gpu.pair {
+                back.inner().reset_decoder();
+            }
         }
         let effective = flags & (available | 0xd0 | SCREEN_TEXT_OFF);
         let active = mode != 0 && flags & 16 == 0;
         if start {
+            crate::surfaces::configure(if active { effective } else { 0 }, page as u32);
+        } else if routes.incoming || routes.outgoing {
+            crate::surfaces::invalidate_routes(routes);
+        }
+        if start || routes.incoming {
             scheduler = crate::scheduler::Scheduler::default();
             gta.reset_translation();
             router = language::Router::default();
             if !active {
                 svc = None;
-            }
-            if !active || effective & 768 == 0 {
-                reverse = None;
-            }
-            crate::surfaces::configure(if active { effective } else { 0 }, page as u32);
-            if active && effective & 768 != 0 && reverse.is_none() {
-                reverse = online.launch(&root, MODES[mode].1, true).map(crate::surfaces::Reverse::shared);
-            }
-            if active && svc.is_none() {
+            } else if svc.is_none() {
                 svc = online.launch(&root, MODES[mode].0, false);
             }
-            start = false;
             last = None;
         }
+        if start || routes.outgoing {
+            if !active || effective & 768 == 0 {
+                reverse = None;
+            } else if reverse.is_none() {
+                reverse = online.launch(&root, MODES[mode].1, true).map(crate::surfaces::Reverse::shared);
+            }
+        }
+        start = false;
         if let Some(worker) = &mut svc
             && !worker.poll()
         {
@@ -711,16 +721,23 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             );
         }
         let use_gpu = gpu.tick(&root, mode, active && !(online.enabled(false) && online.enabled(true)), demo);
+        if use_gpu != gpu_active {
+            gpu_active = use_gpu;
+            let switched = crate::online::Changes {
+                incoming: !online.enabled(false),
+                outgoing: !online.enabled(true),
+            };
+            crate::surfaces::invalidate_routes(switched);
+            if switched.incoming {
+                last = None;
+                scheduler = crate::scheduler::Scheduler::default();
+                gta.reset_translation();
+                router = language::Router::default();
+            }
+        }
         if !demo {
             crate::gta::configure(screen_text_enabled(active, flags, available));
             crate::cef::configure(active && flags & 2048 == 0);
-        }
-        if use_gpu != gpu_active {
-            last = None;
-            gpu_active = use_gpu;
-            scheduler = crate::scheduler::Scheduler::default();
-            gta.reset_translation();
-            router = language::Router::default();
         }
         let (svc, reverse) = if let Some((forward, back)) = gpu.pair.as_mut().filter(|_| use_gpu) {
             (
@@ -911,10 +928,15 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                     (16, "locale.bmp"),
                     (36, "menu-moved.bmp"),
                     (37, "online.bmp"),
-                    (38, "routing.bmp"),
-                    (39, "advanced.bmp"),
+                    (38, "yandex-free.bmp"),
+                    (39, "yandex-cloud.bmp"),
                     (40, "openai.bmp"),
-                    (41,"connections.bmp"),
+                    (41, "connections.bmp"),
+                    (42, "gpu-download.bmp"),
+                    (43, "gpu-ready.bmp"),
+                    (44, "gpu-unavailable.bmp"),
+                    (45, "gpu-help.bmp"),
+                    (46, "path-settings.bmp"),
                 ] {
                     let path: Vec<_> = root
                         .join(file)
@@ -922,7 +944,8 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                         .encode_wide()
                         .chain([0])
                         .collect();
-                    let result = unsafe { st_demo(hwnd, id, path.as_ptr()) };
+                    let render = || unsafe { st_demo(hwnd, id, path.as_ptr()) };
+                    let result = if id == 46 { crate::online::preview_path(render) } else { render() };
                     if result <= 0 {
                         let _ = std::fs::write(
                             root.join("status.txt"),

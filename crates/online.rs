@@ -20,7 +20,7 @@ pub const BASE: [&str; 17] = [
     "", // Reserved for the persisted CPU fallback ID.
     "https://translate.yandex.net/api/v1/tr.json",
 ];
-#[derive(Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Profile {
     pub id: usize,
     pub url: String,

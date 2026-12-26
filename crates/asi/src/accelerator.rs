@@ -1,9 +1,5 @@
 //! Optional model lifecycle. Only the session thread owns services and selects routes.
-use crate::{
-    service::Service,
-    surfaces::{Reverse, invalidate_translations},
-    view::MODES,
-};
+use crate::{service::Service, surfaces::Reverse, view::MODES};
 use std::{
     path::Path,
     sync::{
@@ -12,6 +8,86 @@ use std::{
     },
     time::Instant,
 };
+static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static GPU_CHECK: AtomicU32 = AtomicU32::new(0);
+
+#[unsafe(no_mangle)]
+extern "C" fn gpu_status(retry: bool) -> u32 {
+    let Some(root) = ROOT.get() else { return 0 };
+    let state = GPU_CHECK.load(Relaxed);
+    if state == 0 || (retry && state >= 3) {
+        if GPU_CHECK
+            .compare_exchange(state, 1, Relaxed, Relaxed)
+            .is_ok()
+        {
+            let task = std::thread::Builder::new()
+                .name("gpu-check".into())
+                .spawn(move || {
+                    let result = match crate::service::probe_gpu(root) {
+                        Some(true) => 2,
+                        Some(false) => 3,
+                        None => 4,
+                    };
+                    GPU_CHECK.store(result, Relaxed);
+                });
+            if task.is_err() {
+                GPU_CHECK.store(4, Relaxed);
+            }
+        }
+    }
+    GPU_CHECK.load(Relaxed)
+}
+
+fn download_command(dir: &Path) -> Option<String> {
+    let path = dir.to_str()?;
+    if !dir.is_absolute() || path.chars().any(char::is_control) {
+        return None;
+    }
+    // PowerShell recognizes typographic single quotes as string delimiters too.
+    let path = path
+        .replace('\'', "''")
+        .replace('‘', "' + [char]8216 + '")
+        .replace('’', "' + [char]8217 + '")
+        .replace('‚', "' + [char]8218 + '")
+        .replace('‛', "' + [char]8219 + '");
+    let mut files = Vec::new();
+    for line in include_str!("../../worker/gpu/files.txt").lines() {
+        let mut fields = line.split_whitespace();
+        let name = fields.next()?;
+        let _bytes = fields.next()?;
+        let hash = fields.next()?;
+        let url = fields.next()?;
+        if url.starts_with("https://") {
+            files.push(format!("'{} {} {}'", name, hash, url));
+        }
+    }
+    let script = include_str!("gpu-download.ps1")
+        .lines()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("{{files}}", &files.join(","))
+        .replace("{{directory}}", &path);
+    Some(script)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn gpu_command(out: *mut u8, cap: usize) -> bool {
+    let Some(root) = ROOT.get() else { return false };
+    let dir = crate::service::models(root).join("madlad-v1");
+    let Some(command) = download_command(&dir) else {
+        return false;
+    };
+    if out.is_null() || command.len() >= cap {
+        return false;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(command.as_ptr(), out, command.len());
+        *out.add(command.len()) = 0;
+    }
+    true
+}
+
 static ACTION: AtomicU32 = AtomicU32::new(0);
 static VIEW: Mutex<[u32; 7]> = Mutex::new([0; 7]);
 #[unsafe(no_mangle)]
@@ -122,6 +198,7 @@ fn remaining(root: &Path) -> u32 {
 }
 impl Manager {
     pub fn new(root: &Path, demo: bool) -> Self {
+        let _ = ROOT.set(root.to_owned());
         let pref = if demo {
             String::new()
         } else {
@@ -138,7 +215,6 @@ impl Manager {
         }
     }
     pub fn tick(&mut self, root: &Path, mode: usize, enabled: bool, demo: bool) -> bool {
-        let before = self.online;
         let action = ACTION.swap(0, Relaxed);
         let save = |s: &str| {
             if !demo && let Some(dir) = crate::preferences::dir() {
@@ -212,9 +288,6 @@ impl Manager {
                 speed,
             ];
         }
-        if before != self.online {
-            invalidate_translations();
-        }
         self.online
     }
 }
@@ -223,6 +296,16 @@ impl Manager {
 mod tests {
     use super::*;
     use samp_text::{Document, Page};
+
+    #[test]
+    fn gpu_command_uses_the_manifest_and_quotes_the_model_path() {
+        let cmd = download_command(Path::new(r"C:\Game's folder\madlad-v1")).unwrap();
+        assert!(cmd.contains("Game''s folder"));
+        assert_eq!(cmd.matches("https://").count(), 7);
+        assert!(cmd.contains("Get-ModelDigest"));
+        assert!(!cmd.contains("{{"));
+        assert!(cmd.len() < 8192);
+    }
 
     fn translated(service: &mut Service, doc: &Document) -> String {
         let start = Instant::now();

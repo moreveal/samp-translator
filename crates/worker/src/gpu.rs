@@ -24,7 +24,7 @@ fn event(line: impl std::fmt::Display) {
 fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain([0]).collect()
 }
-fn driver() -> Result<()> {
+pub fn driver() -> Result<()> {
     unsafe {
         let dll = LoadLibraryExW(
             wide(Path::new("nvcuda.dll")).as_ptr(),

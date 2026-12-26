@@ -131,6 +131,102 @@ fn routes_are_isolated_and_never_chain() {
 }
 
 #[test]
+fn only_effective_routes_invalidate_their_direction() {
+    let mut cfg = Settings {
+        input: 2,
+        output: 10,
+        ..Default::default()
+    };
+    let check = |old: &Settings, new: &Settings, incoming, outgoing| {
+        let expected = Changes { incoming, outgoing };
+        assert_eq!(old.changes(new), expected);
+        assert_eq!(new.changes(old), expected);
+    };
+    let mut next = cfg.clone();
+    next.preview = !cfg.preview;
+    next.profiles[3].key = "unselected".into();
+    next.saved.push(3);
+    next.paths[0] = 2;
+    next.local_gpu = true;
+    check(&cfg, &next, false, false);
+    next.profiles[2].model = "another-model".into();
+    check(&cfg, &next, true, false);
+    next.profiles[10].tokens *= 2;
+    check(&cfg, &next, true, true);
+
+    let mut next = cfg.clone();
+    next.paths[7] = 2;
+    check(&cfg, &next, false, true);
+    cfg = next.clone();
+    next.profiles[2].key = "rotated".into();
+    check(&cfg, &next, true, true);
+    next = cfg.clone();
+    next.local_backup[6] = true;
+    check(&cfg, &next, false, true);
+    cfg = next.clone();
+    next.local_gpu = true;
+    check(&cfg, &next, false, true);
+
+    cfg.paths[..6].fill(3);
+    next = cfg.clone();
+    next.input = 0;
+    next.profiles[3].format = 1;
+    check(&cfg, &next, false, false);
+    next.paths[4] = 0;
+    check(&cfg, &next, true, false);
+    cfg = next.clone();
+    next.local_backup[4] = true;
+    check(&cfg, &next, false, false);
+}
+
+#[test]
+fn unchanged_keyless_connection_is_saved_once() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let old = std::mem::take(&mut *STATE.lock().unwrap());
+    let mut form: Form = unsafe { std::mem::zeroed() };
+    let ok = [0, 1, 1]
+        .into_iter()
+        .all(|action| unsafe { online_form(16, &mut form, action) });
+    let saved = std::mem::replace(&mut *STATE.lock().unwrap(), old);
+    assert!(ok && saved.dirty);
+    assert_eq!(saved.settings.saved, vec![16]);
+}
+
+#[test]
+fn saving_preview_keeps_the_active_route_and_usage() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let mut cfg = Settings {
+        output: 10,
+        ..Default::default()
+    };
+    let mut session = Session {
+        cfg: cfg.clone(),
+        checks: vec![],
+        mode: 1,
+        initialized: true,
+    };
+    cfg.preview = false;
+    cfg.profiles[3].model = "unused".into();
+    let old = {
+        let mut st = STATE.lock().unwrap();
+        let old = std::mem::take(&mut *st);
+        st.settings = cfg;
+        st.dirty = true;
+        st.stats[10].tokens = 123;
+        old
+    };
+    let delay = online_delay();
+    let changes = session.tick(Path::new("."), 1);
+    let updated = DELAY.swap(delay, Relaxed);
+    let saved = std::mem::replace(&mut *STATE.lock().unwrap(), old);
+    PATH_CONTEXT.with(|c| *c.borrow_mut() = None);
+    assert_eq!(changes, Changes::default());
+    assert_eq!(updated, u32::MAX);
+    assert_eq!(saved.stats[10].tokens, 123);
+    assert_eq!(session.cfg.profiles[3].model, "unused");
+}
+
+#[test]
 fn paths_inherit_types_and_keep_one_local_family() {
     let mut cfg = Settings::default();
     cfg.input = 16;

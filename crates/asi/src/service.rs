@@ -396,6 +396,33 @@ fn shared_storage(base: &std::path::Path) -> Option<PathBuf> {
     Some(dir)
 }
 
+pub fn probe_gpu(root: &std::path::Path) -> Option<bool> {
+    let mut cmd = Command::new(unpack(root)?);
+    cmd.arg(models(root))
+        .arg("gpu-check")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let job = Job::new()?;
+    let mut child = launch_worker(cmd)?;
+    if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } == 0 {
+        return None;
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(12) {
+        if let Some(status) = child.try_wait().ok()? {
+            return match status.code() {
+                Some(0) => Some(true),
+                Some(42) => Some(false),
+                _ => None,
+            };
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
 pub fn init_player_models() {
     if let Some(base) = std::env::var_os("LOCALAPPDATA")
         && let Some(dir) = shared_storage(std::path::Path::new(&base))

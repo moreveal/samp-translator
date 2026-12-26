@@ -33,7 +33,9 @@ Fast and Quality run locally without API keys, Python, MoonLoader or SAMPFUNCS. 
 | Lightweight, intended for most PCs | Optional model for better translation quality |
 | RU → EN pack: ~31 MiB | ~3.55 GB download; allow 5 GB storage and 4 GiB VRAM |
 
-**Online · API** uses a provider or your own compatible server without downloading a model. Choose a service and enter its key and model ID as needed. Under **Configure translation paths** you can keep incoming translation local and use an API for replies. Selected external services receive the text and may bill you. [Setup and local test coverage](docs/ONLINE.md).
+If the NVIDIA download fails, open **Trouble installing automatically?** in **Translation mode**. Copy the PowerShell command, close the game and run it in PowerShell. Restart the game and choose **NVIDIA GPU**.
+
+**Online · API** uses a provider or your own compatible server without downloading a model. Choose a service and enter its key and model ID as needed. Set incoming and outgoing defaults in **Translation mode**. Use the gear beside each switch to choose a translator and local fallback for that item. Selected external services receive the text and may bill you. [Setup and local test coverage](docs/ONLINE.md).
 
 Switch modes in the game. [Model details and benchmarks](docs/MODELS.md)
 

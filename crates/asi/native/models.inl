@@ -1,6 +1,38 @@
 extern "C" void model_info(unsigned *);
 extern "C" void model_action(unsigned);
 bool panel = false;
+void modelMark(ImDrawList *, ImVec2, unsigned, bool);
+void hardwareIcon(ImDrawList *draw, ImVec2 center, bool gpu, float scale = 1.f) {
+    auto at = [&](float dx, float dy) { return ImVec2(center.x + dx * scale, center.y + dy * scale); };
+    constexpr float x = 0, y = 0;
+    constexpr ImU32 green = IM_COL32(153, 219, 168, 255);
+    auto chip = [&](ImU32 col) {
+        for (int i = -1; i <= 1; i++) {
+            draw->AddLine(at(x - 13, y + 5 * i), at(x + 13, y + 5 * i), col, 1.7f);
+            draw->AddLine(at(x + 5 * i, y - 13), at(x + 5 * i, y + 13), col, 1.7f);
+        }
+        draw->AddRectFilled(at(x - 9, y - 9), at(x + 9, y + 9), IM_COL32(44, 34, 68, 255), 3);
+        draw->AddRect(at(x - 9, y - 9), at(x + 9, y + 9), col, 3, 0, 1.6f);
+        draw->AddRectFilled(at(x - 5, y - 5), at(x + 5, y + 5), col, 2);
+    };
+    auto card = [&]() {
+        draw->AddRect(at(x - 15, y - 9), at(x + 15, y + 9), green, 3, 0, 1.8f);
+        draw->AddLine(at(x - 18, y - 12), at(x - 18, y + 11), green, 1.7f);
+        draw->AddLine(at(x - 10, y + 12), at(x + 4, y + 12), green, 2);
+        for (float dx : {-6.f, 6.f}) {
+            draw->AddCircle(at(x + dx, y), 4.6f * scale, green, 16, 1.2f);
+            for (int i = 0; i < 5; i++) {
+                float angle = i * 1.256637f;
+                draw->AddLine(at(x + dx, y), at(x + dx + cosf(angle) * 3.6f, y + sinf(angle) * 3.6f), green,
+                              1.35f);
+            }
+        }
+    };
+    if (gpu)
+        card();
+    else
+        chip(IM_COL32(194, 164, 255, 255));
+}
 #include "online.inl"
 constexpr float sideGap = 8;
 unsigned modelData[7]{};
@@ -20,11 +52,11 @@ const char *profileLabel() {
     case 2:
         return tr("Загрузка…", "Downloading…", "Завантаження…");
     case 4:
-        return "MADLAD";
+        return tr("На видеокарте", "On GPU", "На відеокарті");
     case 5:
         return tr("На паузе", "Paused", "Призупинено");
     default:
-        return "Firefox";
+        return tr("На процессоре", "On CPU", "На процесорі");
     }
 }
 // Vector status marks share the same scale as the card text.
@@ -63,15 +95,7 @@ void modelPanel() {
     auto size = GetIO().DisplaySize;
     float width = compactPanel() ? std::min(size.x - 12, onlinePanel ? 480.f : 348.f) : sideWidth();
     float cx = compactPanel() ? size.x * .5f : size.x * .5f + (448.f + sideGap) * .5f;
-    float onlineHeight =
-        hubPanel ? 676.f
-        : advancedPanel || routesPanel
-            ? 376.f
-            : 310.f + (online_kind(provider) <= 10 ? 64.f : 0.f) +
-                  ((online_kind(provider) == 7 || online_kind(provider) == 10 || online_kind(provider) == 14)
-                       ? 64.f
-                       : 0.f);
-    float height = onlinePanel ? onlineHeight : modelData[0] == 4 ? 366.f : 440.f;
+    float height = onlinePanel ? onlineHeight() : modelData[0] == 4 ? 366.f : 440.f;
     float center =
         std::clamp(size.y * .5f + menuOffset.y, height * .5f, std::max(height * .5f, size.y - height * .5f));
     SetNextWindowPos({cx + menuOffset.x, center}, ImGuiCond_Always, {.5f, .5f});
@@ -91,19 +115,12 @@ void modelPanel() {
                green = IM_COL32(153, 219, 168, 255);
     const char *title = !onlinePanel    ? tr("Модель перевода", "Translation model", "Модель перекладу")
                         : hubPanel      ? tr("Подключения", "Connections", "Підключення")
-                        : routesPanel   ? tr("Пути перевода", "Translation paths", "Шляхи перекладу")
-                        : advancedPanel ? tr("Дополнительно", "Advanced", "Додатково")
-                                        : tr("Онлайн", "Online", "Онлайн");
+                                        : tr("Подключение", "Connection", "Підключення");
     draw->AddText(heading, heading->FontSize, at(onlinePanel ? 42 : 16, 14), IM_COL32_WHITE, title);
     if (onlinePanel) {
         SetCursorPos({10, 10});
         if (InvisibleButton("##back", {27, 30})) {
-            if (routesPanel) {
-                routesPanel = false;
-                hubPanel = true;
-            } else if (advancedPanel)
-                advancedPanel = false;
-            else if (!hubPanel)
+            if (!hubPanel)
                 hubPanel = true;
             else {
                 onlinePanel = false;
@@ -131,7 +148,6 @@ void modelPanel() {
     if (InvisibleButton("##online", {w, 53})) {
         onlinePanel = true;
         hubPanel = true;
-        routesPanel = advancedPanel = false;
         if (isOnline)
             provider = net[7] ? net[7] : net[8];
         online_form(provider, &form, 0);
@@ -169,31 +185,9 @@ void modelPanel() {
             modelMark(draw, at(width - 34, y + 19), phase, active);
     };
     // The cards show the active engine, not merely the last download request.
-    auto chip = [&](float x, float y, ImU32 col) {
-        for (int i = -1; i <= 1; i++) {
-            draw->AddLine(at(x - 13, y + 5 * i), at(x + 13, y + 5 * i), col, 1.7f);
-            draw->AddLine(at(x + 5 * i, y - 13), at(x + 5 * i, y + 13), col, 1.7f);
-        }
-        draw->AddRectFilled(at(x - 9, y - 9), at(x + 9, y + 9), IM_COL32(44, 34, 68, 255), 3);
-        draw->AddRect(at(x - 9, y - 9), at(x + 9, y + 9), col, 3, 0, 1.6f);
-        draw->AddRectFilled(at(x - 5, y - 5), at(x + 5, y + 5), col, 2);
-    };
-    auto card = [&](float x, float y) {
-        draw->AddRect(at(x - 15, y - 9), at(x + 15, y + 9), green, 3, 0, 1.8f);
-        draw->AddLine(at(x - 18, y - 12), at(x - 18, y + 11), green, 1.7f);
-        draw->AddLine(at(x - 10, y + 12), at(x + 4, y + 12), green, 2);
-        for (float dx : {-6.f, 6.f}) {
-            draw->AddCircle(at(x + dx, y), 4.6f, green, 16, 1.2f);
-            for (int i = 0; i < 5; i++) {
-                float angle = i * 1.256637f;
-                draw->AddLine(at(x + dx, y), at(x + dx + cosf(angle) * 3.6f, y + sinf(angle) * 3.6f), green,
-                              1.35f);
-            }
-        }
-    };
     box(49, 83, !running);
-    chip(43, 78, violet);
-    label(69, 58, "Firefox");
+    hardwareIcon(draw, at(43, 78), false);
+    label(69, 58, tr("На процессоре", "On CPU", "На процесорі"));
     label(69, 80, "Firefox  ·  CPU", violet);
     label(27, 105,
           tr("Мало памяти, без видеокарты", "Low memory, no GPU needed", "Мало пам’яті, без відеокарти"),
@@ -207,8 +201,8 @@ void modelPanel() {
         SetTooltip("Firefox Translations · fxtranslate 0.5.1\n%s",
                    tr("Использует процессор", "Runs on CPU", "Працює на процесорі"));
     box(142, 141, running);
-    card(43, 171);
-    label(69, 151, "MADLAD");
+    hardwareIcon(draw, at(43, 171), true);
+    label(69, 151, tr("На видеокарте", "On GPU", "На відеокарті"));
     label(69, 173, "MADLAD · NVIDIA", green);
     float right = width - 29;
     draw->AddRectFilled(at(right - 40, 171), at(right, 193), IM_COL32(57, 92, 65, 215), 6);
@@ -218,11 +212,13 @@ void modelPanel() {
     draw->AddLine(at(col - 12, 213), at(col - 12, 270), IM_COL32(115, 98, 148, 104));
     char temp[180];
     bool measured = running && modelData[4];
-    snprintf(temp, sizeof temp, tr("%s%u мс", "%s%u ms", "%s%u мс"), measured ? "" : "~",
-             measured ? modelData[4] : 110);
+    if (measured)
+        snprintf(temp, sizeof temp, tr("%u мс", "%u ms", "%u мс"), modelData[4]);
+    else
+        strcpy_s(temp, "—");
     draw->AddText(heading, heading->FontSize, at(28, 214), IM_COL32_WHITE, temp);
     draw->AddText(heading, heading->FontSize, at(col, 214), IM_COL32_WHITE, tr("~3 ГБ", "~3 GB", "~3 ГБ"));
-    label(28, 243, measured ? tr("На вашем ПК", "On your PC", "На вашому ПК") : "RTX 5070", soft);
+    label(28, 243, tr("На вашем ПК", "On your PC", "На вашому ПК"), soft);
     label(col, 243, tr("Видеопамять", "VRAM", "Відеопам’ять"), soft);
     SetCursorPos({15, 142});
     bool selectable = enabled && !running && !busy;

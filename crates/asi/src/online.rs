@@ -50,7 +50,29 @@ impl Default for Settings {
         }
     }
 }
+#[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
+pub struct Changes {
+    pub incoming: bool,
+    pub outgoing: bool,
+}
+
 impl Settings {
+    // Compare the routes prepare_path actually uses. An explicit selection
+    // overrides the default, and local paths have no secondary fallback.
+    fn changes(&self, next: &Self) -> Changes {
+        let changed = |i: usize| {
+            let id = self.selected(i);
+            id != next.selected(i)
+                || (id != 0 && self.profiles[id] != next.profiles[id])
+                || (id != 0 && self.local_backup[i] != next.local_backup[i])
+                || ((id == 0 || self.local_backup[i]) && self.local_gpu != next.local_gpu)
+        };
+        Changes {
+            incoming: (0..6).any(changed),
+            outgoing: (6..8).any(changed),
+        }
+    }
+
     fn selected(&self, path: usize) -> usize {
         if self.paths[path] == usize::MAX {
             if path < 6 { self.input } else { self.output }
@@ -187,6 +209,24 @@ impl Default for State {
     }
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
+// Exercise the real popup with a saved service without changing player settings or sending requests.
+pub fn preview_path(render: impl FnOnce() -> i32) -> i32 {
+    let old = {
+        let mut state = STATE.lock().unwrap();
+        let old = std::mem::take(&mut *state);
+        state.settings.saved.push(16);
+        old
+    };
+    let result = render();
+    let shown = std::mem::replace(&mut *STATE.lock().unwrap(), old);
+    let mut expected = inherit_paths();
+    expected[0] = 16;
+    if shown.settings.paths != expected || !shown.settings.local_backup[0] || !shown.check.is_empty() {
+        return -46;
+    }
+    result
+}
+
 static DELAY: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
 extern "C" fn online_delay() -> u32 {
@@ -307,16 +347,18 @@ unsafe extern "C" fn online_form(id: u32, data: *mut Form, action: u32) -> bool 
             ));
             return true;
         }
-        if serde_json::to_vec(&next).ok() == serde_json::to_vec(s).ok() {
-            return true;
-        }
         if !next.saved.contains(&id) {
             next.saved.push(id);
+        } else if serde_json::to_vec(&next).ok() == serde_json::to_vec(s).ok() {
+            return true;
         }
+        let edited = next.profiles[id] != s.profiles[id];
         st.settings = next;
         st.dirty = true;
-        st.check.clear();
-        st.stats[id] = Stat::default();
+        if edited {
+            st.check.retain(|(slot, _, _, _)| *slot != id);
+            st.stats[id] = Stat::default();
+        }
     }
     if action == 2 || action == 4 {
         if p_url_empty(&st.settings, id) {
@@ -434,18 +476,10 @@ impl Session {
     pub fn enabled(&self, out: bool) -> bool {
         let start = if out { 6 } else { 0 };
         let end = if out { 8 } else { 6 };
-        if (start..end).any(|i| self.cfg.selected(i) == 0 || self.cfg.local_backup[i]) {
-            return false;
-        }
-
-        if out {
-            self.cfg.output != 0
-        } else {
-            self.cfg.input != 0
-        }
+        (start..end).all(|i| self.cfg.selected(i) != 0 && !self.cfg.local_backup[i])
     }
     pub fn launch(&self, root: &Path, pair: &'static str, out: bool) -> Option<Service> {
-        let id = if out { self.cfg.output } else { self.cfg.input };
+        let id = self.cfg.selected(if out { 6 } else { 0 });
         let service = if !self.enabled(out) {
             if self.cfg.local_gpu {
                 Service::network(root.into(), pair, self.cfg.route(0, pair, false))
@@ -465,7 +499,7 @@ impl Session {
             s
         })
     }
-    pub fn tick(&mut self, root: &Path, mode: usize) -> bool {
+    pub fn tick(&mut self, root: &Path, mode: usize) -> Changes {
         let mut st = STATE.lock().unwrap();
         st.root = root.into();
         st.mode = mode;
@@ -474,20 +508,29 @@ impl Session {
             self.initialized = true;
         }
         let changed = std::mem::take(&mut st.dirty);
+        let routes = if changed {
+            self.cfg.changes(&st.settings)
+        } else {
+            Changes::default()
+        };
         if changed || mode != self.mode || PATH_CONTEXT.with(|c| c.borrow().is_none()) {
             PATH_CONTEXT.with(|c| {
                 *c.borrow_mut() = Some((std::rc::Rc::new(st.settings.clone()), root.into(), mode))
             });
         }
         if changed || mode != self.mode {
+            let reset = |id: usize| {
+                mode != self.mode || self.cfg.profiles.get(id) != st.settings.profiles.get(id)
+            };
+            let reset: [bool; 49] = std::array::from_fn(reset);
+            self.checks.retain(|(id, _, _)| !reset[*id]);
             self.mode = mode;
-            self.checks.clear();
             let mut pending = [false; 49];
             for (id, _, _, _) in &st.check {
                 pending[*id] = true;
             }
             for (i, s) in st.stats.iter_mut().enumerate() {
-                if !pending[i] {
+                if reset[i] && !pending[i] {
                     *s = Stat::default()
                 }
             }
@@ -546,7 +589,7 @@ impl Session {
             }
             true
         });
-        changed
+        routes
     }
 }
 #[test]

@@ -4,7 +4,7 @@ struct OnlineForm {
 };
 extern "C" bool online_form(unsigned, OnlineForm *, unsigned);
 extern "C" void online_stats(unsigned, unsigned *);
-bool onlinePanel = false, routesPanel = false;
+bool onlinePanel = false;
 unsigned provider = 2;
 OnlineForm form{};
 ImVec2 keyPoint{};
@@ -68,7 +68,7 @@ const char *netStatus(unsigned i) {
 }
 extern "C" size_t online_models(unsigned, char *, size_t);
 extern unsigned modelData[7];
-bool advancedPanel = false, hubPanel = true;
+bool hubPanel = true;
 struct Hub {
     unsigned incoming, outgoing, local, path[8], backup[8];
 };
@@ -81,13 +81,26 @@ extern "C" size_t online_entries(HubEntry *, size_t);
 extern "C" unsigned online_clone(unsigned);
 extern "C" void online_remove(unsigned);
 Hub hub{};
+extern "C" unsigned gpu_status(bool);
+extern "C" bool gpu_command(char *, size_t);
+int gpuFixture = 0;
+bool gpuHelp = false;
+float helpHeight() { return modelData[0] == 4 ? 0.f : gpuHelp ? 142.f : 39.f; }
 HubEntry entries[49]{};
 size_t entryCount = 0;
-unsigned routeTab = 0;
+bool languageModel(unsigned kind) { return kind >= 2 && kind <= 10; }
+bool customServer(unsigned kind) { return kind == 7 || kind == 10 || kind == 14; }
+float onlineHeight() {
+    if (hubPanel)
+        return (entryCount ? 372.f : 348.f) + helpHeight();
+    unsigned kind = online_kind(provider);
+    int fields = int(customServer(kind)) + int(kind != 16) + int(kind <= 10);
+    return 246.f + fields * 64.f + (languageModel(kind) ? 106.f : kind == 16 ? 34.f : 0.f);
+}
 const char *connectionName(unsigned slot) {
     static char labels[49][640];
     if (!slot)
-        return hub.local ? "MADLAD" : "Firefox";
+        return tr("На компьютере", "On this PC", "На комп’ютері");
     for (size_t i = 0; i < entryCount; ++i)
         if (entries[i].slot == slot) {
             snprintf(labels[slot], sizeof labels[slot], "%s%s%s", providerName(slot),
@@ -102,60 +115,163 @@ void chevron(ImVec2 p, bool right = false) {
         d->AddLine(right ? ImVec2(p.x - 2, p.y + a) : ImVec2(p.x + a, p.y - 2),
                    right ? ImVec2(p.x + 2, p.y) : ImVec2(p.x, p.y + 2), ImGui::GetColorU32(accent), 1.6f);
 }
+int pathPreview = 0;
+ImVec2 gearPoint{}, servicePoint{}, backupPoint{};
+bool pathOpen = false;
+void pathSettings(const char *title, unsigned index) {
+    using namespace ImGui;
+    PushID(int(index));
+    const bool custom = hub.path[index] != ~0u || hub.backup[index];
+    const auto pos = GetCursorScreenPos();
+    if (pathPreview && index == 0)
+        gearPoint = {pos.x + 12, pos.y + 12};
+    if (InvisibleButton("##pathSettings", {24, 24}))
+        OpenPopup("##translatorChoice");
+    const bool hover = IsItemHovered();
+    auto draw = GetWindowDrawList();
+    const auto color = hover ? IM_COL32_WHITE : custom || IsPopupOpen("##translatorChoice")
+                         ? IM_COL32(187, 142, 255, 255) : IM_COL32(164, 151, 185, 255);
+    auto font = GetFont();
+    const ImWchar icon = font->FindGlyphNoFallback(0xe713) ? 0xe713 : 0x2026;
+    const auto glyph = font->FindGlyph(icon);
+    // Align the glyph bounds with the switch center independently of the font baseline.
+    const float scale = GetFontSize() / font->FontSize;
+    const float x = std::round(pos.x + 12 - (glyph->X0 + glyph->X1) * scale * .5f);
+    const float y = std::round(pos.y + 12 - (glyph->Y0 + glyph->Y1) * scale * .5f);
+    font->RenderChar(draw, GetFontSize(), {x, y}, color, icon);
+    if (!IsPopupOpen("##translatorChoice")) {
+        if (hover) {
+            entryCount = online_entries(entries, 49);
+            auto route = hub.path[index] == ~0u ? (index < 6 ? hub.incoming : hub.outgoing) : hub.path[index];
+            SetTooltip("%s · %s", tr("Переводчик", "Translator", "Перекладач"), connectionName(route));
+        }
+        PopID();
+        return;
+    }
+    PushStyleVar(ImGuiStyleVar_WindowPadding, {13, 12});
+    PushStyleVar(ImGuiStyleVar_PopupRounding, 10);
+    PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, 8});
+    const auto viewport = GetIO().DisplaySize;
+    float left = pos.x + 326 < viewport.x ? pos.x + 30 : pos.x - 300;
+    if (left < 4)
+        left = (viewport.x - 294) * .5f;
+    SetNextWindowPos({left, std::max(5.f, std::min(pos.y - 12, viewport.y - 284))});
+    SetNextWindowSize({294, 0});
+    if (BeginPopup("##translatorChoice", ImGuiWindowFlags_AlwaysAutoResize)) {
+        pathOpen = true;
+        entryCount = online_entries(entries, 49);
+        auto &value = hub.path[index];
+        auto &backup = hub.backup[index];
+        const unsigned prev = value, oldBackup = backup;
+        const unsigned inherited = index < 6 ? hub.incoming : hub.outgoing;
+        TextColored(accent, "%s", title);
+        const float width = GetContentRegionAvail().x;
+        auto option = [&](unsigned slot, const char *text) {
+            PushID(int(slot));
+            bool chosen = value == slot;
+            auto p = GetCursorScreenPos();
+            if (pathPreview && slot == 16)
+                servicePoint = {p.x + 30, p.y + 12};
+            const float rowWidth = GetContentRegionAvail().x;
+            if (Selectable("##option", chosen, ImGuiSelectableFlags_DontClosePopups, {rowWidth, 24}))
+                value = slot;
+            auto list = GetWindowDrawList();
+            list->PushClipRect(p, {p.x + rowWidth - 25, p.y + 24}, true);
+            list->AddText({p.x + 6, p.y + 3}, IM_COL32_WHITE, text);
+            list->PopClipRect();
+            if (chosen)
+                modelMark(list, {p.x + rowWidth - 12, p.y + 12}, 0, true);
+            if (IsItemHovered() && CalcTextSize(text).x > rowWidth - 31)
+                SetTooltip("%s", text);
+            PopID();
+        };
+        char inheritedName[768];
+        snprintf(inheritedName, sizeof inheritedName, "%s · %s",
+                 tr("По умолчанию", "Default", "Типово"), connectionName(inherited));
+        option(~0u, inheritedName);
+        option(0, connectionName(0));
+        if (entryCount) {
+            BeginChild("##saved", {width, float(std::min<size_t>(entryCount, 4)) * 32 - 4}, false,
+                       ImGuiWindowFlags_NoBackground);
+            for (size_t j = 0; j < entryCount; ++j)
+                option(entries[j].slot, connectionName(entries[j].slot));
+            EndChild();
+        }
+        if (!entryCount || (value == ~0u ? inherited : value) != 0)
+            Separator();
+        if ((value == ~0u ? inherited : value) != 0) {
+            if (pathPreview) {
+                auto p = GetCursorScreenPos();
+                backupPoint = {p.x + width - 16, p.y + 12};
+            }
+            toggleRow(tr("Локальный резерв", "Local fallback", "Локальний резерв"), 128, width, &backup);
+            if (IsItemHovered())
+                SetTooltip("%s", tr("При сбое сервиса переводит компьютер", "Use this PC if the service fails",
+                                    "Якщо сервіс недоступний, перекладає комп’ютер"));
+        }
+        if (!entryCount && Button(tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс"), {width, 30})) {
+            panel = onlinePanel = true;
+            hubPanel = false;
+            provider = 16;
+            online_form(provider, &form, 0);
+            CloseCurrentPopup();
+        }
+        if (prev != value || oldBackup != backup)
+            online_hub(&hub, true);
+        EndPopup();
+    }
+    PopStyleVar(3);
+    PopID();
+}
 void onlineSettings(float w) {
     using namespace ImGui;
     auto d = GetWindowDrawList();
     auto origin = GetWindowPos();
-    auto pt = [&](float x, float y) { return ImVec2(origin.x + 15 + x, origin.y + y); };
-    auto at = [&](float x, float y) { SetCursorPos({15 + x, y}); };
+    float offsetY = 0;
+    auto pt = [&](float x, float y) { return ImVec2(origin.x + 15 + x, origin.y + y + offsetY); };
+    auto at = [&](float x, float y) { SetCursorPos({15 + x, y + offsetY}); };
     auto soft = GetColorU32(muted);
     constexpr auto violet = IM_COL32(194, 164, 255, 255);
     auto label = [&](float y, const char *s) { d->AddText(pt(0, y), soft, s); };
-    auto link = [&](float x, float y, const char *s) {
-        at(x, y - 3);
-        bool clicked = InvisibleButton(s, {CalcTextSize(s).x + 2, 23});
-        d->AddText(pt(x, y), IsItemHovered() ? IM_COL32_WHITE : violet, s);
+    auto button = [&](float x, float y, float width, float height, const char *text, bool primary = false) {
+        at(x, y);
+        bool clicked = InvisibleButton(text, {width, height});
+        bool hover = IsItemHovered();
+        auto fill = primary ? (hover ? IM_COL32(141, 88, 242, 255) : IM_COL32(119, 68, 216, 255))
+                            : (hover ? IM_COL32(65, 47, 97, 255) : IM_COL32(46, 36, 67, 255));
+        d->AddRectFilled(pt(x, y), pt(x + width, y + height),
+                         IsItemActive() ? IM_COL32(92, 54, 166, 255) : fill, 7);
+        d->AddRect(pt(x, y), pt(x + width, y + height), IM_COL32(191, 157, 255, hover ? 140 : 55), 7);
+        auto size = CalcTextSize(text);
+        d->AddText(pt(x + (width - size.x) * .5f, y + (height - size.y) * .5f),
+                   primary || hover ? IM_COL32_WHITE : IM_COL32(222, 206, 255, 255), text);
         return clicked;
     };
-    auto button = [&](float y, const char *s) {
-        at(0, y);
-        PushStyleColor(ImGuiCol_Button, ImVec4(.47f, .27f, .85f, 1));
-        PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(.55f, .34f, .93f, 1));
-        bool clicked = Button(s, {w, 32});
-        PopStyleColor(2);
-        return clicked;
+    auto compactButton = [&](float y, const char *text) {
+        float width = CalcTextSize(text).x + 22;
+        return button(w - width, y - 4, width, 25, text);
     };
     PushStyleVar(ImGuiStyleVar_FramePadding, {12, 7});
     PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, 8});
     entryCount = online_entries(entries, 49);
     online_stats(provider, net);
-    auto choice = [&](float y, const char *id, unsigned &n, bool config, bool backup = false) {
+    auto chooseProvider = [&](float y, unsigned current) {
         at(0, y);
         SetNextItemWidth(w);
-        auto name = [&](unsigned i) {
-            return i        ? connectionName(i)
-                   : backup ? tr("Без резерва", "No fallback", "Без резерву")
-                            : connectionName(0);
-        };
-        if (BeginCombo(id, name(n), ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightRegular)) {
-            if (config && IsWindowAppearing() && (net[7] || net[8]))
+        if (BeginCombo("##provider", providerName(provider), ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightRegular)) {
+            if (IsWindowAppearing() && (net[7] || net[8]))
                 for (unsigned j = 1; j <= 16; ++j)
                     if (j != 15)
                         online_form(j, &form, 4);
-            for (unsigned j = 0; j < (config ? 17u : unsigned(entryCount) + 1); ++j) {
-                unsigned i = config ? j : (j ? entries[j - 1].slot : 0);
-                if (config && i == 0)
-                    continue;
-                if (i == 15 && !backup)
+            for (unsigned i = 1; i <= 16; ++i) {
+                if (i == 15)
                     continue;
                 unsigned stat[9]{};
-                if (i && i != 15)
-                    online_stats(i, stat);
+                online_stats(i, stat);
                 auto p = GetCursorScreenPos();
-                if (Selectable(name(i), i == n)) {
-                    n = i;
-                    if (config)
-                        online_form(n, &form, 0);
+                if (Selectable(providerName(i), i == current) && i != current) {
+                    provider = i;
+                    online_form(provider, &form, 0);
                 }
                 if (i == 16 && IsItemHovered())
                     SetTooltip("%s", tr("Из версии 1.9, без API-ключа", "From version 1.9, no API key",
@@ -176,7 +292,7 @@ void onlineSettings(float w) {
                         SetTooltip("%s", netStatus(stat[0]));
                 }
             }
-            if (config && Selectable(tr("Проверить все", "Check all", "Перевірити всі")))
+            if (Selectable(tr("Проверить все", "Check all", "Перевірити всі")))
                 for (unsigned j = 1; j <= 16; ++j)
                     if (j != 15)
                         online_form(j, &form, 2);
@@ -186,258 +302,256 @@ void onlineSettings(float w) {
         chevron(pt(w - 15, y + 15));
     };
     auto save = [&]() { return online_form(provider, &form, 1); };
-    auto nav = [&](float y, const char *text) {
-        at(0, y);
-        bool go = InvisibleButton(text, {w, 30});
-        d->AddText(pt(0, y + 6), IsItemHovered() ? IM_COL32_WHITE : violet, text);
-        chevron(pt(w - 14, y + 15), true);
-        return go;
-    };
     if (hubPanel) {
         online_hub(&hub, false);
+        if (gpuFixture == 42 || gpuFixture == 43)
+            hub.local = 1;
         Hub before = hub;
-        label(49, tr("Локальная модель", "Local model", "Локальна модель"));
-        if(hub.local && modelData[0]){
-            char status[96];
-            if(modelData[0]==2 && modelData[2])
-                snprintf(status,sizeof status,"%.0f%% · %s",100.*modelData[1]/modelData[2],tr("Пауза","Pause","Пауза"));
-            else snprintf(status,sizeof status,"%s",modelData[0]==5?tr("Продолжить","Resume","Продовжити"):modelData[0]==4?tr("Готово","Ready","Готово"):modelData[0]>=6?tr("Ошибка","Error","Помилка"):tr("Подготовка…","Preparing…","Підготовка…"));
-            if(link(w-CalcTextSize(status).x,49,status) && (modelData[0]==2||modelData[0]==5))
-                model_action(modelData[0]==2?2:1);
+        const float half = (w - 10) * .5f, gpuX = half + 10;
+        const unsigned phase = modelData[0];
+        auto card = [&](float x, const char *title, bool selected) {
+            d->AddRectFilled(pt(x, 47), pt(x + half, 168),
+                             selected ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255), 10);
+            if (selected)
+                d->AddRect(pt(x, 47), pt(x + half, 168), IM_COL32(144, 98, 232, 240), 10, 0, 1.4f);
+            hardwareIcon(d, pt(x + 24, 66), x == gpuX, .7f);
+            d->AddText(pt(x + 45, 57), IM_COL32_WHITE, title);
+            if (selected)
+                modelMark(d, pt(x + half - 19, 66), phase, true);
+        };
+        auto caption = [&](float x, const char *text) {
+            d->AddText(pt(x + (half - CalcTextSize(text).x) * .5f, 134), violet, text);
+        };
+        card(0, tr("На процессоре", "CPU translation", "На процесорі"), !hub.local);
+        d->AddText(pt(12, 82), soft, tr("Для большинства ПК", "Works on most PCs", "Для більшості ПК"));
+        d->AddText(pt(12, 100), soft, tr("Видеокарта не нужна", "No GPU needed", "Відеокарта не потрібна"));
+        if (!hub.local)
+            caption(0, tr("Выбрано", "Selected", "Вибрано"));
+        else if (button(10, 127, half - 20, 31, tr("Выбрать процессор", "Use CPU", "Вибрати процесор")))
+            hub.local = 0;
+        if (IsMouseHoveringRect(pt(0, 47), pt(half, 123)) && IsWindowHovered())
+            SetTooltip("Firefox Translations");
+
+        card(gpuX, tr("Видеокарта NVIDIA", "NVIDIA GPU", "Відеокарта NVIDIA"), hub.local);
+        char detail[160]{}, action[96]{};
+        const char *first = tr("Нужно 4 ГБ видеопамяти", "Requires 4 GB of VRAM", "Потрібно 4 ГБ відеопам’яті");
+        const char *second = tr("На диске нужно 5 ГБ", "5 GB free disk space", "На диску потрібно 5 ГБ");
+        bool busy = phase == 1 || phase == 3;
+        const unsigned status = gpuFixture ? (gpuFixture == 44 ? 3 : 2)
+                                : phase >= 1 && phase <= 4 ? 2 : gpu_status(false);
+        bool failed = status >= 3;
+        if (phase == 2) {
+            float ratio = modelData[2] ? std::min(1.f, float(modelData[1]) / modelData[2]) : 0;
+            snprintf(detail, sizeof detail, "%.2f / %.2f %s  ·  %.0f%%", modelData[1] / 1e9,
+                     modelData[2] / 1e9, tr("ГБ", "GB", "ГБ"), ratio * 100);
+            first = detail;
+            second = "";
+            d->AddRectFilled(pt(gpuX + 12, 107), pt(w - 12, 112), IM_COL32(77, 57, 110, 255), 3);
+            if (ratio > 0)
+                d->AddRectFilled(pt(gpuX + 12, 107), pt(gpuX + 12 + (half - 24) * ratio, 112), violet, 3);
+        } else if (phase == 4) {
+            first = tr("Занимает ~3 ГБ видеопамяти", "Uses ~3 GB of VRAM", "Займає ~3 ГБ відеопам’яті");
+            if (modelData[4]) {
+                snprintf(detail, sizeof detail, tr("Перевод за %u мс", "Translation in %u ms", "Переклад за %u мс"),
+                         modelData[4]);
+                second = detail;
+            } else
+                second = tr("Время перевода —", "Translation time —", "Час перекладу —");
+        } else if (phase == 5)
+            second = tr("Загрузка на паузе", "Download paused", "Завантаження на паузі");
+        else if (phase == 6)
+            second = tr("Проверьте драйвер NVIDIA", "Check the NVIDIA driver", "Перевірте драйвер NVIDIA");
+        else if (phase == 7)
+            second = tr("Проверьте соединение", "Check your connection", "Перевірте з’єднання");
+        else if (phase == 8)
+            second = tr("Освободите 5 ГБ на диске", "Free up 5 GB of disk space", "Звільніть 5 ГБ на диску");
+        else if (phase == 9 || phase == 10)
+            second = tr("Нужна докачка файлов", "Some files are missing", "Потрібно докачати файли");
+        else if (phase >= 11)
+            second = tr("Не удалось запустить", "Could not start the model", "Не вдалося запустити");
+        else if (!modelData[5])
+            second = tr("Модель установлена", "Model installed", "Модель встановлено");
+        if (failed) {
+            first = status == 3 ? tr("NVIDIA недоступна", "NVIDIA GPU unavailable", "NVIDIA недоступна")
+                                : tr("Сбой проверки", "GPU check failed", "Збій перевірки");
+            second = tr("Выберите процессор", "Use CPU translation", "Виберіть процесор");
         }
-        const char *local[] = {"Firefox · CPU", "MADLAD · NVIDIA"};
-        int selected = int(hub.local);
-        at(0, 71);
-        if (pick("##local", selected, local, 2, w))
-            hub.local = selected;
-        label(113, tr("Подключения", "Connections", "Підключення"));
+        d->AddText(pt(gpuX + 12, 82), soft, first);
+        d->AddText(pt(gpuX + 12, 100), failed || phase >= 6 ? IM_COL32(251, 175, 117, 255) : soft, second);
+        if (IsMouseHoveringRect(pt(gpuX, 47), pt(w, 123)) && IsWindowHovered())
+            SetTooltip("MADLAD-400 3B · SM 7.0+ · 4 %s VRAM%s", tr("ГБ", "GB", "ГБ"),
+                       enabled ? "" : tr("\nСначала включите перевод", "\nEnable translation first",
+                                         "\nСпочатку увімкніть переклад"));
+        if (status < 2)
+            caption(gpuX, tr("Проверка видеокарты…", "Checking GPU…", "Перевірка відеокарти…"));
+        else if (failed) {
+            if (button(gpuX + 10, 127, half - 20, 31, tr("Проверить снова", "Check again", "Перевірити знову")))
+                gpu_status(true);
+        } else if (phase == 4 && hub.local)
+            caption(gpuX, tr("Работает", "Running", "Працює"));
+        else if (busy)
+            caption(gpuX, tr("Подготовка…", "Preparing…", "Підготовка…"));
+        else if (!enabled) {
+            if (modelData[5]) {
+                snprintf(action, sizeof action, tr("Загрузка: %.2f ГБ", "%.2f GB download", "Завантаження: %.2f ГБ"),
+                         modelData[5] / 1e9);
+                caption(gpuX, action);
+            } else
+                caption(gpuX, tr("Включите перевод", "Enable translation first", "Увімкніть переклад"));
+        } else {
+            if (phase == 2) {
+                auto pause = tr("Пауза", "Pause", "Пауза");
+                if (modelData[3])
+                    snprintf(action, sizeof action, "%s  ·  ~%u:%02u", pause, modelData[3] / 60, modelData[3] % 60);
+                else
+                    snprintf(action, sizeof action, "%s", pause);
+            } else if (modelData[5])
+                snprintf(action, sizeof action, "%s %.2f %s",
+                         phase == 5 ? tr("Докачать", "Resume", "Докачати") : tr("Скачать", "Download", "Завантажити"),
+                         modelData[5] / 1e9, tr("ГБ", "GB", "ГБ"));
+            else
+                snprintf(action, sizeof action, "%s", phase >= 6 ? tr("Повторить", "Retry", "Повторити")
+                    : tr("Выбрать видеокарту", "Use GPU", "Вибрати відеокарту"));
+            if (button(gpuX + 10, 127, half - 20, 31, action, phase != 2)) {
+                if (hub.local)
+                    model_action(phase == 2 ? 2 : 1);
+                else
+                    hub.local = 1;
+            }
+        }
+        if (failed) {
+            label(183, status == 3
+                       ? tr("Нужна совместимая NVIDIA с драйвером и 4 ГБ видеопамяти.",
+                            "Requires a compatible NVIDIA GPU, driver and 4 GB of VRAM.",
+                            "Потрібна сумісна NVIDIA з драйвером і 4 ГБ відеопам’яті.")
+                       : tr("Проверка не завершилась. Попробуйте ещё раз.",
+                            "The check did not finish. Try again.", "Перевірку не завершено. Спробуйте ще раз."));
+            gpuHelp = false;
+        } else if (status == 2 && phase != 4) {
+            static double copiedUntil = 0;
+            static bool copyFailed = false;
+            if (button(0, 177, w, 29, tr("Проблемы с автоматической установкой?",
+                                         "Trouble installing automatically?", "Проблеми з автоматичним встановленням?")))
+                gpuHelp = !gpuHelp;
+            chevron(pt(w - 16, 191), !gpuHelp);
+            if (gpuHelp) {
+                at(0, 212);
+                PushTextWrapPos(15 + w);
+                TextColored(muted, "%s", tr(
+                    "Скопируйте команду, закройте игру и вставьте её в PowerShell. Нажмите Enter. Файлы сохранятся в папку модели. Запустите игру и выберите NVIDIA.",
+                    "Copy the command, close the game and paste it into PowerShell. Press Enter to download the files into the model folder. Restart the game and select NVIDIA.",
+                    "Скопіюйте команду, закрийте гру й вставте її в PowerShell. Натисніть Enter. Файли збережуться в папці моделі. Запустіть гру й виберіть NVIDIA."));
+                PopTextWrapPos();
+                auto copy = GetTime() < copiedUntil ?
+                    (copyFailed ? tr("Не удалось скопировать", "Copy failed", "Не вдалося скопіювати")
+                                : tr("Команда скопирована", "Command copied", "Команду скопійовано"))
+                    : tr("Скопировать команду PowerShell", "Copy PowerShell command", "Скопіювати команду PowerShell");
+                if (button(0, 276, w, 31, copy, true)) {
+                    static char command[8192];
+                    copyFailed = !gpu_command(command, sizeof command);
+                    if (!copyFailed)
+                        SetClipboardText(command);
+                    copiedUntil = GetTime() + 3;
+                }
+            }
+        } else
+            gpuHelp = false;
+        offsetY = helpHeight();
+        label(178, tr("Онлайн-сервисы", "Online services", "Онлайн-сервіси"));
         auto add = tr("+ Добавить", "+ Add", "+ Додати");
-        if (link(w - CalcTextSize(add).x, 113, add)) {
+        bool adding = entryCount ? compactButton(178, add)
+                                 : button(0, 205, w, 36, tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс"));
+        if (adding) {
             hubPanel = false;
             provider = 16;
             online_form(provider, &form, 0);
         }
-        at(0, 138);
-        BeginChild("##subscriptions", {w, 83}, false, ImGuiWindowFlags_NoBackground);
-        if (!entryCount)
-            TextWrapped("%s", tr("Добавь API-подключение. Оно появится в списках ниже.",
-                                 "Add an API connection to make it available below.",
-                                 "Додай API-підключення, щоб обирати його нижче."));
-        for (size_t i = 0; i < entryCount; ++i) {
-            unsigned slot = entries[i].slot;
-            PushID(int(slot));
-            auto pos = GetCursorScreenPos();
-            if (InvisibleButton("##entry", {w - 30, 39})) {
-                provider = slot;
-                online_form(provider, &form, 0);
-                hubPanel = false;
+        if (!entryCount) {
+            at(0, 250);
+            PushTextWrapPos(15 + w);
+            TextColored(muted, "%s", tr("Выберите сервис для каждого пункта через шестерёнку.",
+                                        "Use the gear beside each switch to choose a service for that item.",
+                                        "Виберіть сервіс для кожного пункту за допомогою шестерні."));
+            PopTextWrapPos();
+        } else {
+            at(0, 202);
+            BeginChild("##subscriptions", {w, 83}, false, ImGuiWindowFlags_NoBackground);
+            for (size_t i = 0; i < entryCount; ++i) {
+                unsigned slot = entries[i].slot;
+                PushID(int(slot));
+                auto pos = GetCursorScreenPos();
+                if (InvisibleButton("##entry", {w - 30, 39})) {
+                    provider = slot;
+                    online_form(provider, &form, 0);
+                    hubPanel = false;
+                }
+                auto list = GetWindowDrawList();
+                list->AddRectFilled(pos, {pos.x + w, pos.y + 36},
+                                    IsItemHovered() ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255), 8);
+                list->AddText({pos.x + 10, pos.y + 9}, IM_COL32_WHITE, connectionName(slot));
+                SetCursorScreenPos({pos.x + w - 26, pos.y + 6});
+                if (InvisibleButton("##remove", {24, 24}))
+                    online_remove(slot);
+                for (float k : {-4.f, 4.f})
+                    list->AddLine({pos.x + w - 17 + k, pos.y + 12}, {pos.x + w - 17 - k, pos.y + 20}, soft, 1.3f);
+                PopID();
             }
-            auto list = GetWindowDrawList();
-            list->AddRectFilled(pos, {pos.x + w, pos.y + 36},
-                                IsItemHovered() ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255), 8);
-            list->AddText({pos.x + 10, pos.y + 9}, IM_COL32_WHITE, connectionName(slot));
-            SetCursorScreenPos({pos.x + w - 26, pos.y + 6});
-            if (InvisibleButton("##remove", {24, 24}))
-                online_remove(slot);
-            for (float k : {-4.f, 4.f})
-                list->AddLine({pos.x + w - 17 + k, pos.y + 12}, {pos.x + w - 17 - k, pos.y + 20}, soft, 1.3f);
-            PopID();
+            EndChild();
         }
-        EndChild();
+        if (!entryCount)
+            offsetY -= 24;
         const float col = (w - 16) * .5f;
-        auto select = [&](float x, float y, float width, const char *id, unsigned &value, bool inherit, unsigned inherited=0) {
-            at(x, y);
-            SetNextItemWidth(width);
-            char inheritedName[640];
-            snprintf(inheritedName,sizeof inheritedName,"%s · %s",connectionName(inherited),tr("от типа","inherited","від типу"));
-            const char *name=value==~0u?inheritedName:connectionName(value);
-            if (BeginCombo(id, name, ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightRegular)) {
-                if (inherit &&
-                    Selectable(tr("Наследовать от типа", "Inherit from type", "Успадкувати від типу"),
-                               value == ~0u))
-                    value = ~0u;
+        auto select = [&](float x, const char *id, unsigned &value) {
+            at(x, 324);
+            SetNextItemWidth(col);
+            if (BeginCombo(id, connectionName(value), ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightRegular)) {
                 if (Selectable(connectionName(0), value == 0))
                     value = 0;
-                for (size_t j = 0; j < entryCount; ++j)
+                for (size_t j = 0; j < entryCount; ++j) {
+                    PushID(int(entries[j].slot));
                     if (Selectable(connectionName(entries[j].slot), value == entries[j].slot))
                         value = entries[j].slot;
+                    PopID();
+                }
                 EndCombo();
             }
-            chevron(pt(x + width - 15, y + 15));
+            chevron(pt(x + col - 15, 339));
         };
-        label(238, tr("Входящие · по умолчанию", "Incoming · default", "Вхідні · типово"));
-        d->AddText(pt(col + 16, 238), soft,
+        label(302, tr("Входящие · по умолчанию", "Incoming · default", "Вхідні · типово"));
+        d->AddText(pt(col + 16, 302), soft,
                    tr("Исходящие · по умолчанию", "Outgoing · default", "Вихідні · типово"));
-        select(0, 260, col, "##incoming", hub.incoming, false);
-        select(col + 16, 260, col, "##outgoing", hub.outgoing, false);
-        d->AddLine(pt(0, 308), pt(w, 308), GetColorU32(ImGuiCol_Separator));
-        const char *names[] = {tr("Чат", "Chat", "Чат"),
-                               tr("Текст диалогов", "Dialog text", "Текст діалогів"),
-                               tr("Реплики над игроками", "Chat bubbles", "Репліки над гравцями"),
-                               tr("3D-текст", "3D labels", "3D-текст"),
-                               "GameText",
-                               tr("Интерфейс CEF", "CEF interface", "Інтерфейс CEF"),
-                               tr("Мои сообщения", "My messages", "Мої повідомлення"),
-                               tr("Ответы в диалоги", "Dialog replies", "Відповіді в діалоги")};
-        for (unsigned i = 0; i < 8; ++i) {
-            PushID(int(i));
-            float x = (i % 2) * (col + 16), y = 324 + (i / 2) * 86;
-            d->AddText(pt(x, y), soft, names[i]);
-            select(x, y + 21, col, "##route", hub.path[i], true,i<6?hub.incoming:hub.outgoing);
-            at(x, y + 55);
-            const unsigned effective=hub.path[i]==~0u?(i<6?hub.incoming:hub.outgoing):hub.path[i];
-            BeginDisabled(effective==0);
-            toggleRow(tr("Локальный резерв", "Local fallback", "Локальний резерв"), 128, col, &hub.backup[i]);
-            EndDisabled();
-            if (IsItemHovered())
-                SetTooltip("%s → %s",
-                           hub.path[i] == ~0u ? connectionName(i < 6 ? hub.incoming : hub.outgoing)
-                                              : connectionName(hub.path[i]),
-                           connectionName(0));
-            PopID();
-        }
+        select(0, "##incoming", hub.incoming);
+        select(col + 16, "##outgoing", hub.outgoing);
         if (memcmp(&before, &hub, sizeof hub))
             online_hub(&hub, true);
-    } else if (routesPanel) {
-        const char *paths[] = {tr("Входящие · по умолчанию", "Incoming · default", "Вхідні · типово"),
-                               tr("Исходящие · по умолчанию", "Outgoing · default", "Вихідні · типово"),
-                               tr("Чат", "Chat", "Чат"),
-                               tr("Текст диалогов", "Dialog text", "Текст діалогів"),
-                               tr("Реплики над игроками", "Chat bubbles", "Репліки над гравцями"),
-                               tr("3D-текст", "3D labels", "3D-текст"),
-                               "GameText",
-                               tr("Интерфейс CEF", "CEF interface", "Інтерфейс CEF"),
-                               tr("Мои сообщения", "My messages", "Мої повідомлення"),
-                               tr("Ответы в диалоги", "Dialog replies", "Відповіді в діалоги")};
-        int tab = int(routeTab);
-        at(0, 50);
-        if (pick("##path", tab, paths, 10, w)) {
-            routeTab = tab;
-            online_hub(&hub, false);
-        }
-        bool custom = routeTab >= 2;
-        unsigned index = custom ? routeTab - 2 : 0;
-        unsigned &route = custom ? hub.path[index] : (routeTab ? hub.outgoing : hub.incoming);
-        label(102, tr("Предпочтительный переводчик", "Preferred translator", "Бажаний перекладач"));
-        if (custom) {
-            at(0, 124);
-            SetNextItemWidth(w);
-            const char *current = route == ~0u
-                                      ? tr("Наследовать от типа", "Inherit from type", "Успадкувати від типу")
-                                      : connectionName(route);
-            if (BeginCombo("##route", current, ImGuiComboFlags_NoArrowButton)) {
-                if (Selectable(tr("Наследовать от типа", "Inherit from type", "Успадкувати від типу"),
-                               route == ~0u))
-                    route = ~0u;
-                if (Selectable(connectionName(0), route == 0))
-                    route = 0;
-                for (size_t i = 0; i < entryCount; ++i)
-                    if (Selectable(connectionName(entries[i].slot), route == entries[i].slot))
-                        route = entries[i].slot;
-                EndCombo();
-            }
-            chevron(pt(w - 15, 139));
-            if (route == ~0u) {
-                at(0, 168);
-                TextWrapped("%s → %s",
-                            index < 6 ? tr("Входящие", "Incoming", "Вхідні")
-                                      : tr("Исходящие", "Outgoing", "Вихідні"),
-                            connectionName(index < 6 ? hub.incoming : hub.outgoing));
-            }
-        } else
-            choice(124, "##default", route, false);
-        unsigned fallback = custom ? hub.backup[index] : 0;
-        if (!custom) {
-            for (unsigned i = routeTab ? 6 : 0; i < (routeTab ? 8u : 6u); ++i)
-                fallback |= hub.backup[i];
-        }
-        at(0, 216);
-        toggleRow(tr("Локальный резерв", "Local fallback", "Локальний резерв"), 128, w, &fallback);
-        if (custom)
-            hub.backup[index] = fallback;
-        else
-            for (unsigned i = routeTab ? 6 : 0; i < (routeTab ? 8u : 6u); ++i)
-                hub.backup[i] = fallback;
-        at(0, 253);
-        PushTextWrapPos(15 + w);
-        TextColored(muted, "%s",
-                    tr("При ошибке API переводит выбранная локальная модель. Без неё остаётся оригинал.",
-                       "On API failure, use the selected local model. If unavailable, keep the original.",
-                       "При збої API перекладає обрана локальна модель. Якщо її немає, лишається оригінал."));
-        PopTextWrapPos();
-        if (button(329, tr("Сохранить выбор", "Save selection", "Зберегти вибір"))) {
-            if (custom)
-                hub.backup[index] = fallback;
-            else
-                for (unsigned i = routeTab ? 6 : 0; i < (routeTab ? 8u : 6u); ++i)
-                    hub.backup[i] = fallback;
-            online_hub(&hub, true);
-        }
-    } else if (advancedPanel) {
-        float y = 51;
-        if (online_kind(provider) >= 2 && online_kind(provider) <= 10) {
-            label(y, tr("Формат ответа", "Response format", "Формат відповіді"));
-            const char *formats[] = {"JSON Schema", "JSON Object", "Text"};
-            int fmt = int(form.format);
-            at(0, y + 22);
-            if (pick("##format", fmt, formats, 3, w))
-                form.format = fmt;
-            y += 70;
-            label(y, tr("Лимит токенов", "Output token limit", "Ліміт токенів"));
-            const char *limits[] = {"32", "64", "128", "256", "512", "1024", "2048", "4096"};
-            int index = 0;
-            while (index < 7 && (32u << index) < form.tokens)
-                ++index;
-            at(0, y + 22);
-            if (pick("##limit", index, limits, 8, w))
-                form.tokens = 32u << index;
-            y += 68;
-            at(0, y);
-            toggleRow("max_completion_tokens", 64, w, &form.completion);
-            if (IsItemHovered())
-                SetTooltip("Off: max_tokens");
-            y += 39;
-        }
-        d->AddLine(pt(0, y), pt(w, y), GetColorU32(ImGuiCol_Separator));
-        if (nav(y + 8,
-                tr("Создать копию с другой моделью", "Copy with another model", "Копія з іншою моделлю"))) {
-            unsigned copy = online_clone(provider);
-            if (copy) {
-                provider = copy;
-                online_form(provider, &form, 0);
-                advancedPanel = false;
-            }
-        }
-        if (link(0, y + 53,
-                 tr("Тест перевода (платно)", "Test translation (billable)", "Тест перекладу (платно)")))
-            online_form(provider, &form, 7);
-        if (button(329, tr("Сохранить", "Save", "Зберегти")) && save())
-            advancedPanel = false;
     } else {
+        const unsigned kind = online_kind(provider);
         label(48, tr("Сервис", "Service", "Сервіс"));
         const char *status = net[6] ? tr("Не сохранено", "Not saved", "Не збережено") : netStatus(net[0]);
-        float sx = w - 30 - CalcTextSize(status).x;
+        const char *refresh = GetFont()->FindGlyphNoFallback(0xe72c) ? "\uE72C" : tr("Пинг", "Ping", "Пінг");
+        float refreshWidth = std::max(32.f, CalcTextSize(refresh).x + 14);
+        float sx = w - refreshWidth - 10 - CalcTextSize(status).x;
         auto color = net[0] == 1 || net[0] == 2 ? IM_COL32(148, 224, 175, 255)
                      : net[0] && net[0] != 14   ? IM_COL32(251, 175, 117, 255)
                                                 : soft;
         d->AddCircleFilled(pt(sx - 9, 57), 3.5f, color);
         d->AddText(pt(sx, 48), color, status);
         at(sx - 14, 44);
-        InvisibleButton("##latency", {w - 13 - sx, 24});
+        InvisibleButton("##latency", {CalcTextSize(status).x + 16, 24});
         if (IsItemHovered())
             SetTooltip("%s: %u ms\n%s: %u ms\n%u s  ·  %u tokens%s", tr("Сеть", "Network", "Мережа"), net[1],
                        tr("Перевод", "Translation", "Переклад"), net[2], net[4], net[3],
                        net[5] ? "  ·  fallback" : "");
-        at(w - 23, 44);
-        if (InvisibleButton("##refresh", {24, 25}))
+        if (button(w - refreshWidth, 43, refreshWidth, 27, refresh))
             online_form(provider, &form, 8);
         if (IsItemHovered())
-            SetTooltip("%s", tr("Проверить сеть", "Check network", "Перевірити мережу"));
-        d->PathArcTo(pt(w - 11, 57), 6, -1.5708f, 3.92699f, 24);
-        d->PathStroke(violet, 0, 1.5f);
-        d->AddPolyline(std::array<ImVec2, 3>{pt(w - 11, 47), pt(w - 11, 51), pt(w - 15, 51)}.data(), 3,
-                       violet, 0, 1.6f);
-        choice(70, "##provider", provider, true);
+            SetTooltip("%s", tr("Проверить связь без ключа и перевода", "Ping without a key or translation",
+                                "Перевірити зв’язок без ключа та перекладу"));
+        chooseProvider(76, kind);
+        if (kind != online_kind(provider)) {
+            PopStyleVar(2);
+            return;
+        }
         float y = 112;
         auto field = [&](const char *id, const char *title, const char *hint, char *buf, size_t len,
                          bool secret = false, bool models = false) {
@@ -477,18 +591,17 @@ void onlineSettings(float w) {
             y += 64;
             return edited;
         };
-        if (online_kind(provider) == 7 || online_kind(provider) == 10 || online_kind(provider) == 14) {
+        if (customServer(kind)) {
             if (field("##endpoint", "URL", "https://…", form.url, sizeof form.url))
                 SecureZeroMemory(form.key, sizeof form.key);
         }
         if (form.key[0]) {
             auto clear = tr("Очистить", "Clear", "Стерти");
-            if (link(w - CalcTextSize(clear).x, y, clear)) {
+            if (compactButton(y - 1, clear)) {
                 SecureZeroMemory(form.key, sizeof form.key);
-                save();
             }
         }
-        if (provider != 16)
+        if (kind != 16)
             field("##key", tr("Ключ API", "API key", "Ключ API"),
                   online_kind(provider) >= 8 && online_kind(provider) <= 10 || online_kind(provider) == 14
                       ? tr("Необязательно", "Optional", "Необов’язково")
@@ -500,15 +613,60 @@ void onlineSettings(float w) {
             field("##model", tr("Модель", "Model", "Модель"),
                   tr("Выбрать или ввести ID", "Select or type an ID", "Обрати або ввести ID"), form.model,
                   sizeof form.model, false, true);
-        at(0, y + 1);
+        if (kind == 16) {
+            label(y + 7, tr("Можно переводить без ключа API.", "No API key needed.",
+                            "Можна перекладати без ключа API."));
+            y += 34;
+        }
+        if (languageModel(kind)) {
+            float half = (w - 12) * .5f;
+            label(y, tr("Формат ответа", "Response format", "Формат відповіді"));
+            d->AddText(pt(half + 12, y), soft, tr("Лимит токенов", "Output token limit", "Ліміт токенів"));
+            const char *formats[] = {"JSON Schema", "JSON Object", "Text"};
+            int fmt = int(form.format);
+            at(0, y + 22);
+            if (pick("##format", fmt, formats, 3, half))
+                form.format = fmt;
+            const char *limits[] = {"32", "64", "128", "256", "512", "1024", "2048", "4096"};
+            int index = 0;
+            while (index < 7 && (32u << index) < form.tokens)
+                ++index;
+            at(half + 12, y + 22);
+            if (pick("##limit", index, limits, 8, half))
+                form.tokens = 32u << index;
+            at(0, y + 62);
+            toggleRow(tr("Новый параметр лимита OpenAI", "Use the newer OpenAI token limit",
+                         "Новий параметр ліміту OpenAI"), 64, w, &form.completion);
+            if (IsItemHovered())
+                SetTooltip("max_completion_tokens\n%s", tr("Если выключено, используется max_tokens", "Off uses max_tokens",
+                                    "Якщо вимкнено, використовується max_tokens"));
+            y += 106;
+        }
+        d->AddLine(pt(0, y + 5), pt(w, y + 5), GetColorU32(ImGuiCol_Separator));
+        if (button(0, y + 23, 169, 36, tr("Проверить перевод", "Test translation", "Перевірити переклад")))
+            online_form(provider, &form, 7);
+        at(182, y + 22);
         PushTextWrapPos(15 + w);
         TextColored(muted, "%s",
-                    tr("Сервис получит текст и может списать средства.",
-                       "The service receives text and may charge you.",
-                       "Сервіс отримає текст. Можлива оплата."));
+                    tr("Отправит тестовый запрос. Сервис может списать плату.",
+                       "Sends a test request. The service may charge you for it.",
+                       "Надішле тестовий запит. Сервіс може стягнути за нього плату."));
         PopTextWrapPos();
-        bool active = net[7] == provider && net[8] == provider;
-        if (button(y + 48, tr("Сохранить подключение", "Save connection", "Зберегти підключення"))) {
+        bool saved = false;
+        for (size_t i = 0; i < entryCount; ++i)
+            saved |= entries[i].slot == provider;
+        float offset = 0;
+        if (saved && languageModel(kind)) {
+            offset = 181;
+            if (button(0, y + 81, offset - 12, 37, tr("Создать копию", "Duplicate", "Створити копію"))) {
+                if (unsigned copy = online_clone(provider)) {
+                    provider = copy;
+                    online_form(provider, &form, 0);
+                }
+            }
+        }
+        if (button(offset, y + 81, w - offset, 37,
+                   tr("Сохранить подключение", "Save connection", "Зберегти підключення"), true)) {
             bool needsKey = online_kind(provider) < 8 || online_kind(provider) == 11 ||
                             online_kind(provider) == 12 || online_kind(provider) == 13;
             if ((needsKey && !form.key[0]) || !form.url[0] ||
@@ -522,8 +680,6 @@ void onlineSettings(float w) {
                 }
             }
         }
-        if (nav(y + 89, tr("Дополнительно", "Advanced", "Додатково")))
-            advancedPanel = true;
     }
     PopStyleVar(2);
 }

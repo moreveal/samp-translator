@@ -10,7 +10,7 @@ Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windo
 3. Launch SA-MP and press **Ctrl + Alt + T**. Turn on **Enable translation**. You can also use `/translate` when the command is available.
 4. Choose the server language and your language. Open the server encoding list to compare the same chat message in each encoding. Many Russian servers use Windows-1251. Changes apply immediately.
 
-To use an API without a model download, select **Translation mode → Online · API** before enabling translation. Save the service and model in the connection hub, then select that connection under **Configure translation paths**. Each path inherits its Incoming or Outgoing default until overridden. Selected services receive text and may charge you for drafts, messages and test translations. The refresh icon checks the network without sending player text. Select **Fast** to return to local translation.
+To use an API without a model download, select **Translation mode → Add service** before enabling translation. Save the service and model in the connection hub, then select that connection for incoming or outgoing text. Use the gear beside a translation switch to override its default or enable local fallback for that item. Selected services receive text and may charge you for drafts, messages and test translations. The refresh icon checks the network without sending player text. Choose **On this PC** for local translation.
 
 The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
 
@@ -18,12 +18,14 @@ The first download requires internet access. Installed models run locally withou
 
 | Mode | Recommended use | Download |
 | --- | --- | --- |
-| **Fast** | Default for most PCs. Firefox Translations runs on the CPU. | About 31 MiB for Russian to English. Outgoing translation can require an additional language pack. |
-| **Quality** | MADLAD-400 3B on a compatible NVIDIA GPU. | About 3.55 GB including runtime libraries. Allow 5 GB of free disk space and at least 4 GiB of VRAM. |
+| **CPU translation** | Default for most PCs. Firefox Translations runs on the CPU. | About 31 MiB for Russian to English. Outgoing translation can require an additional language pack. |
+| **NVIDIA GPU** | MADLAD-400 3B on a compatible NVIDIA GPU. | About 3.55 GB including runtime libraries. Allow 5 GB of free disk space and at least 4 GiB of VRAM. |
 
-Open **Translation mode** and click the **Quality** card. You can close settings while the download runs. Select **Fast** to switch back. The mod leaves your driver and system CUDA installation alone.
+Open **Translation mode**. The NVIDIA card checks the driver and GPU before offering the download. You can close settings while it runs, pause it or switch back to the CPU. The mod leaves your driver and system CUDA installation alone.
 
-In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD translations and 46 of 60 Firefox translations. These figures apply only to that sample. The initial speed estimate comes from an RTX 5070.
+If the download fails, open **Trouble installing automatically?** and click **Copy PowerShell command**. Close the game, paste the command into PowerShell and press Enter. It uses curl.exe to download the seven files into the model folder and checks each SHA-256 digest. Restart the game and choose **NVIDIA GPU** to finish setup. Manual downloads cannot fix an unsupported GPU or driver.
+
+In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD translations and 46 of 60 Firefox translations. These figures apply only to that sample. The menu shows a dash until the first local timing is available.
 
 ## In game
 

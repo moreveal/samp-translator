@@ -552,6 +552,9 @@ fn main() -> Result<(), String> {
     let legacy = args.next().filter(|v| v == "--import-models")
         .and_then(|_| args.next()).map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute() && p != &root);
+    if pair == "gpu-check" {
+        std::process::exit(if gpu::driver().is_ok() { 0 } else { 42 });
+    }
     if pair == "online" {
         return online::run(&root);
     }

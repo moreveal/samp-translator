@@ -75,9 +75,16 @@ extern "C" fn cancel_draft() {
 }
 
 static EPOCH: AtomicU32 = AtomicU32::new(1);
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn translation_epoch() -> u32 {
+pub(crate) fn translation_epoch() -> u32 {
     EPOCH.load(Ordering::Acquire)
+}
+
+// The native translation_epoch ABI is used by the editor and outgoing RPCs.
+// Incoming renderers use the Rust accessor above.
+static OUTGOING_EPOCH: AtomicU32 = AtomicU32::new(1);
+#[unsafe(export_name = "translation_epoch")]
+extern "C" fn outgoing_epoch() -> u32 {
+    OUTGOING_EPOCH.load(Ordering::Acquire)
 }
 
 enum Ready {
@@ -349,6 +356,7 @@ extern "C" fn sample_labels(pool: usize) {
 pub fn configure(flags: u32, page: u32) {
     if let Ok(mut q) = QUEUE.lock() {
         EPOCH.fetch_add(1, Ordering::AcqRel);
+        OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
         labels::clear_replay();
         *q = Queue {
             flags,
@@ -543,19 +551,35 @@ pub struct Reverse {
     service: Service,
     last: Instant,
 }
+#[cfg(test)]
 pub fn invalidate_translations() {
+    invalidate_routes(crate::online::Changes { incoming: true, outgoing: true });
+}
+pub fn invalidate_routes(routes: crate::online::Changes) {
     if let Ok(mut q) = QUEUE.lock() {
-        EPOCH.fetch_add(1, Ordering::AcqRel);
-        labels::clear_replay();
-        *q = Queue {
-            flags: q.flags,
-            page: q.page,
-            ..Default::default()
-        };
+        if routes.outgoing {
+            OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
+            q.outgoing = None;
+            q.reply = None;
+            q.preview = None;
+        }
+        if routes.incoming {
+            EPOCH.fetch_add(1, Ordering::AcqRel);
+            labels::clear_replay();
+            *q = Queue {
+                flags: q.flags,
+                page: q.page,
+                revision: q.revision,
+                outgoing: q.outgoing.take(),
+                outgoing_path: q.outgoing_path,
+                reply: q.reply.take(),
+                preview: q.preview.take(),
+                ..Default::default()
+            };
+        }
     }
 }
 impl Reverse {
-    #[cfg(test)]
     pub fn inner(&mut self) -> &mut Service {
         &mut self.service
     }
@@ -587,21 +611,21 @@ pub fn tick(
     reverse: &mut Option<Reverse>,
     router: &mut crate::language::Router,
 ) {
-    let Some(svc) = svc else {
-        *reverse = None;
+    if svc.is_none() && reverse.is_none() {
         if let Ok(mut q) = QUEUE.try_lock()
             && q.outgoing.take().is_some()
         {
             q.reply = Some(String::new());
         }
         return;
-    };
+    }
     if reverse.as_ref().is_some_and(|r| {
-        r.service.remote.is_none() && !r.service.shared && r.service.ready && r.last.elapsed() > Duration::from_secs(30)
+        !crate::online::outgoing_enabled() && r.service.remote.is_none()
+            && !r.service.shared && r.service.ready && r.last.elapsed() > Duration::from_secs(30)
     }) {
         *reverse = None;
     }
-    let (draft, task, revision, epoch,path) = {
+    let (draft, task, revision, epoch, draft_epoch, path) = {
         let Ok(mut q) = QUEUE.lock() else {
             return;
         };
@@ -611,7 +635,7 @@ pub fn tick(
             q.reply = None;
             q.preview = None;
         }
-        let task = q.next(now).and_then(|_| {
+        let task = svc.as_ref().and_then(|_| q.next(now)).and_then(|_| {
             let job = q.pending.front()?;
             if job.kind == Surface::Label
                 && now.saturating_duration_since(job.born) < Duration::from_secs(2)
@@ -620,7 +644,7 @@ pub fn tick(
             }
             q.front_work()
         });
-        (q.outgoing.clone(), task, q.revision, translation_epoch(),q.outgoing_path)
+        (q.outgoing.clone(), task, q.revision, translation_epoch(), outgoing_epoch(), q.outgoing_path)
     };
     if draft.is_none() && reverse.as_mut().is_some_and(|r| !r.service.poll()) {
         *reverse = None;
@@ -628,7 +652,9 @@ pub fn tick(
     if let Some(value) = draft {
         let mut partial = String::new();
         let answer = (|| {
-            if reverse.is_none() && !svc.shared && !crate::online::outgoing_enabled() {
+            if reverse.is_none() && let Some(svc) = svc.as_deref()
+                && !svc.shared && !crate::online::outgoing_enabled()
+            {
                 *reverse = Reverse::start(root, mode, svc.beam_search);
             }
             let Some(rev) = reverse.as_mut() else {
@@ -658,7 +684,7 @@ pub fn tick(
         if answer.is_none()
             && !partial.trim().is_empty()
             && let Ok(mut q) = QUEUE.lock()
-            && epoch == translation_epoch()
+            && draft_epoch == outgoing_epoch()
             && revision == q.revision
             && revision == DRAFT.load(Ordering::Acquire)
             && q.outgoing.as_ref() == Some(&value)
@@ -667,7 +693,7 @@ pub fn tick(
         }
         if let Some(result) = answer
             && let Ok(mut q) = QUEUE.lock()
-            && epoch == translation_epoch()
+            && draft_epoch == outgoing_epoch()
             && revision == q.revision
             && revision == DRAFT.load(Ordering::Acquire)
             && q.outgoing.as_ref() == Some(&value)
@@ -676,7 +702,7 @@ pub fn tick(
             q.outgoing = None;
         }
     }
-    if let Some(task) = task {
+    if let (Some(task), Some(svc)) = (task, svc) {
         let surface = task.kind;
         if matches!(surface, Surface::Chat | Surface::Bubble | Surface::Utf8Bubble)
             && let Ok(doc) = surface.document(&task.raw, page)
@@ -2109,6 +2135,45 @@ pub(crate) mod tests {
             unsafe { outgoing_result(bytes.as_mut_ptr(), bytes.len() as u32) },
             0
         );
+        configure(0, 0);
+    }
+
+    #[test]
+    fn route_change_preserves_the_other_direction() {
+        use crate::online::Changes;
+        let _lock = FIXTURE.lock().unwrap();
+        configure(2 | 512, 3);
+        let incoming = translation_epoch();
+        let outgoing = outgoing_epoch();
+        assert!(unsafe { outgoing_route(b"Reply".as_ptr(), 5, true) });
+        let revision = draft_revision();
+        {
+            let mut q = QUEUE.lock().unwrap();
+            q.observe(Surface::Dialog, b"First", Instant::now());
+            q.preview = Some("partial".into());
+        }
+        invalidate_routes(Changes { incoming: true, outgoing: false });
+        assert_ne!(translation_epoch(), incoming);
+        assert_eq!(outgoing_epoch(), outgoing);
+        assert_eq!(draft_revision(), revision);
+        let incoming = translation_epoch();
+        {
+            let mut q = QUEUE.lock().unwrap();
+            assert!(q.pending.is_empty());
+            assert_eq!(q.revision, revision);
+            assert_eq!(q.outgoing.as_deref(), Some("Reply"));
+            assert_eq!(q.outgoing_path, 128);
+            assert_eq!(q.preview.as_deref(), Some("partial"));
+            q.reply = Some("final".into());
+            q.observe(Surface::Dialog, b"Second", Instant::now());
+        }
+        invalidate_routes(Changes { incoming: false, outgoing: true });
+        assert_eq!(translation_epoch(), incoming);
+        assert_ne!(outgoing_epoch(), outgoing);
+        let q = QUEUE.lock().unwrap();
+        assert_eq!(q.pending.len(), 1);
+        assert!(q.outgoing.is_none() && q.preview.is_none() && q.reply.is_none());
+        drop(q);
         configure(0, 0);
     }
 
