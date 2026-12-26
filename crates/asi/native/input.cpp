@@ -782,7 +782,11 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
     if (!geometry)
         return;
     int x = get<int>(panel, 0x116) + get<int>(geometry, 8);
-    int y = get<int>(panel, 0x11a) + get<int>(geometry, 12) + get<int>(geometry, 20) + 5;
+    // A dialog has its action buttons immediately below the editor.
+    // Keep the actual top edge until ImGui has measured the wrapped draft.
+    int y = get<int>(panel, 0x11a) + get<int>(geometry, 12);
+    if (!field.dialog)
+        y += get<int>(geometry, 20) + 5;
     hint = {draft.state == 3 ? draft.source : draft.translated,
             draft.error ? draft.error : draft.state,
             x,
@@ -851,7 +855,10 @@ void *inputCallback(unsigned i) {
         return reinterpret_cast<void *>(&cursor);
     }
 }
+bool testDraftPosition();
 bool testDraft() {
+    if (!testDraftPosition())
+        return false;
     char bytes[129]{}, tail[4096]{};
     std::string s = "공항은 어디입니까?";
     if (encode_draft(2, s.data(), unsigned(s.size()), bytes, tail, false) != 18 || *tail)

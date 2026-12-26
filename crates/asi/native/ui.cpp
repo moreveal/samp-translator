@@ -744,10 +744,21 @@ float overlaySpace() {
     float room = (ImGui::GetIO().DisplaySize.x - occupied) * .5f - 12.f;
     return room >= 132.f ? room : 0.f;
 }
+ImVec2 draftPosition(const DraftHint &anchor, float scale, ImVec2 screen, float width, float height, float room) {
+    float x = anchor.x / scale;
+    float y = anchor.y / scale;
+    if (anchor.dialog) {
+        x += (anchor.width / scale - width) * .5f;
+        y -= height + 5.f;
+    }
+    return {std::clamp(x, 6.f, std::max(6.f, (room ? room + 12.f : screen.x) - width - 6)),
+            std::clamp(y, 6.f, std::max(6.f, screen.y - height - 6))};
+}
+
 void draftBar(float scaleX, float scaleY, float scale) {
     using namespace ImGui;
     auto screen = GetIO().DisplaySize;
-    float width = std::min(screen.x - 12, std::clamp(float(hint.width) / scale, 230.f, 560.f));
+    float width = std::min(screen.x - 12, std::clamp(float(hint.width) / scale, hint.dialog ? 160.f : 230.f, 560.f));
     const auto room = overlaySpace();
     if (room)
         width = std::min(width, room);
@@ -774,8 +785,8 @@ void draftBar(float scaleX, float scaleY, float scale) {
                   "Enter — надіслати виправлений текст");
     bool showKeys = !hint.dialog && !menu && hint.canSubmit;
     float height = body + (showKeys ? CalcTextSize(keys, nullptr, false, width - 24).y + 5 : 0);
-    float x = std::clamp(float(hint.x) / scale, 6.f, (room ? room + 12.f : screen.x) - width - 6);
-    float y = std::clamp(float(hint.y) / scale, 6.f, std::max(6.f, screen.y - height - 6));
+    auto position = draftPosition(hint, scale, screen, width, height, room);
+    float x = position.x, y = position.y;
     SetNextWindowPos({x, y});
     SetNextWindowSize({width, height});
     PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
@@ -936,6 +947,27 @@ void tooltip(const Hit &hit,const Item &item){
     PopStyleVar(2);
 }
 } // namespace
+
+bool testDraftPosition() {
+    DraftHint anchor{};
+    anchor.x = 600;
+    anchor.y = 420;
+    anchor.width = 480;
+    anchor.dialog = true;
+    for (float scale : {1.f, 1.5f, 2.f}) {
+        for (float height : {32.f, 78.f}) {
+            ImVec2 screen{1600 / scale, 900 / scale};
+            float width = 400 / scale;
+            auto at = draftPosition(anchor, scale, screen, width, height, 0);
+            if (std::abs(at.x + width / 2 - 840 / scale) > .01f ||
+                std::abs(at.y + height + 5 - 420 / scale) > .01f)
+                return false;
+        }
+    }
+    anchor.dialog = false;
+    auto chat = draftPosition(anchor, 1, {1600, 900}, 480, 48, 0);
+    return chat.x == 600 && chat.y == 420;
+}
 
 // Build a temporary draw argument only for strings the stock font can reproduce.
 // The client retains its original history, opacity, F7 and resolution-dependent outline.
