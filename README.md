@@ -10,7 +10,7 @@ Talk to players on foreign-language servers without leaving the game.
 
 [Getting started](#getting-started) · [Support the project](https://godonate.ru/s/moreveal)
 
-<img src="docs/models.png" alt="SAMP Translator language settings and model selection" width="640">
+<img src="docs/chat.gif" alt="Live chat translation and the original message on hover" width="960">
 
 </div>
 
@@ -32,8 +32,6 @@ Free to use, with no API keys, Python, MoonLoader, SAMPFUNCS or manually launche
 | RU → EN pack: ~31 MiB | ~3.55 GB download; allow 5 GB storage and 4 GiB VRAM |
 
 Switch modes in the game. [Model details and benchmarks](docs/MODELS.md)
-
-<img src="docs/draft.png" alt="Live outgoing translation preview in the SA-MP chat" width="520">
 
 ## Getting started
 
