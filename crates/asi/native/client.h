@@ -2,7 +2,7 @@
 #include <cstddef>
 // Order matches src/profiles.rs. Only a validated layout can publish these values.
 struct ClientApi {
-    size_t entry,draw,lost,labels,bubbles,dialogDraw,small,submit,read,confirm,cursor,
+    size_t entry,draw,lost,labels,bubbles,dialogDraw,smallText,submit,read,confirm,cursor,
            setCursor,findCommand,addCommand,open,setWide,caret,focus;
     size_t chat,input,dialog,game;
 };

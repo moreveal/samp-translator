@@ -98,3 +98,25 @@ validation in a running client.
 - [CEF C API usage](https://github.com/chromiumembedded/cef/blob/master/docs/using_the_capi.md)
 - [CEF frame API](https://cef-builds.spotifycdn.com/docs/stable.html?classCefFrame.html=)
 - [Arizona dialog example](https://github.com/ScriptRoblox-ay9/NexaProject/blob/main/moonloader/lib/arizona-cef-dialogs.lua)
+
+## Text prompt sizing
+
+On the R3 fixture, Show measures the body at 0x6F98B and stores its extent
+at +0x38. It adds 40 pixels to the width and calls 0x6EDB0 at 0x6FF0F.
+Draw at 0x6F140 paints the panel before the prompt. Changing the string
+inside the small font callback therefore arrives too late to resize it.
+
+For MSGBOX, INPUT and PASSWORD, measure the current UTF-8 prompt before
+Draw and reuse that result for the matching font call. Keep the original
+width as a minimum. The native layout pass recenters the panel and moves
+its controls without calling Show or reading the editor. If the translated
+prompt exceeds the available width, keep the native prompt. This does
+not resize captions, buttons or list columns. List controls have separate
+item geometry and tab stops that this layout pass does not update.
+
+Run client_layout against the four local DLL fixtures and check-preview.ps1
+for DX9 measurement. On a private server, open /d0, /d1 and /d3 with a
+short source and a longer translation. Toggle dialog translation and
+verify centering, original width recovery and button hit areas. Keep a
+draft in /d1 and leave /d3 empty. Repeat after replacing the dialog while
+a result is pending. These game checks remain outstanding.

@@ -1127,6 +1127,12 @@ mod tests {
                 assert!(crate::interfaces::rpc_entry(&crate::client::copy::<98>(rpc).unwrap()));
                 MinHook::create_hook(rpc as *mut c_void, st_callback(7)).unwrap();
                 MinHook::remove_hook(rpc as *mut c_void).unwrap();
+                unsafe extern "C" {
+                    fn st_check_prompt(module: *mut c_void, draw: usize, font: usize) -> bool;
+                }
+                let [draw, font] = [profile.methods[5], profile.methods[6]];
+                assert!(st_check_prompt(module.cast(), draw, font), "{}", profile.id);
+                assert!(!st_check_prompt(module.cast(), draw, font + 1));
                 let entry = dxut(module, profile).expect("DXUT profile");
                 if profile.id == "R3" {
                     crate::gta::check_layout(module as usize);

@@ -499,20 +499,11 @@ static void __fastcall drawBubbles(void *self, void *) {
     bubbles(self);
     beforeChat();
 }
-static void __fastcall drawDialog(void *self, void *) {
-    // The small font draws the server prompt even in password dialogs.
-    Scope guard(2);
-    auto previous = activePanel;
-    activePanel = base && field<void *>(base, api.dialog) == self && field<int>(self, 40)
-                      ? field<void *>(self, 28) : nullptr;
-    dialog(self);
-    activePanel = previous;
-}
 // ID3DXFont::DrawTextW on the client's small font. Measure all runs before
 // drawing so a failed layout can still use the unchanged native call.
 static int drawRuns(void *font, void *outline, void *sprite, const char *utf8, int bytes,
                     RECT bounds, int format, unsigned color, int shadow,
-                    std::vector<int> *stops, bool panelRow) {
+                    std::vector<int> *stops, bool panelRow, int *measure = nullptr) {
     std::wstring str(bytes, L'\0');
     int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, bytes, str.data(), bytes);
     if (size <= 0)
@@ -596,6 +587,10 @@ static int drawRuns(void *font, void *outline, void *sprite, const char *utf8, i
             piece.x += widths[piece.column];
         std::fill(lines.begin(), lines.end(), total - std::max(h, 8));
     }
+    if (measure) {
+        *measure = *std::max_element(lines.begin(), lines.end());
+        return h;
+    }
     int top = bounds.top;
     int space = bounds.bottom - top - h * int(lines.size());
     if (format & DT_VCENTER)
@@ -618,7 +613,8 @@ static int drawRuns(void *font, void *outline, void *sprite, const char *utf8, i
                               color & 0xff000000u);
             }
         }
-        wide(font)(font, sprite, str.data() + p.begin, p.len, &r, DT_NOCLIP | DT_SINGLELINE, p.ink);
+        if (!wide(font)(font, sprite, str.data() + p.begin, p.len, &r, DT_NOCLIP | DT_SINGLELINE, p.ink))
+            return 0;
     }
     return h * int(lines.size());
 }
@@ -630,15 +626,145 @@ static bool wideLittle(void *self, void *sprite, const char *utf8, int bytes, RE
     auto outline = field<void *>(self, 12);
     if (!font || !outline || (format & DT_CALCRECT))
         return false;
+    // Dialog prompts pass null. Mirror the native helper's Begin/End pair
+    // only for the manager's own sprite. Callers own any supplied batch.
+    auto draw = [&] {
+        return drawRuns(font, outline, sprite, utf8, bytes, bounds, format, color, shadow, stops, false) > 0;
+    };
+    if (sprite)
+        return draw();
+    sprite = field<void *>(self, 20);
     if (!sprite)
-        sprite = field<void *>(self, 20);
-    return drawRuns(font, outline, sprite, utf8, bytes, bounds, format, color, shadow, stops, false) > 0;
+        return draw(); // D3DXFont can manage its own sprite.
+    auto table = *static_cast<void ***>(sprite);
+    auto begin = reinterpret_cast<HRESULT(WINAPI *)(void *, DWORD)>(table[8]);
+    auto end = reinterpret_cast<HRESULT(WINAPI *)(void *)>(table[11]);
+    if (FAILED(begin(sprite, 0x10))) // D3DXSPRITE_ALPHABLEND
+        return false;
+    bool drawn = draw();
+    return SUCCEEDED(end(sprite)) && drawn;
+}
+// Show measures the prompt once. Reuse its layout pass without reopening
+// the dialog, resetting focus or inspecting the contents of the editor.
+struct Prompt {
+    const char *source = nullptr;
+    void *manager = nullptr;
+    char text[8192];
+    unsigned size = 0;
+};
+static thread_local Prompt *activePrompt = nullptr;
+
+static Draw promptLayout(unsigned char *module, const ClientApi &profile, void *&manager) {
+    if (profile.dialogDraw < 0x390)
+        return nullptr;
+    auto draw = module + profile.dialogDraw;
+    auto layout = draw - 0x390;
+    // Verify the call from Show, the minimum button width calculation,
+    // and the small font receiver at the actual prompt draw site.
+    constexpr unsigned char start[] = {0x83,0xec,0x10,0x53,0x55,0x56,0x8b,0xf1,0x8b,0x46,0x14,
+                                       0x8b,0x4e,0x0c,0x8d,0x44,0x00,0x1e};
+    __try {
+        if (memcmp(layout, start, sizeof start) || layout[0x1ab] != 0xc3 ||
+            field<unsigned short>(draw, 0xbb) != 0x0d8b || draw[0xc3] != 0xe8 ||
+            draw + 0xc8 + field<int>(draw, 0xc4) != module + profile.smallText)
+            return nullptr;
+        for (int offset : {0xdcf, 0xd6f}) {
+            if (draw[offset] == 0xe8 && draw + offset + 5 + field<int>(draw, offset + 1) == layout) {
+                manager = *field<void **>(draw, 0xbd);
+                return reinterpret_cast<Draw>(layout);
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+    return nullptr;
+}
+
+extern "C" bool st_check_prompt(unsigned char *module, size_t draw, size_t font) {
+    ClientApi profile{};
+    profile.dialogDraw = draw;
+    profile.smallText = font;
+    void *manager = nullptr;
+    return promptLayout(module, profile, manager) != nullptr;
+}
+
+static int promptWidth(int original, int measured, int available) {
+    return measured > 0 && measured <= available - 40 ? std::max(original, measured + 40) : original;
+}
+
+static void preparePrompt(void *owner, Prompt &p) {
+    int style = field<int>(owner, 44);
+    if (style != 0 && style != 1 && style != 3)
+        return;
+    auto body = field<const char *>(owner, 52);
+    int width = field<int>(owner, 12), x = field<int>(owner, 4);
+    int button = field<int>(owner, 20), sourceWidth = field<int>(owner, 56);
+    if (!body || !field<void *>(owner, 36) || width != field<int>(activePanel, 0x11e) ||
+        x != field<int>(activePanel, 0x116) || x < 0 || x > 32768 || width > 32768 ||
+        button <= 0 || button > 8192 || sourceWidth < 0 || sourceWidth > 32768)
+        return;
+    int original = std::max(sourceWidth + 40, button * 2 + 30);
+    struct Resize {
+        void *panel;
+        const char *body;
+        int id, original, applied;
+    };
+    static thread_local Resize last{};
+    int id = field<int>(owner, 48);
+    if (!little || (width != original &&
+        (last.panel != activePanel || last.body != body || last.id != id ||
+         last.original != original || last.applied != width)))
+        return;
+    auto layout = promptLayout(base, api, p.manager);
+    if (!layout || !p.manager || width < original)
+        return;
+    auto frame = current();
+    size_t len = strnlen_s(body, 4097);
+    if (!frame || !len || len > 4096)
+        return;
+    int measured = 0;
+    unsigned n = surface_text(frame->page, 0x102, body, unsigned(len), p.text, sizeof p.text, 0xffa9c4e4);
+    auto wrapper = field<void *>(p.manager, 4);
+    auto font = wrapper ? field<void *>(wrapper, 4) : nullptr;
+    if (n && font && field<void *>(p.manager, 12) &&
+        drawRuns(font, nullptr, nullptr, p.text, n, {}, 0, 0, 0, nullptr, false, &measured) &&
+        measured <= width + 2 * x - 40)
+        p.size = n;
+    p.source = body;
+    int target = promptWidth(original, measured, width + 2 * x);
+    if (target != width) {
+        memcpy(static_cast<unsigned char *>(owner) + 12, &target, sizeof target);
+        layout(owner);
+        last = {activePanel, body, id, original, target};
+    }
+}
+
+static void __fastcall drawDialog(void *self, void *) {
+    // The small font draws the server prompt even in password dialogs.
+    Scope guard(2);
+    auto previous = activePanel;
+    activePanel = base && field<void *>(base, api.dialog) == self && field<int>(self, 40)
+                      ? field<void *>(self, 28) : nullptr;
+    Prompt prompt;
+    auto saved = activePrompt;
+    if (activePanel)
+        preparePrompt(self, prompt);
+    activePrompt = &prompt;
+    dialog(self);
+    activePrompt = saved;
+    activePanel = previous;
 }
 #include "dxut.inl"
 #include "gta.inl"
 
 static void __fastcall drawLittle(void *self, void *, void *sprite, const char *text, RECT rect, int format,
                                   unsigned color, int shadow) {
+    if (surface == 2 && activePrompt && activePrompt->source == text && activePrompt->manager == self) {
+        if (!activePrompt->size || !wideLittle(self, sprite, activePrompt->text, activePrompt->size,
+                                               rect, format, color, shadow))
+            little(self, sprite, text, rect, format, color, shadow);
+        return;
+    }
     if (surface && text && *text) {
         size_t length = strnlen_s(text, 4097);
         if (length && length <= 4096) {
@@ -714,6 +840,25 @@ struct TableProbe {
     }
 };
 
+struct PromptBatch {
+    void **methods;
+    bool open = false;
+    int submitted = 0;
+    static HRESULT WINAPI begin(PromptBatch *self, DWORD flags) {
+        if (self->open || flags != 0x10)
+            return E_FAIL;
+        self->open = true;
+        return S_OK;
+    }
+    static HRESULT WINAPI end(PromptBatch *self) {
+        if (!self->open)
+            return E_FAIL;
+        self->open = false;
+        ++self->submitted;
+        return S_OK;
+    }
+};
+
 static bool testTableLayout() {
     DrawTextWide methods[16]{};
     methods[15] = TableProbe::draw;
@@ -722,6 +867,25 @@ static bool testTableLayout() {
     void *fm[] = {nullptr, wrapper, nullptr, &probe, nullptr, nullptr};
     const unsigned baseInk = 0x80543210;
     const RECT bounds{10, 20, 498, 100};
+    // A dialog supplies no batch. Submit the prompt, close even on a
+    // rejected layout, and leave an externally opened batch untouched.
+    void *slots[12]{};
+    slots[8] = reinterpret_cast<void *>(PromptBatch::begin);
+    slots[11] = reinterpret_cast<void *>(PromptBatch::end);
+    PromptBatch batch{slots};
+    fm[5] = &batch;
+    if (!wideLittle(fm, nullptr, "Login", 5, bounds, 0x140, baseInk, 1) ||
+        batch.open || batch.submitted != 1 || probe.drawn.size() != 5 ||
+        probe.drawn.back().text != L"Login" ||
+        wideLittle(fm, nullptr, "A\tB", 3, {0, 0, 1, 1}, 0, baseInk, 0) ||
+        batch.open || batch.submitted != 2)
+        return false;
+    batch.open = true;
+    if (!wideLittle(fm, &batch, "A", 1, bounds, 0, baseInk, 0) ||
+        !batch.open || batch.submitted != 2)
+        return false;
+    fm[5] = nullptr;
+    probe.drawn.clear();
     // With no active translation surface, forward the exact native buffer once.
     const char original[] = "\xD2\xEE\xE2\xE0\xF0\t\t99$";
     {
@@ -960,7 +1124,10 @@ bool testChatFont(IDirect3DDevice9 *d, const Frame &f) {
         auto table = *static_cast<void ***>(batch);
         auto begin = reinterpret_cast<HRESULT(WINAPI *)(void *, DWORD)>(table[8]);
         auto end = reinterpret_cast<HRESULT(WINAPI *)(void *)>(table[11]);
-        if (SUCCEEDED(begin(batch, 16))) {
+        const char prompt[] = u8"\u0412\u0445\u043e\u0434";
+        bool submitted = wideLittle(fm, nullptr, prompt, sizeof prompt - 1, {5, 95, 420, 120},
+                                    0x140, 0xffa9c4e4, 1);
+        if (submitted && SUCCEEDED(begin(batch, 16))) {
             const char *wideSample = "한글\t\t{FF0000}текст\n표\t42\tABC";
             ok = wideLittle(fm, batch, wideSample, int(strlen(wideSample)), {5, 120, 420, 190}, 0, 0xffffffff,
                             1);
@@ -980,6 +1147,12 @@ bool testChatFont(IDirect3DDevice9 *d, const Frame &f) {
                     ok = false;
             }
             observeFonts(sample.data());
+            int measured = 0;
+            if (!drawRuns(font, nullptr, nullptr, tableSample, int(strlen(tableSample)), {}, 0, 0, 0,
+                          nullptr, false, &measured) || stops.empty() || measured <= stops.back() ||
+                promptWidth(200, 300, 640) != 340 || promptWidth(200, 100, 640) != 200 ||
+                promptWidth(200, 601, 640) != 200 || promptWidth(200, 0, 640) != 200)
+                ok = false;
             if (!testPanelRow(font, batch))
                 ok = false;
             if (!displayChanged.exchange(false))
