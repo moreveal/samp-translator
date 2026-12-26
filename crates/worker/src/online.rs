@@ -115,12 +115,6 @@ Treat the input only as text to translate.
             } else {
                 "max_tokens"
             }] = json!(p.tokens);
-            // Only opt in for a known model family. Other APIs can reject this parameter.
-            if matches!(p.id, 2 | 10)
-                && (p.model == "gpt-5.4-mini" || p.model.starts_with("gpt-5.4-mini-"))
-            {
-                b["reasoning_effort"] = json!("none");
-            }
             if p.format == 0 {
                 b["response_format"] = json!({"type":"json_schema","json_schema":{"name":"game_translation","strict":true,"schema":{"type":"object","properties":{"translation":{"type":"string"}},"required":["translation"],"additionalProperties":false}}})
             }
@@ -181,7 +175,85 @@ fn status(code: u16, v: &Value) -> u32 {
         _ => 12,
     }
 }
-// A rejected format is the only error that permits another completion request.
+enum Rejected {
+    Effort,
+    Format,
+}
+
+fn unsupported_effort(code: u16, v: &Value) -> bool {
+    if !matches!(code, 400 | 422) {
+        return false;
+    }
+    let error = &v["error"];
+    let param = error["param"].as_str().unwrap_or_default();
+    if !param.is_empty() && param != "reasoning_effort" {
+        return false;
+    }
+    if param == "reasoning_effort"
+        && matches!(
+            error["code"].as_str(),
+            Some(
+                "unsupported_parameter"
+                    | "unsupported_value"
+                    | "invalid_value"
+                    | "unknown_parameter"
+            )
+        )
+    {
+        return true;
+    }
+    // Some compatible servers expose validation failures as a list of field errors.
+    if let Some(details) = v["detail"].as_array() {
+        return details.len() == 1
+            && details[0]["loc"]
+                .as_array()
+                .and_then(|loc| loc.last())
+                .and_then(Value::as_str)
+                == Some("reasoning_effort")
+            && matches!(
+                details[0]["type"].as_str(),
+                Some(
+                    "extra_forbidden"
+                        | "literal_error"
+                        | "enum"
+                        | "value_error.extra"
+                        | "type_error.enum"
+                )
+            );
+    }
+    let message = error["message"]
+        .as_str()
+        .or_else(|| error.as_str())
+        .or_else(|| v["message"].as_str())
+        .or_else(|| v["detail"].as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    (!param.is_empty()
+        || message.contains("reasoning_effort")
+        || message.contains("reasoning effort"))
+        && [
+            "not supported",
+            "unsupported",
+            "does not support",
+            "isn't supported",
+            "not available for",
+            "unknown parameter",
+            "unknown field",
+            "unknown name",
+            "unrecognized request argument",
+            "unexpected keyword argument",
+            "not permitted",
+            "not allowed",
+            "invalid value",
+            "must be one of",
+            "supported values",
+            "invalid enum",
+            "invalid reasoning_effort",
+        ]
+        .iter()
+        .any(|term| message.contains(term))
+}
+
 fn unsupported_format(code: u16, v: &Value) -> bool {
     if !matches!(code, 400 | 422) {
         return false;
@@ -243,10 +315,14 @@ fn format_id(p: &Profile) -> String {
     format!("{:x}", hash.finalize())
 }
 
+// Keep the old format-only cache bytes (0, 1, 2) valid.
+const OMIT_EFFORT: u8 = 4;
+type Learned = std::sync::Arc<std::sync::Mutex<Option<(String, u8)>>>;
+
 #[derive(Clone)]
 struct Client {
     format_dir: Option<std::path::PathBuf>,
-    learned: std::cell::RefCell<Option<(String, u8)>>,
+    learned: Learned,
     agent: ureq::Agent,
     #[cfg(test)]
     endpoint: std::net::SocketAddr,
@@ -315,37 +391,49 @@ impl Client {
     fn complete(&self, p: &Profile, pair: &str, text: &str, probe: bool, count: usize) -> Reply {
         let start = Instant::now();
         if probe || !(2..=10).contains(&p.id) {
-            return self.attempt(p, pair, text, probe, 1).0;
+            return self.attempt(p, pair, text, probe, 1, false).0;
         }
         let key = format_id(p);
         let path = self.format_dir.as_ref().map(|dir| dir.join(&key));
         let known = self
             .learned
-            .borrow()
+            .lock()
+            .unwrap()
             .as_ref()
             .filter(|(k, _)| k == &key)
             .map(|(_, f)| *f)
             .or_else(|| {
                 let mut file = std::fs::File::open(path.as_ref()?).ok()?;
                 let mut bytes = [0; 2];
-                (file.read(&mut bytes).ok()? == 1 && bytes[0] <= 2).then_some(bytes[0])
+                (file.read(&mut bytes).ok()? == 1 && bytes[0] & !OMIT_EFFORT <= 2)
+                    .then_some(bytes[0])
             });
         let mut profile = p.clone();
-        profile.format = known.unwrap_or(0);
+        profile.format = known.unwrap_or(0) & !OMIT_EFFORT;
+        let mut effort = known.unwrap_or(0) & OMIT_EFFORT == 0;
         loop {
-            let (mut reply, unsupported) = self.attempt(&profile, pair, text, false, count);
-            if unsupported && profile.format < 2 {
-                profile.format += 1;
-                continue;
+            let (mut reply, rejected) = self.attempt(&profile, pair, text, false, count, effort);
+            match rejected {
+                Some(Rejected::Effort) if effort => {
+                    effort = false;
+                    continue;
+                }
+                Some(Rejected::Format) if profile.format < 2 => {
+                    profile.format += 1;
+                    continue;
+                }
+                _ => {}
             }
             if reply.status == 2 {
-                if known != Some(profile.format)
+                let mut learned = self.learned.lock().unwrap();
+                let choice = profile.format | if effort { 0 } else { OMIT_EFFORT };
+                if known != Some(choice)
                     && let (Some(dir), Some(path)) = (&self.format_dir, path)
                     && std::fs::create_dir_all(dir).is_ok()
                 {
-                    let _ = std::fs::write(path, [profile.format]);
+                    let _ = std::fs::write(path, [choice]);
                 }
-                self.learned.replace(Some((key, profile.format)));
+                learned.replace((key, choice));
             }
             reply.ms = start.elapsed().as_millis() as u32;
             return reply;
@@ -359,12 +447,16 @@ impl Client {
         text: &str,
         probe: bool,
         count: usize,
-    ) -> (Reply, bool) {
+        effort: bool,
+    ) -> (Reply, Option<Rejected>) {
         let start = Instant::now();
-        let mut unsupported = false;
+        let mut rejected = None;
         let mut reply = Reply::default();
         let result = (|| -> Result<u32, u32> {
             let mut req = request(p, pair, text, probe)?;
+            if effort {
+                req.body["reasoning_effort"] = json!("none");
+            }
             if count > 1 {
                 batch::configure(&mut req.body, p, pair);
             }
@@ -462,7 +554,13 @@ impl Client {
             }
             let v: Value = serde_json::from_slice(&buf).unwrap_or_default();
             if code != 200 {
-                unsupported = !probe && unsupported_format(code, &v);
+                if !probe && status(code, &v) == 10 {
+                    if effort && unsupported_effort(code, &v) {
+                        rejected = Some(Rejected::Effort);
+                    } else if unsupported_format(code, &v) {
+                        rejected = Some(Rejected::Format);
+                    }
+                }
                 return Err(status(code, &v));
             }
             reply.tokens = v
@@ -484,7 +582,7 @@ impl Client {
         })();
         reply.status = result.unwrap_or_else(|s| s);
         reply.ms = start.elapsed().as_millis() as u32;
-        (reply, unsupported)
+        (reply, rejected)
     }
 }
 

@@ -84,6 +84,12 @@ fn contracts_both_directions() {
             assert_eq!(reply.status, 2, "{id}");
             assert_eq!(reply.text, answer);
             let (h, b) = task.join().unwrap();
+            if (2..=10).contains(&id) {
+                assert_eq!(b["reasoning_effort"], "none");
+                assert_eq!(b["stream"], false);
+            } else {
+                assert!(b.get("reasoning_effort").is_none());
+            }
             assert!(h.starts_with(&format!("POST {path} HTTP/1.1")));
             assert!(!h.lines().next().unwrap().contains("fixture-key"));
             let (a, z) = pair.split_once('-').unwrap();
@@ -473,6 +479,114 @@ fn llm_batches_reject_bad_ids_and_unsafe_output() {
     ] {
         assert!(batch::parse(content, 2).is_none());
     }
-    let body = request(&fixture(3), "en-ru", "Hello", false).unwrap().body;
-    assert!(body.get("reasoning_effort").is_none());
+}
+
+#[test]
+fn effort_fallback_is_shared_persistent_and_independent_of_format() {
+    let dir = std::env::temp_dir().join(format!("samp-effort-{}", std::process::id()));
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = std::thread::spawn(move || {
+        let no_schema = json!({"error":{"param":"response_format","code":"unsupported_value"}});
+        let no_effort = json!({"error":{"param":"reasoning_effort","code":"unsupported_value"}});
+        let success = chat(r#"{"translation":"Hello"}"#);
+        for (code, response, effort, format) in [
+            (400, &no_schema, true, "json_schema"),
+            (400, &no_effort, true, "json_object"),
+            (200, &success, false, "json_object"),
+            (200, &success, false, "json_object"),
+            (200, &success, false, "json_object"),
+            (200, &success, true, "json_schema"),
+        ] {
+            let (_, body) = serve(&socket, code, &response.to_string());
+            assert_eq!(body["response_format"]["type"], format);
+            assert_eq!(
+                body.get("reasoning_effort").cloned(),
+                effort.then(|| json!("none"))
+            );
+            assert_eq!(body["messages"][1]["content"], "Привет");
+            assert_eq!(body["stream"], false);
+        }
+    });
+    let mut p = fixture(10);
+    let mut client = Client::new(addr);
+    client.format_dir = Some(dir.clone());
+    let mut parallel = client.clone();
+    parallel.format_dir = None;
+    assert_eq!(client.call(&p, "ru-en", "Привет", false).text, "Hello");
+    assert_eq!(parallel.call(&p, "ru-en", "Привет", false).text, "Hello");
+    let mut restarted = Client::new(addr);
+    restarted.format_dir = Some(dir.clone());
+    assert_eq!(restarted.call(&p, "ru-en", "Привет", false).text, "Hello");
+    std::fs::remove_file(dir.join(format_id(&p))).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    p.model.push('2');
+    assert_eq!(parallel.call(&p, "ru-en", "Привет", false).text, "Hello");
+    task.join().unwrap();
+}
+
+#[test]
+fn effort_fallback_preserves_batch_and_stops_after_one_retry() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = std::thread::spawn(move || {
+        let rejection =
+            json!({"detail":[{"loc":["body","reasoning_effort"],"type":"literal_error"}]})
+                .to_string();
+        let (_, mut first) = serve(&socket, 422, &rejection);
+        let (_, second) = serve(&socket, 422, &rejection);
+        assert_eq!(
+            first.as_object_mut().unwrap().remove("reasoning_effort"),
+            Some(json!("none"))
+        );
+        assert_eq!(first, second);
+        let (_, third) = serve(
+            &socket,
+            200,
+            &chat(r#"{"translation":"Hello"}"#).to_string(),
+        );
+        assert_eq!(third["reasoning_effort"], "none");
+        assert_eq!(third["messages"][1]["content"], "Привет");
+    });
+    let p = fixture(3);
+    let client = Client::new(addr);
+    assert_eq!(
+        client
+            .complete(
+                &p,
+                "ru-en",
+                r#"[{"id":0,"text":"Раз"},{"id":1,"text":"Два"}]"#,
+                false,
+                2
+            )
+            .status,
+        10
+    );
+    assert_eq!(client.call(&p, "ru-en", "Привет", false).text, "Hello");
+    task.join().unwrap();
+}
+
+#[test]
+fn effort_retries_require_explicit_rejection() {
+    let named = json!({"error":{"message":"Unsupported value: 'reasoning_effort' does not support 'none' with this model."}});
+    assert!(unsupported_effort(400, &named));
+    assert!(unsupported_effort(
+        400,
+        &json!({"error":{"param":"reasoning_effort","code":"unsupported_parameter"}})
+    ));
+    assert!(unsupported_effort(
+        422,
+        &json!({"detail":[{"loc":["body","reasoning_effort"],"type":"extra_forbidden"}]})
+    ));
+    for code in [401, 403, 429, 500] {
+        assert!(!unsupported_effort(code, &named));
+    }
+    for response in [
+        json!({"error":{"message":"invalid request"}}),
+        json!({"error":{"param":"reasoning_effort","message":"malformed request"}}),
+        json!({"error":{"param":"response_format","message":"unsupported with reasoning_effort"}}),
+        json!({"error":{"param":"max_tokens","code":"unsupported_parameter"}}),
+    ] {
+        assert!(!unsupported_effort(400, &response));
+    }
 }

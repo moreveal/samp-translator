@@ -18,13 +18,15 @@ The worker calls Chat Completions without streaming. In the connection form, set
 
 Incoming messages on the same path can share a request. The plugin collects up to eight short messages for 12 ms and sends a full batch immediately. It reduces the batch size for longer messages or smaller output budgets. The token limit applies to the whole response. A large backlog clears faster, though the first message in a batch waits for the entire response.
 
-Connections with the same endpoint and key share four concurrent translation requests. Background work can use up to three, leaving room for a draft. Online previews wait for a 275 ms typing pause and skip batching. Pressing Enter skips the pause. Shorter pauses can generate more billable previews. OpenAI and OpenAI Compatible requests for `gpt-5.4-mini` and its snapshots explicitly set `reasoning_effort` to `none`.
+Connections with the same endpoint and key share four concurrent translation requests. Background work can use up to three, leaving room for a draft. Online previews wait for a 275 ms typing pause and skip batching. Pressing Enter skips the pause. Shorter pauses can generate more billable previews.
+
+All Chat Completions models start with `reasoning_effort` set to `none`. If an HTTP 400 or 422 error explicitly rejects the field or value, the worker retries once without it, letting the provider choose its default. This applies to single translations and batches. Some servers silently ignore the setting. See [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 
 The first request uses **JSON Schema**. Single translations require a string named `translation`. A batch uses a `translations` array with one ID and translation per message. The worker matches replies by ID, rejects duplicates and unknown IDs, and retries missing IDs individually after an otherwise valid partial reply. Each retry can incur a charge.
 
 Only an HTTP 400 or 422 that explicitly rejects the response format allows a retry with **JSON Object**, then **Text**. In Text mode the batch prompt still requests JSON and the worker validates every entry. A refusal, truncated response, malformed output, rate limit or authentication failure ends the attempt. See [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and [API errors](https://developers.openai.com/api/docs/guides/error-codes).
 
-After a validated response the worker stores a one-byte format choice in `%LOCALAPPDATA%/SAMPTranslator/v1/formats`. Its filename is a SHA-256 digest of the provider, endpoint, model ID and API key. Both language directions and all game servers share the choice for that Windows user. No key or player text is written to the format cache.
+After a validated response the worker stores the format and whether to omit `reasoning_effort` in one byte in `%LOCALAPPDATA%/SAMPTranslator/v1/formats`. Its filename is a SHA-256 digest of the provider, endpoint, model ID and API key. Both language directions and all game servers share the choice for that Windows user. No key or player text is written to the format cache.
 
 ## Privacy and availability
 
