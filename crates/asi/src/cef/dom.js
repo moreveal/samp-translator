@@ -45,8 +45,7 @@ s.checkReturn=()=>{
  if(s.returnReady)return true;
  try{s.publish(JSON.stringify({version:1,epoch:s.epoch,document:s.doc,nodes:[]}));}
  catch(error){
-  // TODO(SAMP-38): Remove temporary return-channel diagnostics.
-  if(!s.returnReported){s.returnReported=true;console.error("SAMP_TRANSLATOR_CEF_RETURN_FAILED");}
+
  }
  s.scheduled=true;setTimeout(s.emit,1000);return false;
 };
@@ -135,7 +134,6 @@ s.observer=new MutationObserver(records=>{
  }
 });
 s.observer.observe(document.documentElement,{subtree:true,characterData:true,childList:true,attributes:true,attributeFilter:["class","style","hidden"]});
-// TODO(SAMP-38): Remove temporary installation diagnostics.
-console.error("SAMP_TRANSLATOR_CEF_READY");
+
 s.ready=true;s.timer=setInterval(s.sweep,1000);s.sweep();
 })();

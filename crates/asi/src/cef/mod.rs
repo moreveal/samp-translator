@@ -166,8 +166,7 @@ fn receive_browser(browser: u32, payload: &str) -> bool {
                 .replies
                 .push_back(json!({"handshake":true,"document":document,"epoch":epoch}));
         }
-        // TODO(SAMP-38): Remove temporary handshake diagnostics.
-        transport::log("CEF local return handshake accepted.");
+
         return true;
     }
     for node in nodes {
@@ -194,8 +193,7 @@ fn receive_browser(browser: u32, payload: &str) -> bool {
         if hub.pending.len() >= 256 {
             continue;
         }
-        // TODO(SAMP-38): Remove temporary admission counters after live validation.
-        transport::log("CEF DOM source admitted.");
+
         hub.pending.push_back(Job {
             browser,
             document: document.into(),
@@ -243,8 +241,7 @@ pub(crate) fn tick(service: Option<&mut Service>) {
         return;
     }
     hub.pending.pop_front();
-    // TODO(SAMP-38): Remove temporary completion counters after live validation.
-    transport::log("CEF DOM model request completed.");
+
     if let Some(text) = text {
         if let Some(browser) = hub
             .browsers
@@ -343,31 +340,4 @@ mod tests {
         }
         assert!(!receive(owner, &message("200-second", 7)));
     }
-}
-
-// TODO(SAMP-38): Remove this diagnostic-only fixture export after live validation.
-#[cfg(feature = "cef-fixture")]
-#[unsafe(no_mangle)]
-pub extern "system" fn TranslatorCefDiagnostic() -> u32 {
-    static START: std::sync::Once = std::sync::Once::new();
-    START.call_once(start);
-    configure(true);
-    HUB.lock()
-        .map(|hub| hub.pending.len() as u32)
-        .unwrap_or_default()
-}
-
-// TODO(SAMP-38): Remove this diagnostic-only synthetic reply export.
-#[cfg(feature = "cef-fixture")]
-#[unsafe(no_mangle)]
-pub extern "system" fn TranslatorCefDiagnosticAnswer() -> u32 {
-    let mut hub = HUB.lock().unwrap();
-    let mut count = 0;
-    while let Some(job) = hub.pending.pop_front() {
-        if let Some(browser) = hub.browsers.get_mut(&job.browser) {
-            browser.replies.push_back(json!({"document":job.document,"epoch":job.epoch,"id":job.id,"revision":job.revision,"text":"TranslatedFixture"}));
-            count += 1;
-        }
-    }
-    count
 }

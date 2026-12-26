@@ -33,7 +33,7 @@ scheduler. CEF has its own admission lane alongside chat, history, GTA text and 
 A reply is applied only to the same document generation, translation epoch,
 node and source revision. Disabling CEF restores still-owned edits.
 When the main document is replaced, older document messages are rejected.
-Source text remains session-scoped and is not written to diagnostics.
+Source text remains session-scoped.
 
 ## Verification
 
@@ -53,15 +53,6 @@ Source text remains session-scoped and is not written to diagnostics.
 - The final integration checks passed 88 Rust tests and the DX9 preview,
   including settings-window dragging. Existing ignored tests were excluded.
 
-## Temporary diagnostics
-
-TODO(SAMP-38): Remove the cef-fixture Cargo feature and
-TranslatorCefDiagnostic export after validation.
-TODO(SAMP-38): Remove temporary admission/completion counters and
-cef-diagnostic.log output after live validation. That log is currently
-under the existing per-player settings directory.
-The test-only diagnostic export is absent from the normal build.
-
 ## Bounded bootstrap installation
 
 The first integrated Arizona run rejected the 4668-character bootstrap
@@ -72,7 +63,6 @@ No runtime eval or changes to host validation are used.
 
 External-host pages first send an empty local handshake. Source text is
 released only after the ASI acknowledges the same document and epoch.
-Temporary fixed console markers identify installation and return failure.
 CEF has a separate scheduler lane to prevent sustained label work from
 starving browser requests.
 

@@ -1,4 +1,4 @@
-use super::transport::{log, readable};
+use super::transport::readable;
 use std::{
     ffi::CStr,
     mem, ptr,
@@ -340,7 +340,7 @@ unsafe extern "system" fn worker(_: usize) -> u32 {
                         bridge: format!("samp-translator-{}", GetCurrentProcessId()),
                     })
                     .ok();
-                    log("In-process CEF interface acquired.");
+
                     break;
                 }
             }

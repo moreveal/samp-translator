@@ -1,12 +1,6 @@
-use super::transport::{log, readable};
-use std::{
-    ffi::c_void,
-    mem, ptr,
-    sync::OnceLock,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use super::transport::readable;
+use std::{ffi::c_void, mem, ptr, sync::OnceLock};
 static ORIGINAL: OnceLock<usize> = OnceLock::new();
-pub static RECEIVED: AtomicU32 = AtomicU32::new(0);
 const METHOD: &str = "SAMPTranslatorBridgeV1";
 
 unsafe fn native_text(value: usize, limit: usize) -> Option<String> {
@@ -40,8 +34,6 @@ unsafe extern "C" fn dispatch(owner: usize, namespace: usize, method: usize, arg
         if native_text(namespace, 32).as_deref() == Some("cef")
             && native_text(method, 64).as_deref() == Some(METHOD)
         {
-            // TODO(SAMP-38): Remove temporary callback-boundary diagnostics.
-            log("CEF local method callback received.");
             if readable(args, 8) {
                 let start = ptr::read(args as *const usize);
                 let end = ptr::read((args + 4) as *const usize);
@@ -50,18 +42,12 @@ unsafe extern "C" fn dispatch(owner: usize, namespace: usize, method: usize, arg
                     && ptr::read((start + 24) as *const u8) == 5
                 {
                     if let Some(payload) = native_text(start, 32768) {
-                        if super::receive(owner, &payload) {
-                            RECEIVED.fetch_add(1, Ordering::AcqRel);
-                        } else {
-                            log("CEF local message rejected by document validation.");
-                        }
-                    } else {
-                        log("CEF local payload could not be decoded.");
+                        let _ = super::receive(owner, &payload);
                     }
                     return 0;
                 }
             }
-            log("CEF DOM bridge received an incompatible payload.");
+
             return 0;
         }
         let Some(address) = ORIGINAL.get() else {
@@ -77,17 +63,15 @@ pub unsafe fn install(address: usize) -> bool {
         let Ok(original) =
             minhook::MinHook::create_hook(address as *mut c_void, dispatch as *mut c_void)
         else {
-            log("Local return dispatcher hook creation failed.");
             return false;
         };
         if ORIGINAL.set(original as usize).is_err() {
             return false;
         }
         if minhook::MinHook::enable_hook(address as *mut c_void).is_err() {
-            log("Local return dispatcher hook activation failed.");
             return false;
         }
-        log("Local CEF return dispatcher installed.");
+
         true
     }
 }

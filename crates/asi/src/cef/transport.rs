@@ -3,8 +3,6 @@ use super::return_bridge;
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 use std::{
     ffi::c_void,
-    fs::OpenOptions,
-    io::Write,
     mem, ptr,
     sync::{Mutex, OnceLock},
     time::Duration,
@@ -41,28 +39,6 @@ struct Region {
     state: u32,
     protect: u32,
     kind: u32,
-}
-pub(super) fn log(message: &str) {
-    if cfg!(test) {
-        return;
-    }
-    static LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if LINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1024 {
-        return;
-    }
-
-    // TODO(SAMP-38): Remove temporary CEF diagnostics after live validation.
-    if let Some(root) = crate::preferences::dir() {
-        let _ = std::fs::create_dir_all(&root);
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(root.join("cef-diagnostic.log"))
-        {
-            let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() };
-            let _ = writeln!(file, "[{process}] {message}");
-        }
-    }
 }
 pub(super) unsafe fn readable(address: usize, size: usize) -> bool {
     unsafe {
@@ -283,7 +259,6 @@ unsafe extern "C" fn tick() {
 }
 unsafe extern "system" fn worker(_: usize) -> u32 {
     unsafe {
-        log("CEF external-host discovery starting.");
         let mut modules = [0usize; 512];
         let mut bytes = 0;
         for _ in 0..90 {
@@ -329,26 +304,16 @@ unsafe extern "system" fn worker(_: usize) -> u32 {
                     candidates.extend(discovered);
                 }
             }
-            log(&format!(
-                "Discovery pass: event interface {}, sender candidates {}.",
-                event_module != 0,
-                candidates.len()
-            ));
+
             if event_module == 0 || candidates.is_empty() {
                 continue;
             }
             if candidates.len() != 1 || identities.len() != 1 {
-                log("Ambiguous transport discovery.");
                 return 1;
             }
             let candidate = candidates.remove(0);
-            log(&format!(
-                "Unique sender found. Context slot {:#x}. Registration worker thread {}.",
-                candidate.context_slot,
-                GetCurrentThreadId()
-            ));
+
             if returns.len() != 1 || !return_bridge::install(returns[0] as usize) {
-                log("No verified local return dispatcher. CEF translation unavailable.");
                 return 1;
             }
             let (resolve, registry, stride) = identities.remove(0);
@@ -364,14 +329,12 @@ unsafe extern "system" fn worker(_: usize) -> u32 {
                 mem::transmute(GetProcAddress(event_module, b"onInjectCode_c\0".as_ptr()));
             let mainloop: unsafe extern "C" fn(unsafe extern "C" fn()) -> u32 =
                 mem::transmute(GetProcAddress(event_module, b"onMainloop_c\0".as_ptr()));
-            let token = connect(observe);
-            let loop_token = mainloop(tick);
-            log(&format!(
-                "Subscribed. Event token {token}, loop token {loop_token}. CEF DOM observation enabled by translator settings."
-            ));
+            connect(observe);
+            mainloop(tick);
+
             return 0;
         }
-        log("No compatible live transport discovered.");
+
         1
     }
 }
