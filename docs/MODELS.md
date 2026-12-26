@@ -2,6 +2,10 @@
 
 Fast uses Firefox Translations on the CPU. Quality uses MADLAD-400 3B on NVIDIA hardware. See the [measured results](../bench/GPU.md).
 
+Both translation pickers include Chinese, Arabic and Hebrew. Fast uses Simplified Chinese and separate English input and Chinese output vocabularies. Both modes show Serbian translations in Latin script. The menu language stays independent.
+
+Choose the encoding used by the server. UTF-8 can carry all these scripts. A legacy encoding may prevent sending a translation. The draft and hover panels use installed Windows fonts and Windows ICU for right-to-left layout. The game controls font coverage in native chat and dialogs.
+
 Open Translation mode and select a card. Hover for the engine and version. On small screens the selector occupies the settings area. On wider screens it opens to the right.
 
 ![Downloading a GPU model](setup.png)

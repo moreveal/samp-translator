@@ -2,7 +2,8 @@ use std::{env, fs, path::PathBuf};
 fn routes(out: &std::path::Path) {
     println!("cargo:rerun-if-changed=../worker/models.txt");
     let codes = [
-        "en", "ru", "uk", "be", "it", "bg", "es", "de", "pl", "sr", "fr", "ro", "pt", "ko",
+        "en", "ru", "uk", "be", "it", "bg", "es", "de", "pl", "sr", "fr", "ro", "pt", "ko", "zh",
+        "ar", "he",
     ];
     let bytes = |pair: String| -> u64 {
         if pair == "en-en" {
@@ -13,21 +14,25 @@ fn routes(out: &std::path::Path) {
             .filter(|l| l.split_whitespace().next() == Some(&pair))
             .map(|l| l.split_whitespace().nth(5).unwrap().parse::<u64>().unwrap())
             .collect();
-        assert_eq!(sizes.len(), 2, "{pair}");
+        assert_eq!(sizes.len(), if pair == "en-zh" { 3 } else { 2 }, "{pair}");
         sizes.iter().sum()
     };
     // Persisted alpha.2 indices must remain stable.
     let mut pairs = vec![(0, 1), (1, 0), (13, 0), (13, 1)];
-    for a in 0..codes.len() {
-        for b in 0..codes.len() {
-            if a != b && !pairs.contains(&(a, b)) {
-                pairs.push((a, b));
+    // Append new directions after all legacy routes.
+    for count in [14, codes.len()] {
+        for a in 0..count {
+            for b in 0..count {
+                if a != b && !pairs.contains(&(a, b)) {
+                    pairs.push((a, b));
+                }
             }
         }
     }
-    assert!(pairs.len() < 255);
+    assert!(pairs.len() < 512);
     let mut rust = String::from("pub const MODES:&[(&str, &str)]=&[(\"\",\"\"),");
-    let mut cpp = String::from("constexpr struct Route {int src,dst,mib;} routes[]={{0,1,0},");
+    let mut cpp = format!("constexpr int languageCount = {};\n", codes.len())
+        + "constexpr struct Route {int src,dst,mib;} routes[]={{0,1,0},";
     for &(a, b) in &pairs {
         let (x, y) = (codes[a], codes[b]);
         let mib = (bytes(format!("{x}-en")) + bytes(format!("en-{y}"))).div_ceil(1048576);
@@ -40,6 +45,10 @@ fn routes(out: &std::path::Path) {
         cpp.push_str(&format!("{{{a},{b},{mib}}},"));
     }
     fs::write(out.join("routes.rs"), rust + "];").unwrap();
+    cpp.push_str("};\nconstexpr const char *codes[] = {");
+    for code in codes {
+        cpp.push_str(&format!("{:?},", code.to_ascii_uppercase()));
+    }
     fs::write(out.join("routes.h"), cpp + "};").unwrap();
 }
 fn main() {

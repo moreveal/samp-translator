@@ -58,13 +58,15 @@ const char *tr(const char *ru, const char *en, const char *uk) {
     return locale == 1 ? en : locale == 2 ? uk : ru;
 }
 #include "routes.h"
-const char *languages[][14] = {
+const char *languages[][languageCount] = {
     {"Английский", "Русский", "Украинский", "Белорусский", "Итальянский", "Болгарский", "Испанский",
-     "Немецкий", "Польский", "Сербский", "Французский", "Румынский", "Португальский", "Корейский"},
+     "Немецкий", "Польский", "Сербский", "Французский", "Румынский", "Португальский", "Корейский",
+     "Китайский", "Арабский", "Иврит"},
     {"English", "Russian", "Ukrainian", "Belarusian", "Italian", "Bulgarian", "Spanish", "German", "Polish",
-     "Serbian", "French", "Romanian", "Portuguese", "Korean"},
+     "Serbian", "French", "Romanian", "Portuguese", "Korean", "Chinese", "Arabic", "Hebrew"},
     {"Англійська", "Російська", "Українська", "Білоруська", "Італійська", "Болгарська", "Іспанська",
-     "Німецька", "Польська", "Сербська", "Французька", "Румунська", "Португальська", "Корейська"}};
+     "Німецька", "Польська", "Сербська", "Французька", "Румунська", "Португальська", "Корейська",
+     "Китайська", "Арабська", "Іврит"}};
 const char *pages[] = {"Windows-1251", "Windows-1252", "Windows-949", "UTF-8", "Windows-1250"};
 const char *locales[] = {"RU", "EN", "UA"};
 void selectLanguage(int &selected, int &other, int next) {
@@ -73,6 +75,8 @@ void selectLanguage(int &selected, int &other, int next) {
     selected = next;
 }
 bool testLanguageSelection(bool destination) {
+    if (IM_ARRAYSIZE(routes) != 1 + languageCount * (languageCount - 1))
+        return false;
     for (int from = 0; from < IM_ARRAYSIZE(languages[0]); ++from) {
         for (int to = 0; to < IM_ARRAYSIZE(languages[0]); ++to) {
             if (from == to)
@@ -101,7 +105,7 @@ int route() {
     return 0;
 }
 ImFont *heading = nullptr;
-void fonts(ImGuiIO &io) {
+void fonts(ImGuiIO &io, bool chinese) {
     char path[MAX_PATH] = {};
     GetWindowsDirectoryA(path, MAX_PATH);
     auto dir = std::string(path) + "\\Fonts\\";
@@ -123,6 +127,21 @@ void fonts(ImGuiIO &io) {
         cfg.OversampleH = 1;
         cfg.OversampleV = 1;
         io.Fonts->AddFontFromFileTTF(file.c_str(), 16, &cfg, hangul);
+    }
+    cfg.MergeMode = true;
+    cfg.OversampleH = cfg.OversampleV = 1;
+    static const ImWchar rtl[] = {0x590, 0x6ff, 0xfb1d, 0xfdff, 0xfe70, 0xfeff, 0};
+    file = dir + "arial.ttf";
+    if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES)
+        io.Fonts->AddFontFromFileTTF(file.c_str(), 17, &cfg, rtl);
+    if (chinese) {
+        io.Fonts->TexDesiredWidth = 4096;
+        for (auto name : {"msyh.ttc", "simsun.ttc", "malgun.ttf"}) {
+            file = dir + name;
+            if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES &&
+                io.Fonts->AddFontFromFileTTF(file.c_str(), 16, &cfg, io.Fonts->GetGlyphRangesChineseFull()))
+                break;
+        }
     }
     cfg.MergeMode = false;
     cfg.OversampleH = 3;
@@ -231,6 +250,36 @@ void localeFlag(ImDrawList *draw, float left, float center, int language) {
         band(6, 12, IM_COL32(255, 215, 0, 255));
     }
 }
+// ImGui draws glyphs in buffer order. Only reorder the visible line, never
+// the draft used for editing, alignment, encoding or sending.
+std::string visualLine(const char *text, int len) {
+    if (!std::any_of(text, text + len, [](unsigned char c) { return c >= 0xd6 && c <= 0xdb; }))
+        return {};
+    using Transform = unsigned(__cdecl *)(void *, const wchar_t *, int, wchar_t *, int,
+                                         unsigned char, int, unsigned char, int, int, unsigned, int *);
+    static auto transform = []() -> Transform {
+        auto icu = LoadLibraryExW(L"icu.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return icu ? reinterpret_cast<Transform>(GetProcAddress(icu, "ubiditransform_transform")) : nullptr;
+    }();
+    if (!transform)
+        return {};
+    std::wstring logical(len, 0), visual(len * 2 + 1, 0);
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, len, logical.data(), len);
+    if (!n)
+        return {};
+    // ICU default paragraph direction, logical to visual LTR, mirror punctuation
+    // and shape Arabic letters. Windows versions without ICU keep the input.
+    int error = 0;
+    int count = transform(nullptr, logical.data(), n, visual.data(), int(visual.size()),
+                          0xfe, 0, 0, 1, 1, 8, &error);
+    if (error > 0 || count <= 0 || count > int(visual.size()))
+        return {};
+    std::string result(count * 4, 0);
+    result.resize(WideCharToMultiByte(CP_UTF8, 0, visual.data(), count, result.data(),
+                                      int(result.size()), nullptr, nullptr));
+    return result;
+}
+
 bool pick(const char *id, int &index, const char **items, int count, float width,
           const std::array<std::string, 5> *samples = nullptr) {
     using namespace ImGui;
@@ -310,6 +359,9 @@ bool pick(const char *id, int &index, const char **items, int count, float width
                 const char *label = line.empty()
                                         ? tr("Не удалось прочитать", "Cannot decode", "Не вдалося прочитати")
                                         : line.c_str();
+                auto visual = visualLine(label, int(strlen(label)));
+                if (!visual.empty())
+                    label = visual.c_str();
                 const char *end = label + strlen(label);
                 const float allowed = GetContentRegionAvail().x - 6;
                 bool cut = CalcTextSize(label).x > allowed;
@@ -473,7 +525,7 @@ void settings(const Frame &f, bool demo) {
     if (!testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
     int nextSource = src;
-    if (pick("##src", nextSource, languages[locale], 14, half)) {
+    if (pick("##src", nextSource, languages[locale], languageCount, half)) {
         selectLanguage(src, dst, nextSource);
         enabled = true;
     }
@@ -497,7 +549,7 @@ void settings(const Frame &f, bool demo) {
     if (testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
     int nextDestination = dst;
-    if (pick("##dst", nextDestination, languages[locale], 14, half)) {
+    if (pick("##dst", nextDestination, languages[locale], languageCount, half)) {
         selectLanguage(dst, src, nextDestination);
         enabled = true;
     }
@@ -533,8 +585,6 @@ void settings(const Frame &f, bool demo) {
                                       "Працює швидкий режим. Відкрийте список моделей.")
                                  : tr("Выбрать модель перевода", "Choose a model", "Вибрати модель"));
     }
-    const char *codes[] = {"EN", "RU", "UK", "BE", "IT", "BG", "ES",
-                           "DE", "PL", "SR", "FR", "RO", "PT", "KO"};
     const float gap = tight ? 18 : 32, cell = (w - gap) * .5f;
     auto section = [&](const char *title, bool outgoing) {
         if (!tight)
@@ -772,6 +822,24 @@ void draftBar(float scaleX, float scaleY, float scale) {
     if (!animated)
         live = {};
     const float textWidth = width - (menu ? 32.f : 60.f);
+    std::string visual;
+    if (std::any_of(msg, msg + strlen(msg), [](unsigned char c) { return c >= 0xd6 && c <= 0xdb; })) {
+        auto end = msg + strlen(msg);
+        for (auto at = msg; at < end;) {
+            auto next = GetFont()->CalcWordWrapPositionA(GetFontSize() / GetFont()->FontSize, at, end, textWidth);
+            if (next <= at)
+                next = at + 1;
+            while (next < end && (*next & 0xc0) == 0x80)
+                ++next;
+            auto row = visualLine(at, int(next - at));
+            if (!visual.empty())
+                visual += '\n';
+            visual += row.empty() ? std::string(at, next) : row;
+            at = next;
+        }
+        msg = visual.c_str();
+        animated = false;
+    }
     float lineHeight = animated && live.update(hint.text, GetTickCount64()) ? live.layout(textWidth) : 0;
     float body =
         std::max(32.f, (lineHeight ? lineHeight : CalcTextSize(msg, nullptr, false, textWidth).y) + 15);
@@ -938,8 +1006,11 @@ void tooltip(const Hit &hit,const Item &item){
             offset+=span.size();
             if(last<=first)continue;
             auto tint=IM_COL32((rgb>>16)&255,(rgb>>8)&255,rgb&255,255);
-            list->AddText({x0,origin.y},tint,text+first,text+last);
-            x0+=font->CalcTextSizeA(GetFontSize(),FLT_MAX,0,text+first,text+last).x;
+            auto visual = visualLine(text + first, int(last - first));
+            auto begin = visual.empty() ? text + first : visual.data();
+            auto finish = visual.empty() ? text + last : begin + visual.size();
+            list->AddText({x0,origin.y},tint,begin,finish);
+            x0+=font->CalcTextSizeA(GetFontSize(),FLT_MAX,0,begin,finish).x;
         }
         origin.y+=GetTextLineHeight();
     }
@@ -1140,15 +1211,28 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menu = false;
         return false;
     }
+    // Avoid allocating the full Han atlas until a Chinese route is selected.
+    const auto &active = routes[f.mode];
+    // The destination picker fixture also exercises rebuilding the live atlas.
+    const bool chinese = check == 13 || !strcmp(codes[active.src], "ZH") || !strcmp(codes[active.dst], "ZH");
+    static bool hanLoaded = false;
     if (!ctx) {
         ctx = CreateContext();
         auto &io = GetIO();
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
-        fonts(io);
+        hanLoaded = chinese;
+        fonts(io, chinese);
         style();
     }
     SetCurrentContext(ctx);
+    if (chinese && !hanLoaded) {
+        if (device)
+            ImGui_ImplDX9_InvalidateDeviceObjects();
+        GetIO().Fonts->Clear();
+        fonts(GetIO(), true);
+        hanLoaded = true;
+    }
     if (d != device) {
         if (device)
             ImGui_ImplDX9_Shutdown();
@@ -1370,6 +1454,13 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         return localeOpened;
     if (check == 11)
         return codecOpened;
+    if (check == 13) {
+        const auto hebrew = visualLine("שלום 42", sizeof("שלום 42") - 1);
+        const auto arabic = visualLine("سلام 123", sizeof("سلام 123") - 1);
+        if ((!hebrew.empty() && hebrew != "42 םולש") ||
+            (!arabic.empty() && arabic != "123 \ufee1\ufefc\ufeb3"))
+            return false;
+    }
     if (check == 7 || check == 13)
         return scrolled && testLanguageSelection(check == 13);
     return check == 4 ? testRevisions() : menu;

@@ -260,6 +260,7 @@ fn install(allow: bool) -> Result<()> {
 type Emit = extern "C" fn(*mut Tokens, *const u8, usize, bool);
 type Infer = unsafe extern "C" fn(*const u8, usize, *mut Tokens, Emit, bool) -> bool;
 struct Tokens {
+    latin: bool,
     partial: Vec<String>,
     output: Vec<String>,
     sp: std::sync::Arc<SentencePieceProcessor>,
@@ -276,6 +277,7 @@ extern "C" fn emit(ctx: *mut Tokens, ptr: *const u8, len: usize, live: bool) {
             && !text.is_empty()
             && !text.chars().any(char::is_control)
         {
+            let text = if state.latin { crate::serbian::latin(&text) } else { text };
             event(format!("\t{text}"));
         }
         state.partial.push(s.into());
@@ -380,6 +382,7 @@ pub fn run(root: &Path, allow: bool, legacy: Option<&Path>) -> Result<()> {
         input.push("</s>".into());
         let bytes = input.join("\0") + "\0";
         let mut tokens = Tokens {
+            latin: lang == "sr",
             partial: vec![],
             output: vec![],
             sp: sp.clone(),
@@ -408,6 +411,9 @@ pub fn run(root: &Path, allow: bool, legacy: Option<&Path>) -> Result<()> {
         let lang = fields.next().ok_or("request")?;
         let mode = fields.next().ok_or("request")?;
         let input = fields.next().ok_or("request")?;
+        let publish = |text: String| {
+            event(if lang == "sr" { crate::serbian::latin(&text) } else { text });
+        };
         if let Some(marked) = input.strip_prefix('\x1e') {
             let (segments, cached) = marked
                 .split_once('\t')
@@ -427,9 +433,9 @@ pub fn run(root: &Path, allow: bool, legacy: Option<&Path>) -> Result<()> {
             let runs = runtime.score.and_then(|score| {
                 links::transfer(&sp, score, mode, lang, segments, &source, &target)
             });
-            event(runs.unwrap_or_else(|| format!("32:{target}")));
+            publish(runs.unwrap_or_else(|| format!("32:{target}")));
         } else if matches!(mode, "0" | "1") && !input.chars().any(char::is_control) {
-            event(translate(lang, input, mode == "1")?);
+            publish(translate(lang, input, mode == "1")?);
         } else {
             event("");
         }

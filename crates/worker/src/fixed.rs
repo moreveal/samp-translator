@@ -16,9 +16,9 @@ pub(super) fn lexical(s: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-fn tokenize(model: &ChatModel, text: &str) -> Option<(Vec<u32>, Vec<Vec<usize>>)> {
-    let ids = model.output.encode(text);
-    let (decoded, spans) = model.output.decode_with_offsets(&ids);
+fn tokenize(vocab: &super::SpmVocab, text: &str) -> Option<(Vec<u32>, Vec<Vec<usize>>)> {
+    let ids = vocab.encode(text);
+    let (decoded, spans) = vocab.decode_with_offsets(&ids);
     if decoded != text {
         return None;
     }
@@ -44,13 +44,14 @@ pub(super) fn delta(
     src: &str,
     dst: &str,
 ) -> Option<Vec<Vec<f32>>> {
-    let (mut ids, units) = tokenize(model, src)?;
-    ids.push(model.output.eos_id());
+    let source = model.source.as_ref().unwrap_or(&model.output);
+    let (mut ids, units) = tokenize(source, src)?;
+    ids.push(source.eos_id());
     if ids != model.engine.src_ids(src) || units.iter().any(Vec::is_empty) {
         return None;
     }
     let memory = model.engine.encode(&ids);
-    let (tokens, words) = tokenize(model, dst)?;
+    let (tokens, words) = tokenize(&model.output, dst)?;
     let mut scores = vec![vec![0.; tokens.len()]; units.len()];
     let mut cells = vec![vec![0.; model.width]; model.depth + 1];
     let mut previous = model.output.eos_id();

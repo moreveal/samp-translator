@@ -43,7 +43,7 @@ fn take_settings() -> u32 {
 #[unsafe(no_mangle)]
 extern "C" fn apply_settings(page: i32, mode: i32, flags: u32, profile: u32) {
     if (0..PAGES.len() as i32).contains(&page) && (0..MODES.len() as i32).contains(&mode) {
-        let action = 1 + ((page as u32) << 8) + mode as u32 + ((flags & 4095) << 16);
+        let action = 1 + ((page as u32) << 9) + mode as u32 + ((flags & 4095) << 16);
         let _ = ACTION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             (old >> 32 == profile as u64).then_some((profile as u64) << 32 | action as u64)
         });
@@ -52,7 +52,7 @@ extern "C" fn apply_settings(page: i32, mode: i32, flags: u32, profile: u32) {
 
 fn unpack_action(action: u32) -> (usize, usize, u32) {
     let v = action - 1;
-    (((v >> 8) & 255) as usize, (v & 255) as usize, v >> 16)
+    (((v >> 9) & 127) as usize, (v & 511) as usize, v >> 16)
 }
 
 #[repr(C)]

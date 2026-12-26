@@ -6,6 +6,7 @@ mod contrast_test;
 mod fixed;
 mod gpu;
 mod storage;
+mod serbian;
 use fxtranslate::{cache::Cache, engine::Engine, fetch::NetworkFetch, remote::Record};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Write};
@@ -29,7 +30,7 @@ fn verified(dir: &Path, pair: &str) -> bool {
         }
         count += 1;
     }
-    count == 2
+    matches!(count, 2 | 3)
 }
 
 use fxtranslate::fetch::{DownloadOutcome, Fetch, FetchError, Sink};
@@ -120,8 +121,9 @@ fn load(root: &Path, pair: &str, fetch: &mut Transfer, offline: bool) -> Result<
         .collect();
     let weights = Weights::load_mmapped(&names[0])?;
     let config = weights.config();
-    let vocab = || SpmVocab::load(&names[1]).map_err(|e| e.to_string());
-    let output = vocab()?;
+    let vocab = |i: usize| SpmVocab::load(&names[i]).map_err(|e| e.to_string());
+    let target = names.len() - 1;
+    let output = vocab(target)?;
     let dash_tokens = (0..output.len() as u32)
         .filter(|&i| {
             output
@@ -132,7 +134,8 @@ fn load(root: &Path, pair: &str, fetch: &mut Transfer, offline: bool) -> Result<
         .collect();
     Ok(ChatModel {
         scorer: Weights::load_mmapped(&names[0]).ok(),
-        engine: Engine::new(weights, vocab()?, vocab()?),
+        engine: Engine::new(weights, vocab(1)?, vocab(target)?),
+        source: (target != 1).then(|| vocab(1)).transpose()?,
         output,
         dash_tokens,
         depth: config.dec_depth,
@@ -143,6 +146,7 @@ fn load(root: &Path, pair: &str, fetch: &mut Transfer, offline: bool) -> Result<
 struct ChatModel {
     scorer: Option<Weights>,
     engine: Engine,
+    source: Option<SpmVocab>,
     output: SpmVocab,
     dash_tokens: Vec<u32>,
     depth: usize,
@@ -555,6 +559,7 @@ fn main() -> Result<(), String> {
         mode == "offline" || mode == "offline-beam3",
         legacy.as_deref(),
     )?;
+    let latin = pair.ends_with("-sr");
     let bench = std::env::var_os("SAMP_BENCH").is_some();
     if bench {
         eprintln!("load {:?}", start.elapsed());
@@ -568,7 +573,11 @@ fn main() -> Result<(), String> {
         } else if let Some(source) = line.strip_prefix('\t') {
             let mut emit = |snapshot: &str| {
                 if !snapshot.is_empty() && !snapshot.contains(['\n', '\r', '\t', '\0']) {
-                    println!("\t{snapshot}");
+                    if latin {
+                        println!("\t{}", serbian::latin(snapshot));
+                    } else {
+                        println!("\t{snapshot}");
+                    }
                     let _ = io::stdout().flush();
                 }
             };
@@ -576,6 +585,7 @@ fn main() -> Result<(), String> {
         } else {
             backend.translate(&line, None)
         };
+        let out = if latin { serbian::latin(&out) } else { out };
         println!("{}", out.replace(['\n', '\r', '\0'], " "));
         io::stdout().flush().unwrap();
         if bench {
