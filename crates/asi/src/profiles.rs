@@ -1,6 +1,22 @@
 // Method and global indices correspond to native/client.h.
 #[derive(Clone, Copy)]
+pub struct Screen {
+    pub pool: usize,
+    pub draw: usize,
+    pub print: usize,
+    pub menu: usize,
+    pub lookup: usize,
+    pub lookup_call: usize,
+    pub line: usize,
+    pub show: usize,
+    pub args: usize,
+    pub slot: usize,
+}
+#[derive(Clone, Copy)]
 pub struct Profile {
+    pub screen: Screen,
+    pub dxut: (usize, usize),
+    pub rpc_offset: usize,
     pub id: &'static str,
     #[allow(dead_code)] // Only build fixtures are pinned.
     pub sha256: &'static str,
@@ -13,6 +29,20 @@ pub struct Profile {
 pub static PROFILES: [Profile; 4] = [
     Profile {
         id: "R1",
+        dxut: (0x88a30, 0x5f90),
+        rpc_offset: 969,
+        screen: Screen {
+            pool: 0x1ad40,
+            draw: 0xacd90,
+            print: 0x9b480,
+            menu: 0xa2590,
+            lookup: 0x7cc0,
+            lookup_call: 0x9f382,
+            line: 32,
+            show: 0x9c2c0,
+            args: 0x9c2ec,
+            slot: 0x13befc,
+        },
         rpc: 0,
         net: (0x21a0f8, 32),
         sha256: "7e30f3c9cd99d5e2932410f486e8139affa2dad19bd65ad9c328f6a4071943f7",
@@ -25,6 +55,20 @@ pub static PROFILES: [Profile; 4] = [
     },
     Profile {
         id: "R3",
+        dxut: (0x8c950, 0x5fa0),
+        rpc_offset: 44,
+        screen: Screen {
+            pool: 0x1e0e0,
+            draw: 0xb2bf0,
+            print: 0x9f730,
+            menu: 0xa6eb0,
+            lookup: 0x7cf0,
+            lookup_call: 0xa39a2,
+            line: 32,
+            show: 0xa05d0,
+            args: 0xa0609,
+            slot: 0x150084,
+        },
         rpc: 0,
         net: (0x26e8dc, 48),
         sha256: "9c9b2cc31a4ced6967420b1880c096b5c4e7630e227aa379be4019c21b6fddc1",
@@ -37,6 +81,20 @@ pub static PROFILES: [Profile; 4] = [
     },
     Profile {
         id: "R5",
+        dxut: (0x8d060, 0x5fa0),
+        rpc_offset: 0,
+        screen: Screen {
+            pool: 0x1e830,
+            draw: 0xb3480,
+            print: 0x9fe40,
+            menu: 0xa7740,
+            lookup: 0x8060,
+            lookup_call: 0xa40b2,
+            line: 33,
+            show: 0xa0ce0,
+            args: 0xa0d3e,
+            slot: 0x150334,
+        },
         rpc: 0,
         net: (0x26eb94, 48),
         sha256: "b72b5dbe725f81864ca3f78bc7063bda56cc05fc7188af822fa7a754432553a2",
@@ -49,6 +107,20 @@ pub static PROFILES: [Profile; 4] = [
     },
     Profile {
         id: "DL",
+        dxut: (0x8cae0, 0x5fa0),
+        rpc_offset: 44,
+        screen: Screen {
+            pool: 0x1e2f0,
+            draw: 0xb3080,
+            print: 0x9fc80,
+            menu: 0xa7330,
+            lookup: 0x7d50,
+            lookup_call: 0xa3e12,
+            line: 32,
+            show: 0xa0b20,
+            args: 0xa0b59,
+            slot: 0x18e1cc,
+        },
         rpc: 0,
         net: (0x2aca24, 48),
         sha256: "bccdb297464bd382625635be25585df07a8fa6668bc0015650708e3eb4ffcd4b",

@@ -364,12 +364,10 @@ unsafe extern "C" {
     fn st_check_gta_owner() -> bool;
 }
 
-// R3-1 SAMP-API CTextDrawPool::Draw and the SA-MP font bridge.
+// SAMP-API CTextDrawPool::Draw and the SA-MP font bridge.
 // Verify the ordered pool, object stride, scratch buffer and call ABI
 // independently from chat, DXUT and other display interfaces.
-const POOL: usize = 0x1e0e0;
-const PRINT: usize = 0x9f730;
-fn layout(base: usize) -> Result<(), &'static str> {
+fn layout(base: usize, p: crate::profiles::Screen) -> Result<(), &'static str> {
     use crate::client::copy;
     let call = |site: usize, target: usize| {
         copy::<5>(base + site).is_some_and(|b| {
@@ -380,27 +378,27 @@ fn layout(base: usize) -> Result<(), &'static str> {
                     == target
         })
     };
-    if copy::<1>(base + POOL) != Some([0xa1])
-        || copy::<3>(base + 0x1e0f4) != Some([0x83, 0x3c, 0xb7])
-        || copy::<7>(base + 0x1e0fa) != Some([0x8b, 0x8c, 0xb7, 0, 0x24, 0, 0])
-        || !call(0x1e101, 0xb2bf0)
-        || copy::<6>(base + 0x1e107) != Some([0x81, 0xfe, 0, 9, 0, 0])
+    if copy::<1>(base + p.pool) != Some([0xa1])
+        || copy::<3>(base + p.pool + 0x14) != Some([0x83, 0x3c, 0xb7])
+        || copy::<7>(base + p.pool + 0x1a) != Some([0x8b, 0x8c, 0xb7, 0, 0x24, 0, 0])
+        || !call(p.pool + 0x21, p.draw)
+        || copy::<6>(base + p.pool + 0x27) != Some([0x81, 0xfe, 0, 9, 0, 0])
     {
         return Err("TextDraw unavailable: pool layout mismatch\n");
     }
-    if copy::<7>(base + 0xb2bf0) != Some([0x83, 0xb9, 0xa3, 9, 0, 0, 0xff])
-        || copy::<6>(base + 0xb2939) != Some([0x8d, 0xbe, 0x21, 3, 0, 0])
-        || copy::<6>(base + 0xb2a9a) != Some([0x8b, 0x96, 0x87, 9, 0, 0])
-        || copy::<6>(base + 0xb2abc) != Some([0x8a, 0x86, 0xc0, 9, 0, 0])
+    if copy::<7>(base + p.draw) != Some([0x83, 0xb9, 0xa3, 9, 0, 0, 0xff])
+        || copy::<6>(base + p.draw - 0x2b7) != Some([0x8d, 0xbe, 0x21, 3, 0, 0])
+        || copy::<6>(base + p.draw - 0x156) != Some([0x8b, 0x96, 0x87, 9, 0, 0])
+        || copy::<6>(base + p.draw - 0x134) != Some([0x8a, 0x86, 0xc0, 9, 0, 0])
     {
         return Err("TextDraw unavailable: text or font layout mismatch\n");
     }
-    if !call(0xb2b19, PRINT)
-        || copy::<12>(base + PRINT)
+    if !call(p.draw - 0xd7, p.print)
+        || copy::<12>(base + p.print)
             != Some([
                 0x55, 0x8b, 0xec, 0xff, 0x75, 0x10, 0xff, 0x75, 0x0c, 0xff, 0x75, 8,
             ])
-        || copy::<7>(base + PRINT + 17) != Some([0xff, 0xd0, 0x58, 0x58, 0x58, 0x5d, 0xc3])
+        || copy::<7>(base + p.print + 17) != Some([0xff, 0xd0, 0x58, 0x58, 0x58, 0x5d, 0xc3])
     {
         return Err("TextDraw unavailable: font bridge mismatch\n");
     }
@@ -416,24 +414,28 @@ pub(crate) fn calls(at: usize, target: usize) -> bool {
     })
 }
 
-fn key_resolver(base: usize) -> *mut c_void {
+fn key_bridge(base: usize, p: crate::profiles::Screen) -> bool {
     use crate::client::copy;
-    if calls(base + 0xb2aca, base + 0x9f840)
-        && copy::<7>(base + 0x9f840) == Some([0xb8, 0x60, 0xe1, 0x69, 0, 0xff, 0xe0])
-        && copy::<4>(0x69e160) == Some([0x8b, 0x54, 0x24, 4])
+    calls(base + p.draw - 0x126, base + p.print + 0x110)
+        && copy::<7>(base + p.print + 0x110) == Some([0xb8, 0x60, 0xe1, 0x69, 0, 0xff, 0xe0])
+}
+
+fn key_resolver(base: usize, p: crate::profiles::Screen) -> *mut c_void {
+    if key_bridge(base, p)
+        && crate::client::copy::<4>(0x69e160) == Some([0x8b, 0x54, 0x24, 4])
     {
-        (base + 0x9f840) as *mut c_void
+        (base + p.print + 0x110) as *mut c_void
     } else {
         std::ptr::null_mut()
     }
 }
 
-pub unsafe fn install(base: usize) -> &'static str {
-    if let Err(reason) = layout(base) {
+pub unsafe fn install(base: usize, p: crate::profiles::Screen) -> &'static str {
+    if let Err(reason) = layout(base, p) {
         return reason;
     }
-    let pool = (base + POOL) as *mut c_void;
-    let print = (base + PRINT) as *mut c_void;
+    let pool = (base + p.pool) as *mut c_void;
+    let print = (base + p.print) as *mut c_void;
     unsafe {
         let Ok(draw) = MinHook::create_hook(pool, st_gta_pool()) else {
             return "TextDraw unavailable: pool already owned\n";
@@ -442,7 +444,7 @@ pub unsafe fn install(base: usize) -> &'static str {
             let _ = MinHook::remove_hook(pool);
             return "TextDraw unavailable: font bridge already owned\n";
         };
-        gta_expand = key_resolver(base);
+        gta_expand = key_resolver(base, p);
         gta_pool_original = draw;
         gta_print_original = font;
         if MinHook::enable_hook(print).is_err() || MinHook::enable_hook(pool).is_err() {
@@ -460,16 +462,17 @@ pub unsafe fn install(base: usize) -> &'static str {
 }
 
 #[cfg(test)]
-pub fn check_layout(base: usize) {
-    layout(base).unwrap();
+pub fn check_layout(base: usize, p: crate::profiles::Screen) {
+    layout(base, p).unwrap();
+    assert!(key_bridge(base, p));
     unsafe {
         assert!(st_check_gta_owner());
-        let pool = (base + POOL) as *mut c_void;
-        let print = (base + PRINT) as *mut c_void;
+        let pool = (base + p.pool) as *mut c_void;
+        let print = (base + p.print) as *mut c_void;
         MinHook::create_hook(print, st_gta_print()).unwrap();
-        assert!(install(base).contains("already owned"));
+        assert!(install(base, p).contains("already owned"));
         MinHook::remove_hook(print).unwrap();
-        assert!(install(base).contains("active"));
+        assert!(install(base, p).contains("active"));
         MinHook::remove_hook(pool).unwrap();
         MinHook::remove_hook(print).unwrap();
     }

@@ -206,13 +206,7 @@ fn plan(mut ok: [bool; 13], dxut_available: bool) -> Result<([bool; 13], u32), &
 
 // CDXUTDialog::DrawText and its GetFont call, checked independently of small text.
 unsafe fn dxut(module: HMODULE, profile: &Profile) -> Option<*mut c_void> {
-    let (offset, distance) = match profile.id {
-        "R1" => (0x88a30, 0x5f90),
-        "R3" => (0x8c950, 0x5fa0),
-        "R5" => (0x8d060, 0x5fa0),
-        "DL" => (0x8cae0, 0x5fa0),
-        _ => return None,
-    };
+    let (offset, distance) = profile.dxut;
     unsafe {
         let entry = module.cast::<u8>().add(offset);
         let code = std::slice::from_raw_parts(entry, 0x34c);
@@ -237,18 +231,11 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
     let result = unsafe { connect(module, &mut log, profile) };
     match &result {
         Ok(flags) => {
-            if profile.id == "R3" {
-                log += unsafe { crate::gta::install(module as usize) };
-                log += unsafe { crate::menu_bridge::install(module as usize) };
-                log += unsafe { crate::hud::install(module as usize) };
-            }
+            log += unsafe { crate::gta::install(module as usize, profile.screen) };
+            log += unsafe { crate::menu_bridge::install(module as usize, profile.screen) };
+            log += unsafe { crate::hud::install(module as usize, profile.screen) };
             let address = module as usize + profile.rpc;
-            let offset = match profile.id {
-                "R1" => 969,
-                "R5" => 0,
-                "R3" | "DL" => 44,
-                _ => usize::MAX,
-            };
+            let offset = profile.rpc_offset;
             let rpc = profile.rpc != 0
                 && crate::client::copy::<98>(address)
                     .is_some_and(|code| crate::interfaces::rpc_entry(&code))
@@ -1114,7 +1101,6 @@ mod tests {
                 .canonicalize()
                 .unwrap()
                 .into_os_string();
-            let callbacks = callbacks(profile);
             let w: Vec<_> = path.encode_wide().chain([0]).collect();
             unsafe {
                 // Standalone test process only. No DLL initialization or installed hooks.
@@ -1122,6 +1108,9 @@ mod tests {
                 assert!(!module.is_null());
                 let detected = Client::open(std::path::Path::new(&path)).unwrap().1;
                 assert_eq!(detected.id, profile.id);
+                assert_eq!(detected.methods, profile.methods, "{}", profile.id);
+                let profile = &detected;
+                let callbacks = callbacks(profile);
                 assert_ne!(detected.rpc, 0);
                 let rpc = module as usize + detected.rpc;
                 assert!(crate::interfaces::rpc_entry(&crate::client::copy::<98>(rpc).unwrap()));
@@ -1134,11 +1123,9 @@ mod tests {
                 assert!(st_check_prompt(module.cast(), draw, font), "{}", profile.id);
                 assert!(!st_check_prompt(module.cast(), draw, font + 1));
                 let entry = dxut(module, profile).expect("DXUT profile");
-                if profile.id == "R3" {
-                    crate::gta::check_layout(module as usize);
-                    crate::menu_bridge::check_layout(module as usize);
-                    crate::hud::check_layout(module as usize);
-                }
+                crate::gta::check_layout(module as usize, profile.screen);
+                crate::menu_bridge::check_layout(module as usize, profile.screen);
+                crate::hud::check_layout(module as usize, profile.screen);
                 MinHook::create_hook(entry, st_dxut()).unwrap();
                 assert!(dxut(module, profile).is_some());
                 MinHook::remove_hook(entry).unwrap();
@@ -1173,6 +1160,9 @@ mod tests {
                     let mut log = String::new();
                     let flags =
                         connect(module, &mut log, profile).unwrap_or_else(|e| panic!("{e}: {log}"));
+                    if busy.is_empty() {
+                        assert_eq!(flags, 815, "{}: {log}", profile.id);
+                    }
                     assert_ne!(flags & 1, 0);
                     for i in [11, 12] {
                         assert_eq!(

@@ -1,4 +1,4 @@
-//! R3-1 supplies provenance only. The game retains the message, its queue,
+//! SA-MP supplies provenance only. The game retains the message, its queue,
 //! animation and clock. Measure and draw through the same active font callback.
 use crate::{
     client::copy,
@@ -11,7 +11,6 @@ use samp_text::{glyphs::Surface, presentation::Field};
 use std::time::{Duration, Instant};
 use std::{cell::RefCell, ffi::c_void, ptr::null_mut};
 
-const SHOW: usize = 0xa05d0;
 const PROCESS: usize = 0x71a220;
 const PRINT: usize = 0x71a700;
 const BOTTOM: usize = 0x71a820;
@@ -167,7 +166,7 @@ fn draw(style: usize, x: f32, out: &mut [u8; LINE]) -> Option<()> {
             slot.ticket = None;
             return None;
         }
-        // The R3 scratch pointer is shared across styles. Compare the owned
+        // The client scratch pointer is shared across styles. Compare the owned
         // snapshot with this slot's actual expanded HUD bytes in st_hud_fit.
         let current = copy::<LINE>(HUD + LINE * style)?;
         terminated(&current)?;
@@ -275,19 +274,19 @@ fn font_path(
 
 // The same temporary string pointer must feed AddBigMessage and the active
 // queue record. Never claim a HUD slot based on rendered text alone.
-fn source_slot(base: usize) -> Option<usize> {
-    let slot = usize::from_le_bytes(copy(base + 0xa0611)?);
-    (copy::<3>(base + SHOW)? == [0x55, 0x8b, 0xec]
-        && copy::<8>(base + 0xa0609)? == [0xff, 0x75, 0x10, 0xff, 0x75, 0x0c, 0xff, 0x35]
-        && copy::<7>(base + 0xa0615)? == [0xb8, 0xb0, 0xf2, 0x69, 0, 0xff, 0xd0]
-        && copy::<3>(base + 0xa0620)? == [0xc2, 0x0c, 0]
-        && slot == base + 0x150084)
+fn source_slot(base: usize, p: crate::profiles::Screen) -> Option<usize> {
+    let slot = usize::from_le_bytes(copy(base + p.args + 8)?);
+    (copy::<3>(base + p.show)? == [0x55, 0x8b, 0xec]
+        && copy::<8>(base + p.args)? == [0xff, 0x75, 0x10, 0xff, 0x75, 0x0c, 0xff, 0x35]
+        && copy::<7>(base + p.args + 12)? == [0xb8, 0xb0, 0xf2, 0x69, 0, 0xff, 0xd0]
+        && copy::<3>(base + p.args + 23)? == [0xc2, 0x0c, 0]
+        && slot == base + p.slot)
         .then_some(slot)
 }
 
-pub unsafe fn install(base: usize) -> &'static str {
-    let Some(slot) = source_slot(base) else {
-        return "GameText unavailable: R3 display ABI mismatch\n";
+pub unsafe fn install(base: usize, p: crate::profiles::Screen) -> &'static str {
+    let Some(slot) = source_slot(base, p) else {
+        return "GameText unavailable: display ABI mismatch\n";
     };
     // Only the HUD checks advances from its own string width routine.
     let advance = if calls(0x71a2a5, 0x71a0e0)
@@ -314,7 +313,7 @@ pub unsafe fn install(base: usize) -> &'static str {
     if copy::<4>(CLOCK).is_none() || Message::read(0).is_none() || copy::<LINE>(HUD).is_none() {
         return "GameText unavailable: clock or active HUD storage unreadable\n";
     }
-    let source = (base + SHOW) as *mut c_void;
+    let source = (base + p.show) as *mut c_void;
     unsafe {
         let Ok(a) = MinHook::create_hook(source, show as *mut c_void) else {
             return "GameText unavailable: display already owned\n";
@@ -380,10 +379,10 @@ pub unsafe fn install(base: usize) -> &'static str {
 }
 
 #[cfg(test)]
-pub fn check_layout(base: usize) {
-    assert_eq!(source_slot(base), Some(base + 0x150084));
+pub fn check_layout(base: usize, p: crate::profiles::Screen) {
+    assert_eq!(source_slot(base, p), Some(base + p.slot));
     unsafe {
-        let addr = (base + SHOW) as *mut c_void;
+        let addr = (base + p.show) as *mut c_void;
         MinHook::create_hook(addr, show as *mut c_void).unwrap();
         MinHook::remove_hook(addr).unwrap();
     }

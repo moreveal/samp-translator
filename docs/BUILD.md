@@ -8,10 +8,12 @@ Supply your own legally obtained client libraries under target/clients. Each sub
 
 | Directory | Client | Fixture checks |
 | --- | --- | --- |
-| R1 | 0.3.7 R1 | 18 signatures, 11 callback sites |
-| R3 | 0.3.7 R3-1 | 18 signatures, 11 callback sites |
-| R5 | 0.3.7 R5-1 | 18 signatures, 11 callback sites |
-| DL | 0.3.DL-1 | 18 signatures, 11 callback sites |
+| R1 | 0.3.7 R1 | 20 signatures, 13 callback sites |
+| R3 | 0.3.7 R3-1 | 20 signatures, 13 callback sites |
+| R5 | 0.3.7 R5-1 | 20 signatures, 13 callback sites |
+| DL | 0.3.DL-1 | 20 signatures, 13 callback sites |
+
+Every client in this matrix must pass the same `client_layout` test. It checks all native feature flags on a clean image, the dialog renderer, outgoing RPC, TextDraws and key expansion, classic menus and the GameText source. The build checks code and data sections for the configured addresses. Keep layout differences in the profile and verify the required instructions before activating each adapter. A failed check on a modified client must leave independent adapters usable.
 
 [Profiles](../crates/asi/src/profiles.rs) pin SHA-256 digests and client layouts based on [SAMP-API multiver](https://github.com/BlastHackNet/SAMP-API/tree/multiver). The R5-1 CFonts OnLostDevice signature agrees with the other clients at RVA 0x6B180, differing from the SDK entry.
 

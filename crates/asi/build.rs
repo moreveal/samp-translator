@@ -135,7 +135,21 @@ fn verify_clients() {
                 data.push(start..start + u32at(h + 8));
             }
         }
-        for g in p.globals.into_iter().chain([p.net.0]) {
+        // Keep the live network pointer within the range accepted by outgoing_rpc.inl.
+        assert!(p.rpc_offset <= 969);
+        let s = p.screen;
+        assert!(matches!(s.line, 32 | 33), "{} menu field size", p.id);
+        for site in [
+            s.pool, s.draw, s.print, s.menu, s.lookup, s.lookup_call, s.show, s.args,
+            p.dxut.0, p.dxut.0 - p.dxut.1,
+        ] {
+            assert!(
+                code.iter().any(|(start, bytes)| site.wrapping_sub(*start) < bytes.len()),
+                "{} code site {site:x}",
+                p.id
+            );
+        }
+        for g in p.globals.into_iter().chain([p.net.0, s.slot]) {
             assert!(
                 data.iter().any(|r| r.contains(&g) && r.contains(&(g + 3))),
                 "{} global {g:x}",
