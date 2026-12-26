@@ -1,30 +1,63 @@
 #![cfg(all(windows, target_arch = "x86"))]
-mod accelerator;
+
+// Shared provider contract and browser adapter.
 #[path = "../../online.rs"]
 mod contract;
-mod online;
 mod cef;
-mod alignment;
+
+// Client startup and game integration.
+#[path = "game/client.rs"]
 mod client;
+#[path = "game/interfaces.rs"]
+mod interfaces;
+#[path = "game/native.rs"]
+mod native;
+#[path = "game/profiles.rs"]
+mod profiles;
+
+// Text sources and presentation.
+#[path = "display/gta.rs"]
+mod gta;
+#[path = "display/hud.rs"]
+mod hud;
+#[path = "display/replacement.rs"]
+mod replacement;
+#[path = "display/surfaces.rs"]
+mod surfaces;
+#[path = "display/view.rs"]
+mod view;
+
+// Translation and scheduling.
+#[path = "translation/alignment.rs"]
+mod alignment;
+#[path = "translation/language.rs"]
+mod language;
+#[path = "translation/pipeline.rs"]
+mod pipeline;
+#[path = "translation/scheduler.rs"]
+mod scheduler;
+#[path = "translation/structure.rs"]
+mod structure;
+
+// Worker lifecycle and backend selection.
+#[path = "runtime/accelerator.rs"]
+mod accelerator;
+#[path = "runtime/online.rs"]
+mod online;
+#[path = "runtime/service.rs"]
+mod service;
+
+// Settings and menu integration.
+#[path = "settings/menu_bridge.rs"]
+mod menu_bridge;
+#[path = "settings/preferences.rs"]
+mod preferences;
 #[cfg(test)]
+#[path = "settings/classic_menu.rs"]
 mod classic_menu;
 #[cfg(test)]
+#[path = "settings/game_text.rs"]
 mod game_text;
-mod gta;
-mod hud;
-mod menu_bridge;
-mod interfaces;
-mod language;
-mod native;
-mod pipeline;
-mod preferences;
-mod profiles;
-mod replacement;
-mod scheduler;
-mod service;
-mod structure;
-mod surfaces;
-mod view;
 
 use client::{ChatSource, Client};
 
@@ -95,7 +128,7 @@ fn run() -> Option<()> {
 
         for _ in 0..600 {
             if source.rows(0).is_some() {
-                if !native::install(module, &root, &source.1) {
+                if !native::install(module, &root, &source.profile) {
                     let _ = std::fs::write(
                         root.join("status.txt"),
                         "Client initialization failed. See startup.log.",
@@ -243,4 +276,5 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "settings/menu_tests.rs"]
 mod menu_tests;

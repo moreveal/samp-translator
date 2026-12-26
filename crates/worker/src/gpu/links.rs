@@ -37,7 +37,7 @@ fn items(text: &str) -> Option<Vec<Range<usize>>> {
         return None;
     }
     let mut ranges: Vec<Range<usize>> = Vec::new();
-    for r in crate::fixed::lexical(text) {
+    for r in crate::cpu::fixed::lexical(text) {
         // Keep apostrophes inside words in the same scoring unit.
         let n = ranges.len();
         if n >= 2

@@ -1,0 +1,214 @@
+//! Draft requests and the native editor's encoding and reply status boundary.
+use super::*;
+
+pub(super) struct DraftRequest {
+    pub(super) text: String,
+    pub(super) revision: u32,
+    pub(super) epoch: u32,
+    pub(super) path: u8,
+    pub(super) local_preview: bool,
+}
+
+pub(super) fn tick_draft(
+    page: Page,
+    mode: usize,
+    svc: Option<&Service>,
+    root: &Path,
+    reverse: &mut Option<Reverse>,
+    draft: Option<DraftRequest>,
+) {
+    if draft.is_none() && reverse.as_mut().is_some_and(|r| !r.service.poll()) {
+        *reverse = None;
+    }
+    if let Some(DraftRequest { text: value, revision, epoch: draft_epoch, path, local_preview }) = draft {
+        let mut partial = String::new();
+        let answer = (|| {
+            if reverse.is_none() && let Some(svc) = svc
+                && !svc.shared && !crate::online::outgoing_enabled()
+            {
+                *reverse = Reverse::start(root, mode, svc.beam_search);
+            }
+            let Some(rev) = reverse.as_mut() else {
+                return Some(String::new());
+            };
+            rev.last = Instant::now();
+            if !rev.service.poll() {
+                *reverse = None;
+                return Some(String::new());
+            }
+            let doc = Document::new(value.as_bytes(), Page::Utf8, &[]).ok()?;
+            let output = if local_preview {
+                crate::pipeline::local_draft(&doc, &mut rev.service, path)
+            } else {
+                render(&doc, &mut rev.service, path, true)
+            };
+            let result = match output {
+                Output::Pending => return None,
+                Output::Preview(v) => {
+                    partial = v;
+                    return None;
+                }
+                Output::Failed => return Some(String::new()),
+                final_value => final_value.tagged(0xffffff)?,
+            };
+            Some(if page.encode_chat(&result, 1024).is_ok() {
+                result
+            } else {
+                String::new()
+            })
+        })();
+        if answer.is_none()
+            && !partial.trim().is_empty()
+            && let Ok(mut q) = QUEUE.lock()
+            && draft_epoch == outgoing_epoch()
+            && revision == q.revision
+            && revision == DRAFT.load(Ordering::Acquire)
+            && q.outgoing.as_ref() == Some(&value)
+        {
+            q.preview = Some(partial);
+        }
+        if let Some(result) = answer
+            && let Ok(mut q) = QUEUE.lock()
+            && draft_epoch == outgoing_epoch()
+            && revision == q.revision
+            && revision == DRAFT.load(Ordering::Acquire)
+            && q.outgoing.as_ref() == Some(&value)
+        {
+            q.reply = Some(result);
+            q.outgoing = None;
+        }
+    }
+}
+
+// Status values shared with DraftResult in the native editor.
+const DRAFT_FAILED: i32 = -1;
+const DRAFT_PENDING: i32 = 0;
+const DRAFT_FINAL: i32 = 1;
+const DRAFT_PREVIEW: i32 = 2;
+
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn outgoing_route(text:*const u8,n:u32,dialog:bool)->bool{
+ unsafe { enqueue_outgoing(text, n, dialog, false) }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn outgoing_preview(text: *const u8, n: u32, dialog: bool) -> bool {
+    unsafe { enqueue_outgoing(text, n, dialog, true) }
+}
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn outgoing(text:*const u8,n:u32)->bool{
+ unsafe { enqueue_outgoing(text, n, false, false) }
+}
+unsafe fn enqueue_outgoing(text: *const u8, n: u32, dialog: bool, local_preview: bool) -> bool {
+    if text.is_null() || n == 0 || n > 1024 {
+        return false;
+    }
+    let Ok(value) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(text, n as usize) })
+    else {
+        return false;
+    };
+    if value.trim().is_empty()
+        || value.trim_start().starts_with('/')
+        || value.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let Ok(mut q) = QUEUE.try_lock() else {
+        return false;
+    };
+    q.revision = DRAFT.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    q.outgoing_path = if dialog { 128 } else { 64 };
+    q.local_preview = local_preview;
+    q.outgoing = Some(value.to_string());
+    q.reply = None;
+    q.preview = None;
+    true
+}
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn outgoing_result(out: *mut u8, cap: u32) -> i32 {
+    let Ok(q) = QUEUE.try_lock() else {
+        return DRAFT_PENDING;
+    };
+    if q.revision != DRAFT.load(Ordering::Acquire) {
+        return DRAFT_PENDING;
+    }
+    let Some(reply) = q.reply.as_ref().or(q.preview.as_ref()) else {
+        return DRAFT_PENDING;
+    };
+    if reply.is_empty() || out.is_null() || reply.len() >= cap as usize {
+        return DRAFT_FAILED;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(reply.as_ptr(), out, reply.len());
+        *out.add(reply.len()) = 0;
+    }
+    if q.reply.is_some() { DRAFT_FINAL } else { DRAFT_PREVIEW }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn decode_reply(page: u32, raw: *const u8, len: u32, out: *mut u8) -> u32 {
+    let Some(&(codec, _)) = crate::view::PAGES.get(page as usize) else {
+        return 0;
+    };
+    if raw.is_null() || out.is_null() || !(1..=128).contains(&len) {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+    let Ok(value) = codec.decode(bytes) else { return 0 };
+    if value.len() > 512 || codec.encode_chat(&value, 128).as_deref().ok() != Some(bytes) {
+        return 0;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()) };
+    value.len() as u32
+}
+
+/// One native submit consumes only the first part. The rest stays editable.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn encode_draft(
+    page: u32,
+    raw: *const u8,
+    len: u32,
+    bytes: *mut u8,
+    rest: *mut u8,
+    dialog: bool,
+    display: *mut u8,
+) -> i32 {
+    if raw.is_null() || bytes.is_null() || rest.is_null() || len == 0 || len > 4095 {
+        return -1;
+    }
+    let Some(&(page, _)) = crate::view::PAGES.get(page as usize) else {
+        return -1;
+    };
+    let Ok(value) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(raw, len as usize) })
+    else {
+        return -1;
+    };
+    let Ok(parts) = samp_text::chat_parts(page, value, 128) else {
+        return -1;
+    };
+    let Some(first) = parts.first() else {
+        return -1;
+    };
+    if dialog && parts.len() > 1 {
+        return -2;
+    }
+    let Ok(encoded) = page.encode_chat(first, 128) else {
+        return -1;
+    };
+    let tail = parts[1..].join(" ");
+    if tail.len() >= 4096 {
+        return -1;
+    }
+    unsafe {
+        if !display.is_null() {
+            if first.len() > 512 {
+                return -1;
+            }
+            std::ptr::copy_nonoverlapping(first.as_ptr(), display, first.len());
+            *display.add(first.len()) = 0;
+        }
+        std::ptr::copy_nonoverlapping(encoded.as_ptr(), bytes, encoded.len());
+        *bytes.add(encoded.len()) = 0;
+        std::ptr::copy_nonoverlapping(tail.as_ptr(), rest, tail.len());
+        *rest.add(tail.len()) = 0;
+    }
+    encoded.len() as i32
+}

@@ -1,0 +1,93 @@
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Diagnostics {
+    last_size: u32,
+    recorded: u32,
+    recorded_display: u32,
+}
+
+impl Diagnostics {
+    pub(super) fn record(&mut self, root: &std::path::Path, demo: bool) -> u32 {
+        let events = CHAT_EVENTS.load(Ordering::Relaxed);
+        let display = DISPLAY_EVENTS.load(Ordering::Relaxed);
+        if !demo && (events != self.recorded || display != self.recorded_display) {
+            use std::io::Write;
+            if let Ok(mut log) = std::fs::OpenOptions::new()
+                .append(true)
+                .open(root.join("startup.log"))
+            {
+                use DisplayEvent::*;
+                for stage in [MenuShow, MenuHide, MenuLookup, MenuOwnedField, MenuReplacement,
+                              HudShow, HudOwnedMessage, HudPrint, HudTranslated, HudFit] {
+                    if (display & !self.recorded_display) & (1 << stage as u32) != 0 {
+                        let _ = writeln!(log, "display: {stage:?}");
+                    }
+                }
+                self.recorded_display = display;
+                for (i, label) in [
+                    "font observer attached",
+                    "chat font draw",
+                    "row translated",
+                    "original hovered",
+                    "font device lost",
+                    "chat refresh after display change",
+                    "translated draw after display change",
+                    "outgoing translated submit",
+                    "outgoing original submit",
+                    "client consumed outgoing text",
+                    "Enter handled from message queue",
+                    "original drawn at EndScene",
+                    "language list received wheel input",
+                    "language list scrolled",
+                    "original drawn alongside settings",
+                    "draft drawn alongside settings",
+                    "Enter handled on editor thread",
+                    "editor Return handler attached",
+                    "editor Return handler unavailable",
+                    "editor window belongs to a different thread",
+                    "editor window subclass unavailable",
+                    "native history populated",
+                    "native history changed",
+                    "native editor active",
+                    "history has translated rows",
+                    "replacement row matched on chat font",
+                    "replacement history active",
+                    "room text drawn",
+                    "room translation drawn",
+                    "room editor active",
+                    "room translated submit",
+                    "room edit applied",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    if (events & !self.recorded) & (1 << i) != 0 {
+                        let _ = writeln!(log, "chat: {label}");
+                    }
+                }
+            }
+            self.recorded = events;
+        }
+        let size = FRAME_SEEN.load(Ordering::Relaxed);
+        if !demo && size != 0 && size != self.last_size {
+            use std::io::Write;
+            self.last_size = size;
+            if let Ok(mut log) = std::fs::OpenOptions::new()
+                .append(true)
+                .open(root.join("startup.log"))
+            {
+                let _ = writeln!(log, "DX9 back buffer {}x{}", size >> 16, size & 65535);
+            }
+            let _ = std::fs::write(
+                root.join("status.txt"),
+                format!(
+                    "SA-MP · interface active · Ctrl + Alt + T · {}x{}",
+                    size >> 16,
+                    size & 65535
+                ),
+            );
+        }
+        events
+    }
+}

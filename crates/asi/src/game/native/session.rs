@@ -1,0 +1,301 @@
+use super::*;
+use chat_frame::publish_chat;
+use diagnostics::Diagnostics;
+use preview::check_preview;
+use translators::{ActiveWorkers, Translators, WorkerSettings};
+
+const CHAT_TRANSLATION: u32 = 1;
+const TRANSLATION_PAUSED: u32 = 16;
+const OUTGOING_CHAT: u32 = 256;
+const DIALOG_REPLIES: u32 = 512;
+const OUTGOING_INPUT: u32 = OUTGOING_CHAT | DIALOG_REPLIES;
+const SETTINGS_MASK: u32 = 4095;
+
+#[path = "session/chat_frame.rs"]
+mod chat_frame;
+#[path = "session/diagnostics.rs"]
+mod diagnostics;
+#[path = "session/preview.rs"]
+mod preview;
+#[path = "session/translators.rs"]
+mod translators;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChatViewState {
+    page: usize,
+    mode: usize,
+    status: i32,
+    answer_revision: u64,
+    routed_revision: u64,
+    replacement_history: bool,
+    visible: bool,
+}
+
+pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) -> Option<()> {
+    let demo = !hwnd.is_null();
+    let config = root.join(if demo {
+        "test-settings.txt"
+    } else {
+        "settings.txt"
+    });
+    let saved = std::fs::read_to_string(&config).unwrap_or_default();
+    let mut fields = saved
+        .split_whitespace()
+        .map(|x| x.parse::<usize>().unwrap_or_default());
+    let mut page = fields.next().unwrap_or_default() % PAGES.len();
+    let mut mode = fields.next().unwrap_or_default() % MODES.len();
+    let mut flags = fields.next().unwrap_or(47) as u32 & SETTINGS_MASK;
+    let legacy = (page, mode, flags);
+    let prefs = preferences::dir();
+    let mut connection = source.connection();
+    let mut profile = next_profile();
+    if !demo {
+        (page, mode, flags) = preferences::load(prefs.as_deref(), connection.map(|x| x.1), legacy);
+    }
+    if demo && saved.is_empty() {
+        page = 3;
+    }
+    if check {
+        page = 3;
+        mode = 1;
+        flags = 47 | 64;
+    }
+    let available =
+        AVAILABLE.load(Ordering::Acquire) | 2048 | if demo { SCREEN_TEXT_OFF } else { 0 };
+    let mut diagnostics = Diagnostics::default();
+    let mut translators = Translators::new(
+        &root,
+        demo,
+        if check {
+            None
+        } else if demo {
+            Some(&root)
+        } else {
+            prefs.as_deref()
+        },
+    );
+    let mut start = true;
+    let mut last = None;
+    let mut previous = Vec::new();
+    let mut router = language::Router::default();
+    let mut gta = crate::gta::Worker::default();
+    let mut scheduler = crate::scheduler::Scheduler::default();
+
+    let _ = std::fs::write(
+        root.join("status.txt"),
+        if demo {
+            "DX9 test"
+        } else {
+            "SA-MP · waiting for first frame · startup.log"
+        },
+    );
+    let since = std::time::Instant::now();
+    loop {
+        if demo {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == WM_QUIT {
+                        return Some(());
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if IsWindow(hwnd) == 0 {
+                    return Some(());
+                }
+            }
+        }
+        let events = diagnostics.record(&root, demo);
+        let current = source.connection();
+        if current != connection {
+            connection = current;
+            gta = crate::gta::Worker::default();
+            profile = next_profile();
+            (page, mode, flags) = preferences::load(prefs.as_deref(), current.map(|x| x.1), legacy);
+            replacement::reset();
+            CHAT_EVENTS.fetch_and(!(1 << 25), Ordering::Relaxed);
+            previous.clear();
+            translators.reset_connection();
+            crate::surfaces::configure(0, page as u32);
+            start = true;
+        }
+        let action = take_settings();
+        let mut toggled = 0;
+        if action > 0 {
+            let (old_mode, old_page, old_flags) = (mode, page, flags);
+
+            (page, mode, flags) = unpack_action(action);
+            if page != old_page {
+                gta = crate::gta::Worker::default();
+            }
+            if mode != old_mode {
+                translators.reset_direction();
+            } else if page != old_page {
+                translators.reset_decoder();
+            }
+            if demo {
+                let _ = preferences::save(&config, &format!("{page} {mode} {flags}"));
+            } else if let Some(dir) = prefs.as_deref() {
+                preferences::store(dir, connection.map(|x| x.1), page, mode, flags);
+            }
+            toggled = flags ^ old_flags;
+            start |= mode != old_mode
+                || page != old_page
+                || toggled & TRANSLATION_PAUSED != 0
+                || toggled == 0;
+        }
+        let route_update = translators.update_routes(&root, mode);
+        let routes = route_update.changes;
+        let effective = flags & (available | 0xd0 | SCREEN_TEXT_OFF);
+        let active = mode != 0 && flags & TRANSLATION_PAUSED == 0;
+        if start {
+            crate::surfaces::configure(if active { effective } else { 0 }, page as u32);
+            scheduler = crate::scheduler::Scheduler::default();
+            gta.reset_translation();
+            router = language::Router::default();
+            last = None;
+        } else {
+            if toggled != 0 {
+                crate::surfaces::update_flags(if active { effective } else { 0 });
+            }
+            crate::surfaces::invalidate_routes(routes);
+            if routes.0 & 16 != 0 {
+                gta.reset_translation();
+            }
+            if routes.0 & CHAT_TRANSLATION as u8 != 0 || toggled & CHAT_TRANSLATION != 0 {
+                last = None;
+            }
+        }
+        if routes.incoming() {
+            router.invalidate_paths(routes.0);
+        }
+        let gpu_switch = translators.advance(
+            &root,
+            route_update,
+            WorkerSettings {
+                mode,
+                demo,
+                active,
+                outgoing_enabled: effective & OUTGOING_INPUT != 0,
+                restart: start,
+                outgoing_toggled: toggled & OUTGOING_INPUT != 0,
+            },
+        );
+        start = false;
+        if let Some(switched) = gpu_switch {
+            crate::surfaces::invalidate_routes(switched);
+            if switched.0 & CHAT_TRANSLATION as u8 != 0 {
+                last = None;
+            }
+            if switched.0 & 16 != 0 {
+                gta.reset_translation();
+            }
+        }
+        if !demo {
+            crate::gta::configure(screen_text_enabled(active, flags, available));
+            crate::cef::configure(active && flags & 2048 == 0);
+        }
+        let workers = translators.active_workers();
+        let status = workers.status(active);
+        let ActiveWorkers {
+            forward: mut service,
+            reverse,
+        } = workers;
+        let codec = if demo { Page::Utf8 } else { PAGES[page].0 };
+        let (rows, external) = replacement::snapshot(&source, mode, demo);
+        let visible = !external || events & (1 << 25) != 0;
+        let state = ChatViewState {
+            page,
+            mode,
+            status,
+            answer_revision: service.as_ref().map_or(0, |s| s.revision),
+            routed_revision: router.poll(),
+            replacement_history: external,
+            visible,
+        };
+        if !demo && !external && !rows.is_empty() {
+            chat_event(1 << 21);
+            if !previous.is_empty() && previous != rows {
+                chat_event(1 << 22);
+            }
+        }
+        if external {
+            chat_event(1 << 26);
+        }
+        let refresh = last != Some(state) || previous != rows;
+        let mut items: Vec<Prepared> = Vec::new();
+        crate::scheduler::Cycle {
+            page: codec,
+            mode,
+            root: &root,
+            service: service.as_deref_mut(),
+            reverse,
+            router: &mut router,
+            display: (active && !demo).then_some(&mut gta),
+        }
+        .dispatch(&mut scheduler, |mut service, router| {
+            if refresh {
+                items = rows
+                    .iter()
+                    .rev()
+                    .filter_map(|r| {
+                        let doc = samp_text::Document::new(&r.body, codec, &[]).ok()?;
+                        prepare(
+                            r.clone(),
+                            &doc,
+                            if !visible {
+                                None
+                            } else if effective & CHAT_TRANSLATION != 0
+                                && !demo
+                                && !r.prefix.is_empty()
+                            {
+                                router.select(&root, mode, &doc, service.as_deref_mut())
+                            } else if effective & CHAT_TRANSLATION != 0 {
+                                service.as_deref_mut()
+                            } else {
+                                None
+                            },
+                            demo,
+                        )
+                    })
+                    .collect();
+            }
+        });
+        if refresh {
+            publish_chat(
+                profile,
+                effective | (available << 16),
+                state,
+                demo,
+                &rows,
+                &items,
+            );
+            previous = rows;
+            last = Some(state);
+            if check && state.answer_revision >= 4 {
+                return check_preview(&root, hwnd, &items, since, || {
+                    crate::surfaces::tick(
+                        codec,
+                        mode,
+                        service.as_deref_mut(),
+                        &root,
+                        reverse,
+                        &mut router,
+                    )
+                });
+            }
+        }
+        if check && (status < 0 || since.elapsed().as_secs() > 180) {
+            return None;
+        }
+        if demo && !check && unsafe { st_demo(hwnd, 0, null()) } == 0 {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(if demo || reverse.is_some() {
+            16
+        } else {
+            32
+        }));
+    }
+}

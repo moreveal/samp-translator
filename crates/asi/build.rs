@@ -82,10 +82,10 @@ fn main() {
         }
         build
             .file(backends.join("imgui_impl_dx9.cpp"))
-            .file("native/chat.cpp")
-            .file("native/input.cpp")
-            .file("native/demo.cpp")
-            .file("native/ui.cpp")
+            .file("native/display/chat.cpp")
+            .file("native/editor/input.cpp")
+            .file("native/fixture/demo.cpp")
+            .file("native/menu/ui.cpp")
             .compile("translator_ui");
         println!("cargo:rustc-link-lib=d3d9");
     }
@@ -105,11 +105,11 @@ fn main() {
     )
     .unwrap();
 }
-#[path = "src/profiles.rs"]
+#[path = "src/game/profiles.rs"]
 mod profiles;
 use sha2::{Digest, Sha256};
 fn verify_clients() {
-    println!("cargo:rerun-if-changed=src/profiles.rs");
+    println!("cargo:rerun-if-changed=src/game/profiles.rs");
     println!("cargo:rerun-if-env-changed=SAMP_CLIENTS");
     let dir = env::var_os("SAMP_CLIENTS")
         .map(PathBuf::from)

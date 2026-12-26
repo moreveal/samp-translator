@@ -12,6 +12,6 @@ Open Translation mode and select a card. Hover for the engine and version. On sm
 
 Downloads continue after closing settings. Pause keeps partial files for resuming. Select Fast to cancel. Changing languages can restart the worker. Installed files are reused.
 
-The Rust manager in crates/asi/src/accelerator.rs coordinates the worker. The manifest in crates/worker/gpu/files.txt pins downloads and checksums. The worker uses local runtime libraries, without changing the system driver. An installed model can still take time to verify on a hard drive.
+The Rust manager in crates/asi/src/runtime/accelerator.rs coordinates the worker. The manifest in crates/worker/gpu/files.txt pins downloads and checksums. The worker uses local runtime libraries, without changing the system driver. An installed model can still take time to verify on a hard drive.
 
 The panel starts with a reference latency and then shows a rolling median. The GPU mode needs a compatible NVIDIA driver. If startup fails, the CPU route still needs its own language files. Before release, test a cold install, loss of connectivity, insufficient disk space, an incompatible driver and shutdown during loading.

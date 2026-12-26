@@ -1,0 +1,408 @@
+// Standalone DX9 fixture. The test owns its fields and has no live game client.
+namespace {
+std::string captured;
+int calls = 0;
+int buttonSeen = -1;
+void __fastcall captureDialog(void *owner, void *, char button) {
+    buttonSeen = button;
+    if (submitting && get<int>(owner, 44) == 1)
+        captured = getText(get<void *>(owner, 36), nullptr);
+    ++calls;
+}
+void __fastcall captureDirect(void *owner, void *) {
+    captured = selectField(256, nullptr, owner).value();
+    ++calls;
+}
+void __fastcall captureSubmit(void *owner, void *) {
+    // A client may read once to validate, then read again to send.
+    auto box = get<void *>(owner, 8);
+    auto first = std::string(getText(box, nullptr));
+    captured = getText(box, nullptr);
+    if (first != captured)
+        captured.clear();
+    ++calls;
+}
+} // namespace
+namespace {
+std::string roomPainted, roomSent, roomValue;
+unsigned roomSends = 0;
+void __fastcall mockRoomMeasure(room::Plain *row, void *) { row->width = 210; }
+float __fastcall mockInlineMeasure(room::InlineText *item, void *) { return item->width = 211; }
+float __fastcall mockInlineDraw(room::InlineText *item, void *, float *) {
+    roomPainted.assign(item->text.data(), item->text.length);
+    return item->width;
+}
+float nextChildX;
+void __fastcall mockComposite(room::Plain *row, void *, float *pos) {
+    auto children = static_cast<void **>(row->begin);
+    nextChildX = pos[0] + room::presentInline(static_cast<room::InlineText *>(children[0]), nullptr, pos);
+}
+void __fastcall mockRoomDraw(room::Plain *row, void *, float *) {
+    roomPainted.assign(row->text.data(), row->text.length);
+}
+room::Text *__fastcall mockRoomAssign(room::Text *value, void *, const char *s, unsigned len) {
+    roomValue.assign(s, len);
+    *value = room::Text::view(roomValue.c_str(), len);
+    return value;
+}
+unsigned char roomRoute = 0;
+void __cdecl mockRoomSend(unsigned char route) {
+    ++roomSends;
+    roomRoute = route;
+    roomSent = roomValue;
+}
+bool checkRoomEdit(room::Text &editor, const Field &field, const std::string &source) {
+    const std::string translation = "Где аэропорт?";
+    draft.field = field;
+    draft.source = source;
+    draft.translated = translation;
+    draft.state = DraftState::Ready;
+    draft.epoch = translation_epoch();
+    auto requestEdit = [&] {
+        room::expected = source;
+        room::edit = translation;
+        room::editEpoch = draft.epoch;
+    };
+    requestEdit();
+    room::finishEdit(&editor); // No widget event for this frame.
+    if (draft.state != DraftState::Ready || !room::edit.empty())
+        return false;
+    requestEdit();
+    room::editAttempted = true;
+    room::finishEdit(&editor); // Host refused to replace the buffer.
+    if (draft.state != DraftState::Ready)
+        return false;
+    auto old = editor;
+    editor = room::Text::view(translation.c_str(), unsigned(translation.size()));
+    requestEdit();
+    room::editAttempted = true;
+    ++room::editEpoch;
+    room::finishEdit(&editor); // Settings changed during the click.
+    if (draft.state != DraftState::Ready)
+        return false;
+    requestEdit();
+    room::editAttempted = true;
+    room::finishEdit(&editor);
+    bool ok = draft.state == DraftState::UseField && field.value() == translation && room::edit.empty();
+    editor = old;
+    clear();
+    return ok;
+}
+int checkRoom(const Frame &frame) {
+    const std::string source = "Where is the airport?";
+    room::Plain row{};
+    row.text = room::Text::view(source.c_str(), unsigned(source.size()));
+    row.color = 0xffffffff;
+    row.width = 19;
+    void *table[] = {nullptr, nullptr, nullptr};
+    row.type = table;
+    room::draw = reinterpret_cast<room::Draw>(mockRoomDraw);
+    room::measure = reinterpret_cast<room::Measure>(mockRoomMeasure);
+    float pos[] = {-1, -1};
+    room::present(&row, nullptr, pos);
+    if (roomPainted == source)
+        return 0;
+    if (roomPainted.find("аэропорт") == std::string::npos || row.width != 19 ||
+        row.text.data() != source.c_str())
+        return -__LINE__;
+    row.end = &row;
+    room::present(&row, nullptr, pos);
+    if (roomPainted != source)
+        return -__LINE__;
+    room::inlineDraw = reinterpret_cast<room::InlineDraw>(mockInlineDraw);
+    room::inlineMeasure = reinterpret_cast<room::InlineMeasure>(mockInlineMeasure);
+    void *childTable[] = {nullptr, room::inlineEntry, reinterpret_cast<void *>(room::inlineMeasure)};
+    room::InlineText item{childTable, row.color, row.text, 19};
+    int control = 42;
+    void *children[] = {&item, &control};
+    row.begin = children;
+    row.end = row.limit = children + 2;
+    room::draw = reinterpret_cast<room::Draw>(mockComposite);
+    room::present(&row, nullptr, pos);
+    if (roomPainted.find("аэропорт") == std::string::npos || nextChildX != pos[0] + 211 ||
+        item.width != 19 || item.text.data() != source.c_str() || children[1] != &control || control != 42)
+        return -__LINE__;
+    if (room::presentInline(&item, nullptr, pos) != 19 || roomPainted != source)
+        return -__LINE__;
+    childTable[2] = nullptr;
+    room::present(&row, nullptr, pos);
+    if (roomPainted != source || nextChildX != pos[0] + 19)
+        return -__LINE__;
+    room::inlineDraw = nullptr;
+    room::inlineMeasure = nullptr;
+    room::draw = nullptr;
+    room::measure = nullptr;
+    room::Text editor = row.text;
+    room::editor = &editor;
+    room::updated = GetTickCount64();
+    room::assign = reinterpret_cast<room::Assign>(mockRoomAssign);
+    room::submit = mockRoomSend;
+    room::route = 1;
+    Field field{&row, &editor, false, 1};
+    clear();
+    if (!checkRoomEdit(editor, field, source))
+        return -__LINE__;
+    draft.field = field;
+    draft.source = source;
+    draft.translated = testedTranslation;
+    draft.mode = frame.mode;
+    draft.page = frame.page;
+    draft.state = DraftState::Waiting;
+    submit(field, frame, source);
+    if (roomSends)
+        return -__LINE__;
+    draft.state = DraftState::Ready;
+    submit(field, frame, source + "!");
+    if (roomSends)
+        return -__LINE__;
+    Frame enabled = frame;
+    enabled.flags = 256;
+    dispatchRoom(&enabled, field, 1, false);
+    submit(field, frame, source);
+    if (roomSends != 1 || roomRoute != 1 || roomSent != testedTranslation)
+        return -__LINE__;
+    auto prepare = [&](const std::string &value) {
+        roomValue = value;
+        editor = room::Text::view(roomValue.c_str(), unsigned(roomValue.size()));
+        room::editor = &editor;
+        room::updated = GetTickCount64();
+        draft.field = field;
+        draft.mode = enabled.mode;
+        draft.page = enabled.page;
+        draft.state = DraftState::Ready;
+        draft.source = value;
+        draft.translated = testedTranslation;
+    };
+    prepare(source);
+    dispatchRoom(&enabled, field, 0, true);
+    if (roomSends != 2 || roomRoute != 0 || roomSent != source)
+        return -__LINE__;
+    prepare("Edited text 42");
+    beginEdit();
+    dispatchRoom(&enabled, field, 1, false);
+    if (roomSends != 3 || roomRoute != 1 || roomSent != "Edited text 42")
+        return -__LINE__;
+    prepare("/room");
+    dispatchRoom(&enabled, field, 0, false);
+    if (roomSends != 4 || roomRoute != 0 || roomSent != "/room")
+        return -__LINE__;
+    prepare(source);
+    beginEdit();
+    --draft.epoch;
+    dispatchRoom(&enabled, field, 1, false);
+    bool pending = roomSends == 4 && draft.state == DraftState::Waiting && draft.enterUntil;
+    clear();
+    room::forget();
+    room::submit = nullptr;
+    room::assign = nullptr;
+    return pending ? 1 : -__LINE__;
+}
+} // namespace
+extern "C" int st_check_editor() {
+    if (inputBase)
+        return -__LINE__;
+    static unsigned char owner[0x1500]{}, edit[512]{}, dialog[64]{};
+    static void *box = edit;
+    static const wchar_t *text = L"Где можно арендовать машину?";
+    static int phase = 0;
+    auto f = current();
+    if (!f)
+        return -__LINE__;
+    if (phase == 3)
+        return checkRoom(*f);
+    if (!phase) {
+        // A registered command handler carries no trusted argument schema.
+        for (auto line : {"/me waves", " /do open", "/sms 152 hello", "/sms hello 152",
+                          "\t/login secret", "/sms", "/do /me", "/me 152 waves"})
+            if (!command(line))
+                return -__LINE__;
+        if (command("Use /sms here"))
+            return -__LINE__;
+        owner[0x14e0] = 1;
+        memcpy(owner + 8, &box, 4);
+        memcpy(edit + 0x4d, &text, 4);
+        memcpy(dialog + 36, &box, 4);
+        dialog[40] = 1;
+        for (int style : {0, 1, 2, 3, 4, 5}) {
+            dialog[44] = static_cast<unsigned char>(style);
+            if ((selectField(768, dialog, owner).edit != nullptr) != (style == 1))
+                return -__LINE__;
+        }
+        dialog[44] = 1;
+        if (selectField(256, dialog, owner).edit || !selectField(512, dialog, owner).dialog)
+            return -__LINE__;
+        if (selectField(0, nullptr, owner).edit)
+            return -__LINE__;
+        phase = 1;
+    }
+    auto field = selectField(256, nullptr, owner);
+    auto value = field.value();
+    if (value != "Где можно арендовать машину?")
+        return -__LINE__;
+    if (phase == 1) {
+        request(field, *f, "другая строка", true);
+        draft.translated = "unfinished";
+        submit(field, *f, draft.source);
+        if (calls || draft.state != DraftState::Waiting)
+            return -__LINE__;
+        request(field, *f, value, false);
+        if (draft.enterUntil || draft.queued)
+            return -__LINE__;
+        phase = 2;
+    }
+    request(field, *f, value, false);
+    if (draft.state == DraftState::Waiting)
+        return 0;
+    if (draft.state != DraftState::Ready || draft.translated.find("car") == std::string::npos)
+        return -__LINE__;
+    testedTranslation = draft.translated;
+    auto saved = process;
+    process = reinterpret_cast<Process>(captureSubmit);
+    submit(field, *f, value);
+    if (calls != 1 || captured != testedTranslation)
+        return -__LINE__;
+    draft.field = field;
+    draft.source = value;
+    draft.mode = f->mode;
+    draft.page = f->page;
+    draft.translated = testedTranslation;
+    beginEdit();
+    text = L"Can I rent a car near the airport?";
+    memcpy(edit + 0x4d, &text, 4);
+    request(field, *f, field.value(), true);
+    submit(field, *f, field.value());
+    if (calls != 2 || captured != "Can I rent a car near the airport?" || submitting)
+        return -__LINE__;
+    draft.state = DraftState::Waiting;
+    draft.enterUntil = GetTickCount64() + 1800;
+    submitOriginal(field, *f, value);
+    if (calls != 3 || captured != value || draft.enterUntil || submitting)
+        return -__LINE__;
+    // A ready English-to-Russian draft must reach the native reader as CP1251.
+    Frame russian = *f;
+    russian.mode = 2;
+    russian.page = 0;
+    draft.field = field;
+    draft.mode = russian.mode;
+    draft.page = russian.page;
+    draft.state = DraftState::Ready;
+    draft.source = field.value();
+    draft.translated = "Где аэропорт?";
+    request(field, russian, field.value(), true);
+    submit(field, russian, field.value());
+    if (calls != 4 || captured != "\xC3\xE4\xE5 \xE0\xFD\xF0\xEE\xEF\xEE\xF0\xF2?")
+        return -__LINE__;
+    submitOriginal(field, russian, field.value());
+    if (calls != 5 || captured != field.value() || submitting)
+        return -__LINE__;
+    // Exercise the alternate path when another UI owns input.submit.
+    const bool previousMenu = settingsVisible.exchange(true);
+    for (bool panel : {true, false}) {
+        settingsVisible.store(panel);
+        for (bool alt : {false, true}) {
+            draft.field = field;
+            draft.mode = russian.mode;
+            draft.page = russian.page;
+            draft.state = DraftState::Ready;
+            draft.source = field.value();
+            draft.translated = "Где аэропорт?";
+            int before = calls;
+            if (!routeKey(russian, field, WM_KEYDOWN, 0, alt) ||
+                !routeKey(russian, field, WM_KEYDOWN, 1L << 30, alt) ||
+                !routeKey(russian, field, WM_CHAR, 0, alt) ||
+                !routeKey(russian, field, WM_KEYUP, 0, alt) ||
+                calls != before + 1 || enterHandled || submitting ||
+                captured != (alt ? field.value() : std::string("\xC3\xE4\xE5 \xE0\xFD\xF0\xEE\xEF\xEE\xF0\xF2?")))
+                return -__LINE__;
+        }
+    }
+    // A competing UI may skip the byte reader entirely.
+    const std::string english = field.value();
+    static wchar_t direct[1025]{};
+    fixtureSet = [](void *box, const std::string &line) {
+        const wchar_t *ptr = direct;
+        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line.c_str(), -1, direct, 1025))
+            return false;
+        memcpy(static_cast<unsigned char *>(box) + 0x4d, &ptr, sizeof(ptr));
+        return true;
+    };
+    process = reinterpret_cast<Process>(captureDirect);
+    draft.field = field;
+    draft.mode = russian.mode;
+    draft.page = russian.page;
+    draft.state = DraftState::Ready;
+    draft.source = english;
+    draft.translated = "Где аэропорт?";
+    if (!routeKey(russian, field, WM_KEYDOWN, 0, false) ||
+        !routeKey(russian, field, WM_KEYUP, 0, false) || captured != "Где аэропорт?" || calls != 10)
+        return -__LINE__;
+    if (!field.set(english) || field.value() != english)
+        return -__LINE__;
+    fixtureSet = nullptr;
+    settingsVisible.store(previousMenu);
+    process = saved;
+    auto savedClose = closeDialog;
+    closeDialog = reinterpret_cast<Close>(captureDialog);
+    auto reply = selectField(512, dialog, owner);
+    Frame replyFrame;
+    replyFrame.page = f->page;
+    replyFrame.mode = f->mode;
+    replyFrame.flags = 512;
+    // A previous INPUT handle must not read or submit a reused password field.
+    dialog[44] = 3;
+    bool ok = reply.value().empty() && !reply.set("ignored");
+    submitOriginal(reply, replyFrame, value);
+    dialog[44] = 1;
+    dialog[48] = 1;
+    submitOriginal(reply, replyFrame, value);
+    dialog[48] = 0;
+    replyFrame.flags = 256;
+    submitOriginal(reply, replyFrame, value);
+    ok = ok && calls == 10;
+    replyFrame.flags = 512;
+    submitOriginal(reply, replyFrame, value);
+    ok = ok && calls == 11 && buttonSeen == 1 && captured == value && !submitting;
+    draft.field = reply;
+    draft.source = value;
+    draft.state = DraftState::Ready;
+    draft.translated = testedTranslation;
+    submit(reply, replyFrame, value);
+    ok = ok && calls == 12 && buttonSeen == 1 && captured == testedTranslation && !submitting;
+    // Historical German-language regression. No translation request or
+    // simulated submit may consume the client's /phone command or INPUT.
+    Frame german{};
+    german.flags = 768;
+    for (unsigned i = 1; i < sizeof(routes) / sizeof(routes[0]); ++i)
+        if (routes[i].src == 0 && routes[i].dst == 7)
+            german.mode = int(i);
+    auto oldText = get<const wchar_t *>(edit, 0x4d);
+    clear();
+    ok = ok && german.mode && !nativeInput("12 people");
+    for (const wchar_t *sample : {L"/phone", L" /phone 001", L"0012", L" 123 456 "}) {
+        memcpy(edit + 0x4d, &sample, 4);
+        auto original = reply.value();
+        ok = ok && !original.empty() && !routeEnter(german, reply, false) &&
+             !routeEnter(german, field, false) && draft.state == DraftState::Idle && !submitting &&
+             calls == 12 && reply.value() == original;
+    }
+    memcpy(edit + 0x4d, &oldText, 4);
+    // The list remains owned by the client, including its selected row.
+    int selected = 7;
+    auto selection = &selected;
+    memcpy(dialog + 32, &selection, sizeof selection);
+    for (int style : {0, 1, 2, 3, 4, 5}) {
+        dialog[44] = static_cast<unsigned char>(style);
+        for (char button : {char(0), char(1)}) {
+            if (style == 1 && button == 1)
+                continue;
+            const int before = calls;
+            confirm(dialog, nullptr, button);
+            ok = ok && calls == before + 1 && buttonSeen == button && !submitting &&
+                 get<int *>(dialog, 32) == selection && selected == 7;
+        }
+    }
+    memset(dialog + 32, 0, sizeof selection);
+    closeDialog = savedClose;
+    phase = 3;
+    return ok ? checkRoom(*f) : -__LINE__;
+}

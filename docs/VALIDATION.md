@@ -54,7 +54,7 @@ The observer alone took 110.1 µs p95 per batch of 30 clocks with 35,164 bytes r
 
 ## Admission under load
 
-The [scheduler](../crates/asi/src/scheduler.rs) offers the first opportunity for each incoming model request to the visible queue, chat history, GTA displays or background labels. Their shares over eight consecutive starts under full load are 3, 2, 2 and 1. Any unused turn is available immediately. Every adapter still polls its own subscribers once per cycle. A cache hit or a busy worker alone never advances the rotation. The reverse worker handles drafts independently. Revisit these weights if short-lived HUD messages expire or foreground latency grows on real clients.
+The [scheduler](../crates/asi/src/translation/scheduler.rs) offers the first opportunity for each incoming model request to the visible queue, chat history, GTA displays or background labels. Their shares over eight consecutive starts under full load are 3, 2, 2 and 1. Any unused turn is available immediately. Every adapter still polls its own subscribers once per cycle. A cache hit or a busy worker alone never advances the rotation. The reverse worker handles drafts independently. Revisit these weights if short-lived HUD messages expire or foreground latency grows on real clients.
 
 The test `shared_admission_preserves_revisions_and_reuses_one_decoded_request` submits UTF-8 chat, CP1251 history, a bubble, a label, a dialog and SanLtd TextDraw bytes with the same decoded content. All six share one model completion. A concurrent outgoing draft uses one reverse-direction completion. Session invalidation removes every incoming result. The saturation fixture repeats 80 admissions with 40 busy polls between starts, checking each owner and a single busy source separately.
 

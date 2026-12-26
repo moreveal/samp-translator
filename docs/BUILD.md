@@ -1,5 +1,7 @@
 # Build and test SAMP Translator 2.0
 
+See the [source map](ARCHITECTURE.md) for the plugin and worker entry points.
+
 Use Windows x64, PowerShell 7, Rust stable MSVC, Visual Studio with x86 and x64 C++ tools, a Windows SDK, curl.exe, tar.exe and DirectX 9 with d3dx9_25.dll.
 
 ## Source checkout
@@ -25,7 +27,7 @@ Supply your own legally obtained client libraries under target/clients. Each sub
 
 Every client in this matrix must pass the same `client_layout` test. It checks all native feature flags on a clean image, the dialog renderer, outgoing RPC, TextDraws and key expansion, classic menus and the GameText source. The build checks code and data sections for the configured addresses. Keep layout differences in the profile and verify the required instructions before activating each adapter. A failed check on a modified client must leave independent adapters usable.
 
-[Profiles](../crates/asi/src/profiles.rs) pin SHA-256 digests and client layouts based on [SAMP-API multiver](https://github.com/BlastHackNet/SAMP-API/tree/multiver). The R5-1 CFonts OnLostDevice signature agrees with the other clients at RVA 0x6B180, differing from the SDK entry.
+[Profiles](../crates/asi/src/game/profiles.rs) pin SHA-256 digests and client layouts based on [SAMP-API multiver](https://github.com/BlastHackNet/SAMP-API/tree/multiver). The R5-1 CFonts OnLostDevice signature agrees with the other clients at RVA 0x6B180, differing from the SDK entry.
 
 The x86 build checks hashes, PE sections, data addresses and function signatures. Missing files, unknown hashes and ambiguous matches fail the build. A negative test substituted R3 for R1. Only development fixtures are pinned. At runtime the translator reads the installed PE layout and uses the entry point to order candidates. Shared method signatures and writable data locations determine the compatible layout. A missing optional method disables its own path. Missing core interfaces, ambiguous layouts and malformed section bounds keep the ASI inactive. The file hash and server name are not runtime selection criteria. A match does not establish in-game compatibility.
 
