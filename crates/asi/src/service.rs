@@ -15,6 +15,78 @@ use windows_sys::Win32::{
 };
 
 const BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/worker.bin"));
+// A 32-bit process with a large address space can get a thread stack
+// above 2 GiB. Some process creation callbacks sign-extend stack arguments
+// on the way to 64-bit Windows. Keep launches on one early, checked stack.
+type Launch = (Command, SyncSender<std::io::Result<std::process::Child>>);
+static LAUNCHER: std::sync::OnceLock<Option<SyncSender<Launch>>> = std::sync::OnceLock::new();
+
+fn compatible_stack() -> bool {
+    let marker = 0u8;
+    std::ptr::addr_of!(marker) as usize <= i32::MAX as usize
+}
+
+fn start_launcher() -> Option<SyncSender<Launch>> {
+    // Smaller reservations can fit where a full default stack cannot.
+    for size in [1024 * 1024, 512 * 1024, 256 * 1024] {
+        let (tx, rx) = mpsc::sync_channel::<Launch>(2);
+        let (ready, status) = mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name("samp-worker-launch".into())
+            .stack_size(size)
+            .spawn(move || {
+                if !compatible_stack() || ready.send(()).is_err() {
+                    return;
+                }
+                while let Ok((mut command, reply)) = rx.recv() {
+                    if let Err(mpsc::SendError(Ok(mut child))) = reply.send(command.spawn()) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
+            });
+        if thread.is_ok() && status.recv().is_ok() {
+            return Some(tx);
+        }
+    }
+    None
+}
+
+pub fn prepare_launcher() {
+    LAUNCHER.get_or_init(start_launcher);
+}
+
+fn launch_worker(mut cmd: Command) -> Option<std::process::Child> {
+    match LAUNCHER.get() {
+        Some(Some(queue)) => {
+            let (reply, result) = mpsc::sync_channel(0);
+            queue.send((cmd, reply)).ok()?;
+            result.recv().ok()?.ok()
+        }
+        // Standalone tests and preview do not install a permanent thread.
+        None => cmd.spawn().ok(),
+        Some(None) if compatible_stack() => cmd.spawn().ok(),
+        Some(None) => None,
+    }
+}
+
+#[test]
+fn launcher_reuses_checked_stack_and_preserves_pipes() {
+    let queue = start_launcher().expect("compatible worker launch stack");
+    for _ in 0..2 {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg("--list")
+            .stdout(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW);
+        let (reply, result) = mpsc::sync_channel(0);
+        queue.send((cmd, reply)).unwrap();
+        let child = result.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("launcher_reuses_checked_stack"));
+    }
+}
+
 struct Job(HANDLE);
 // Kernel job handles are process-wide. Arc keeps the handle valid across assignment.
 unsafe impl Send for Job {}
@@ -402,13 +474,11 @@ impl Service {
                 if storage != legacy && legacy.is_dir() {
                     cmd.arg("--import-models").arg(legacy);
                 }
-                let mut child = cmd
-                    .stdin(Stdio::piped())
+                cmd.stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn()
-                    .ok()?;
+                    .creation_flags(CREATE_NO_WINDOW);
+                let mut child = launch_worker(cmd)?;
                 if unsafe { AssignProcessToJobObject(bootstrap.0, child.as_raw_handle()) } == 0 {
                     let _ = child.kill();
                     return None;

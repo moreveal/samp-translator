@@ -68,6 +68,7 @@ fn run() -> Option<()> {
         if !exe.file_name()?.eq_ignore_ascii_case("gta_sa.exe") {
             return None;
         }
+        service::prepare_launcher();
         let mut module = null_mut();
         for _ in 0..600 {
             module = GetModuleHandleW(w!("samp.dll"));
