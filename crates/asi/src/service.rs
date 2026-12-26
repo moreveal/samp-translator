@@ -46,11 +46,55 @@ impl Job {
         }
     }
 }
+const MAX_WORKER_SIZE: usize = 8 << 20;
+
+fn cleanup_workers(root: &std::path::Path, current: &std::path::Path) {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(id) = name
+            .strip_prefix("runtime-")
+            .and_then(|s| s.strip_suffix(".exe"))
+        else {
+            continue;
+        };
+        if path == current
+            || id.len() != 16
+            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+            || !entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            continue;
+        }
+        // Skip busy files and retry on the next launch.
+        let Ok(file) = fs::OpenOptions::new().read(true).share_mode(0).open(&path) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file
+            .take(MAX_WORKER_SIZE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .is_ok()
+            && bytes.len() <= MAX_WORKER_SIZE
+            && bytes.starts_with(b"MZ")
+            && &format!("{:x}", Sha256::digest(&bytes))[..16] == id
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn unpack(root: &std::path::Path) -> Option<PathBuf> {
     static EXTRACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = EXTRACTION.lock().ok()?;
     fs::create_dir_all(root).ok()?;
-    let bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(BIN, 8 << 20).ok()?;
+    let bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(BIN, MAX_WORKER_SIZE).ok()?;
     let hash = format!("{:x}", Sha256::digest(&bytes));
     let path = root.join(format!("runtime-{}.exe", &hash[..16]));
     let matches = |file: &std::path::Path| {
@@ -277,7 +321,7 @@ impl Service {
             .spawn(move || -> Option<()> {
                 let exe = unpack(&root)?;
                 let bootstrap = weak.upgrade()?;
-                let mut cmd = Command::new(exe);
+                let mut cmd = Command::new(&exe);
                 let storage = models(&root);
                 cmd.arg(&storage);
                 if let Some((allow, _)) = gpu.as_ref() {
@@ -308,6 +352,7 @@ impl Service {
                     return None;
                 }
                 drop(bootstrap);
+                cleanup_workers(&root, &exe);
                 let mut input = child.stdin.take()?;
                 let mut output = BufReader::new(child.stdout.take()?).lines();
                 if shared {
@@ -561,6 +606,34 @@ pub(crate) static MODEL_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(()
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cleanup_preserves_current_busy_and_unverified_files() {
+        let root = std::env::temp_dir().join(format!("samp-clean-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let worker = |bytes: &[u8]| {
+            let hash = format!("{:x}", Sha256::digest(bytes));
+            let path = root.join(format!("runtime-{}.exe", &hash[..16]));
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        let current = worker(b"MZcurrent");
+        let old = worker(b"MZold");
+        let busy = worker(b"MZbusy");
+        let unrelated = worker(b"data");
+        let damaged = worker(b"MZother");
+        fs::write(&damaged, b"MZchanged").unwrap();
+        let lock = fs::File::open(&busy).unwrap();
+        cleanup_workers(&root, &current);
+        assert!(!old.exists());
+        assert!(busy.exists());
+        drop(lock);
+        cleanup_workers(&root, &current);
+        assert!(!busy.exists());
+        for path in [current, unrelated, damaged] {
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+    }
     #[test]
     fn interrupted_worker_extraction() {
         let root = std::env::temp_dir().join(format!(
