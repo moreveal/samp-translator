@@ -119,7 +119,7 @@ impl Router {
         if lang == dst {
             return Route::Original;
         }
-        if lang == src {
+        if normal.remote.is_some() || lang == src {
             return Route::Translate(normal);
         }
         let Some(pair) = MODES

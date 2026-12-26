@@ -252,7 +252,7 @@ pub(crate) fn tick(service: Option<&mut Service>) {
         });
         let Some(job) = job else { break };
         let text = match Document::new(job.text.as_bytes(), Page::Utf8, &[]) {
-            Ok(document) => match pipeline::render(&document, service, 8, false) {
+            Ok(document) => match pipeline::render(&document, service, 32, false) {
                 pipeline::Output::Pending | pipeline::Output::Preview(_) => break,
                 pipeline::Output::Final(parts) => {
                     Some(parts.into_iter().map(|part| part.text).collect::<String>())

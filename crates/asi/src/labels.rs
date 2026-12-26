@@ -70,6 +70,12 @@ pub(super) struct Capture<'a, E> {
 }
 
 impl<E: Engine> Engine for Capture<'_, E> {
+    fn surface(&mut self, source: u8) {
+        self.engine.surface(source)
+    }
+    fn preserve_styles(&self) -> bool {
+        self.engine.preserve_styles()
+    }
     fn query(&mut self, key: &str, live: bool) -> Answer<'_> {
         let answer = self.engine.query(key, live);
         if self.queries.len() < 32 && key.len() <= 2048 {

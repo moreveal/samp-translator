@@ -5,7 +5,8 @@
 extern "C" void chat_event(unsigned);
 extern "C" unsigned translation_epoch();
 extern "C" void cancel_draft();
-extern "C" bool outgoing(const char *, unsigned);
+extern "C" unsigned online_delay();
+extern "C" bool outgoing_route(const char *, unsigned, bool);
 extern "C" int outgoing_result(char *, unsigned);
 extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr);
 #include "room.inl"
@@ -184,8 +185,9 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
         draft.enterUntil = 0;
         return;
     }
-    if (!draft.queued && (enter || now - draft.started >= (value.back() == ' ' ? 0 : 65))) {
-        draft.queued = outgoing(value.data(), unsigned(value.size()));
+    const auto delay = online_delay();
+    if (!draft.queued && (enter || now - draft.started >= (delay ? delay : (value.back() == ' ' ? 0 : 65)))) {
+        draft.queued = outgoing_route(value.data(), unsigned(value.size()), field.dialog);
     }
     if (draft.queued) {
         char text[4096]{};
@@ -510,7 +512,10 @@ void listenWheel(bool visible) {
 bool arrowDown = false;
 ULONGLONG arrowDraft = 0;
 unsigned editClicks = 0;
+extern "C" bool onlineKeyboard(UINT, WPARAM);
 bool consumeChatMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM data) {
+    if (settingsVisible.load() && onlineKeyboard(msg, key))
+        return true;
     if (msg == WM_NCDESTROY) {
         listenEnter(false);
         listenWheel(false);

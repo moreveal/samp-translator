@@ -122,7 +122,7 @@ ReplyAction finishReply(const PendingReply &p, int result, const char *text, Rpc
     return ReplyAction::Send;
 }
 void queueReply(PendingReply &p) {
-    p.queued = outgoing(p.source, p.length);
+    p.queued = outgoing_route(p.source, p.length,true);
     if (p.queued)
         p.revision = draft_revision();
 }

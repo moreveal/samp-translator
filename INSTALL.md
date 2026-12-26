@@ -10,6 +10,8 @@ Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windo
 3. Launch SA-MP and press **Ctrl + Alt + T**. Turn on **Enable translation**. You can also use `/translate` when the command is available.
 4. Choose the server language and your language. Open the server encoding list to compare the same chat message in each encoding. Many Russian servers use Windows-1251. Changes apply immediately.
 
+To use an API without a model download, select **Translation mode → Online · API** before enabling translation. Save the service and model in the connection hub, then select that connection under **Configure translation paths**. Each path inherits its Incoming or Outgoing default until overridden. Selected services receive text and may charge you for drafts, messages and test translations. The refresh icon checks the network without sending player text. Select **Fast** to return to local translation.
+
 The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
 
 ## Choose a model

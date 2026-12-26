@@ -23,7 +23,7 @@ Open settings &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd>
 - Previews outgoing translations before sending, so you can edit the result or send your own text unchanged.
 - Improves text display across encodings. Translation can be disabled independently.
 
-Free to use, with no API keys, Python, MoonLoader, SAMPFUNCS or manually launched server. Models run on your PC after the initial download.
+Fast and Quality run locally without API keys, Python, MoonLoader or SAMPFUNCS. Online is optional and may cost money.
 
 ## Choose your translation mode
 
@@ -33,6 +33,8 @@ Free to use, with no API keys, Python, MoonLoader, SAMPFUNCS or manually launche
 | Lightweight, intended for most PCs | Optional model for better translation quality |
 | RU → EN pack: ~31 MiB | ~3.55 GB download; allow 5 GB storage and 4 GiB VRAM |
 
+**Online · API** uses a provider or your own compatible server without downloading a model. Choose a service and enter its key and model ID as needed. Under **Configure translation paths** you can keep incoming translation local and use an API for replies. Selected external services receive the text and may bill you. [Setup and local test coverage](docs/ONLINE.md).
+
 Switch modes in the game. [Model details and benchmarks](docs/MODELS.md)
 
 ## Getting started
@@ -41,7 +43,7 @@ Switch modes in the game. [Model details and benchmarks](docs/MODELS.md)
 2. Copy `SAMPTranslator.asi` from the 2.0 release package into the directory used by your existing ASI loader.
 3. Launch the game, press **Ctrl + Alt + T**, choose both languages and the server encoding, then enable translation.
 
-Internet is needed for model downloads. The game, ASI loader and model weights are not bundled. See the [build guide](docs/BUILD.md) for the 2.0 build.
+Internet is needed for model downloads and remote services. The game, ASI loader and model weights are not bundled. See the [build guide](docs/BUILD.md) for the 2.0 build.
 
 **Enter** sends the translated draft; **Alt + Enter** sends the original. The arrow beside a completed draft lets you edit it. [Full player guide](docs/USAGE.md)
 

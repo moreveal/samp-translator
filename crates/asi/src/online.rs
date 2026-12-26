@@ -1,0 +1,746 @@
+#[cfg(test)]
+#[path = "online_tests.rs"]
+mod tests;
+use crate::{contract::*, preferences, service::Service};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicU32, Ordering::*},
+    },
+    time::Instant,
+};
+use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Settings {
+    version: u32,
+    input: usize,
+    output: usize,
+    backup: usize,
+    preview: bool,
+    profiles: Vec<Profile>,
+    #[serde(default)]
+    saved: Vec<usize>,
+    #[serde(default = "inherit_paths")]
+    paths: [usize; 8],
+    #[serde(default)]
+    local_backup: [bool; 8],
+    #[serde(default)]
+    local_gpu: bool,
+}
+fn inherit_paths() -> [usize; 8] {
+    [usize::MAX; 8]
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            saved: vec![],
+            paths: inherit_paths(),
+            local_backup: [false; 8],
+            local_gpu: false,
+            version: 1,
+            input: 0,
+            output: 0,
+            backup: 0,
+            preview: true,
+            profiles: (0..BASE.len()).map(Profile::preset).collect(),
+        }
+    }
+}
+impl Settings {
+    fn selected(&self, path: usize) -> usize {
+        if self.paths[path] == usize::MAX {
+            if path < 6 { self.input } else { self.output }
+        } else {
+            self.paths[path]
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.version == 1
+            && self.input < self.profiles.len()
+            && self.input != 15
+            && self.output < self.profiles.len()
+            && self.output != 15
+            && self.backup < self.profiles.len()
+            && (17..=49).contains(&self.profiles.len())
+            && self
+                .profiles
+                .iter()
+                .enumerate()
+                .skip(1)
+                .all(|(i, p)| (i >= 17 || p.id == i) && p.valid())
+            && self
+                .saved
+                .iter()
+                .all(|i| *i > 0 && *i != 15 && *i < self.profiles.len())
+            && self
+                .paths
+                .iter()
+                .all(|i| *i == usize::MAX || (*i != 15 && *i < self.profiles.len()))
+    }
+    fn route(&self, id: usize, pair: &str, probe: bool) -> Route {
+        let backup = self.backup;
+        Route {
+            pair: pair.into(),
+            probe,
+            catalog: false,
+            profile: self.profiles[id].clone(),
+            cpu: !probe && backup == 15,
+            fallback: (!probe && backup > 0 && backup != 15 && backup != id)
+                .then(|| self.profiles[backup].clone()),
+        }
+    }
+}
+// Encrypt the complete endpoint/key binding for the current Windows user.
+fn protect(bytes: &[u8], encrypt: bool) -> Option<Vec<u8>> {
+    use std::ptr::{null, null_mut};
+    if bytes.is_empty() || bytes.len() > 131072 {
+        return None;
+    }
+    let bytes = if encrypt {
+        bytes
+    } else {
+        let (sum, payload) = bytes.split_at_checked(32)?;
+        if sum != &Sha256::digest(payload)[..] {
+            return None;
+        }
+        payload
+    };
+    let src = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr() as *mut _,
+    };
+    let mut dst = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        let ok = if encrypt {
+            CryptProtectData(
+                &src,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut dst,
+            )
+        } else {
+            CryptUnprotectData(
+                &src,
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut dst,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let out = std::slice::from_raw_parts(dst.pbData, dst.cbData as usize).to_vec();
+        LocalFree(dst.pbData.cast());
+        if encrypt {
+            let mut sealed = Sha256::digest(&out).to_vec();
+            sealed.extend_from_slice(&out);
+            Some(sealed)
+        } else {
+            Some(out)
+        }
+    }
+}
+#[derive(Default)]
+struct Stat {
+    models: Vec<String>,
+    status: u32,
+    when: Option<Instant>,
+    ping: u32,
+    total: u64,
+    count: u64,
+    tokens: u64,
+    backup: bool,
+}
+struct State {
+    settings: Settings,
+    path: Option<PathBuf>,
+    stats: [Stat; 49],
+    dirty: bool,
+    check: Vec<(usize, bool, Option<Profile>, bool)>,
+    failed: bool,
+    root: PathBuf,
+    mode: usize,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            settings: Settings::default(),
+            path: None,
+            stats: std::array::from_fn(|_| Stat::default()),
+            dirty: false,
+            check: vec![],
+            failed: false,
+            root: PathBuf::new(),
+            mode: 0,
+        }
+    }
+}
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
+static DELAY: AtomicU32 = AtomicU32::new(0);
+#[unsafe(no_mangle)]
+extern "C" fn online_delay() -> u32 {
+    DELAY.load(Relaxed)
+}
+pub fn outgoing_enabled() -> bool {
+    online_delay() != 0
+}
+pub fn observe(id: usize, r: &Reply) {
+    let mut state = STATE.lock().unwrap();
+    let s = &mut state.stats[id];
+    s.when = Some(Instant::now());
+    s.status = r.status;
+    if !r.models.is_empty() {
+        s.models.clone_from(&r.models);
+    }
+    s.backup = r.backup;
+    s.tokens = s.tokens.saturating_add(r.tokens);
+    if r.status == 2 {
+        s.total += r.ms as u64;
+        s.count += 1
+    } else {
+        s.ping = r.ms
+    }
+}
+#[repr(C)]
+pub struct Form {
+    input: u32,
+    output: u32,
+    backup: u32,
+    preview: u32,
+    tokens: u32,
+    format: u32,
+    completion: u32,
+    url: [u8; 512],
+    key: [u8; 1024],
+    model: [u8; 256],
+}
+fn p_url_empty(cfg: &Settings, id: usize) -> bool {
+    cfg.profiles[id].url.is_empty()
+}
+fn read(b: &[u8]) -> String {
+    String::from_utf8_lossy(b.split(|&v| v == 0).next().unwrap_or_default()).into_owned()
+}
+fn fill(out: &mut [u8], s: &str) {
+    out.fill(0);
+    out[..s.len()].copy_from_slice(s.as_bytes())
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn online_form(id: u32, data: *mut Form, action: u32) -> bool {
+    let id = id as usize;
+    if !(1..49).contains(&id) || data.is_null() {
+        return false;
+    }
+    let f = unsafe { &mut *data };
+    let mut st = STATE.lock().unwrap();
+    let s = &mut st.settings;
+    let Some(p) = s.profiles.get(id) else {
+        return false;
+    };
+    if action == 0 {
+        f.input = s.input as _;
+        f.output = s.output as _;
+        f.backup = s.backup as _;
+        f.preview = s.preview as _;
+        f.tokens = p.tokens;
+        f.format = p.format as _;
+        f.completion = p.completion_limit as _;
+        fill(&mut f.url, &p.url);
+        fill(&mut f.key, &p.key);
+        fill(&mut f.model, &p.model);
+        return true;
+    }
+    if action == 5 {
+        let missing = if read(&f.url).is_empty() {
+            10
+        } else if read(&f.key).is_empty() && !matches!(p.id, 8..=10 | 14 | 16) {
+            3
+        } else {
+            8
+        };
+        st.stats[id].status = missing;
+        return false;
+    }
+    if matches!(action, 1 | 6 | 7 | 8) {
+        let mut next = s.clone();
+
+        next.preview = f.preview != 0;
+        let url = read(&f.url);
+        let key = read(&f.key);
+        if p.url != url && !key.is_empty() && key == p.key {
+            return false;
+        }
+        next.profiles[id] = Profile {
+            id: p.id,
+            url,
+            key,
+            model: read(&f.model),
+            tokens: f.tokens,
+            format: f.format as _,
+            completion_limit: f.completion != 0,
+        };
+        if !next.valid() {
+            return false;
+        }
+        // Preview the edited profile without changing active translation routes.
+        if action != 1 {
+            if st.stats[id].status == 14 {
+                return false;
+            }
+            st.stats[id].status = 14;
+            st.stats[id].models.clear();
+            st.check.push((
+                id,
+                action == 7,
+                Some(next.profiles[id].clone()),
+                action == 6,
+            ));
+            return true;
+        }
+        if serde_json::to_vec(&next).ok() == serde_json::to_vec(s).ok() {
+            return true;
+        }
+        if !next.saved.contains(&id) {
+            next.saved.push(id);
+        }
+        st.settings = next;
+        st.dirty = true;
+        st.check.clear();
+        st.stats[id] = Stat::default();
+    }
+    if action == 2 || action == 4 {
+        if p_url_empty(&st.settings, id) {
+            st.stats[id].status = 10;
+            return false;
+        }
+        if action == 4
+            && st.stats[id]
+                .when
+                .is_some_and(|t| t.elapsed().as_secs() < 300)
+        {
+            return true;
+        }
+        if st.stats[id].status != 14 {
+            st.stats[id].status = 14;
+            st.check.push((id, false, None, false))
+        }
+    }
+    true
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn online_stats(id: u32, out: *mut u32) {
+    let st = STATE.lock().unwrap();
+    let Some(s) = st.stats.get(id as usize) else {
+        return;
+    };
+    let data = [
+        s.status,
+        s.ping,
+        s.total.checked_div(s.count).unwrap_or_default() as _,
+        s.tokens.min(u32::MAX as u64) as _,
+        s.when.map_or(0, |t| t.elapsed().as_secs() as u32),
+        s.backup as _,
+        st.failed as _,
+        st.settings.input as _,
+        st.settings.output as _,
+    ];
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len()) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn online_models(id: u32, out: *mut u8, cap: usize) -> usize {
+    let st = STATE.lock().unwrap();
+    let Some(s) = st.stats.get(id as usize) else {
+        return 0;
+    };
+    if out.is_null() || cap != 512 * 256 {
+        return 0;
+    }
+    for (i, model) in s.models.iter().take(512).enumerate() {
+        unsafe { fill(std::slice::from_raw_parts_mut(out.add(i * 256), 256), model) }
+    }
+    s.models.len().min(512)
+}
+pub struct Session {
+    cfg: Settings,
+    checks: Vec<(usize, Service, Instant)>,
+    mode: usize,
+    initialized: bool,
+}
+impl Session {
+    pub fn new(dir: Option<&Path>) -> Self {
+        let path = dir.map(|d| d.join("online-v1.dpapi"));
+        let settings = path
+            .as_ref()
+            .filter(|p| p.metadata().is_ok_and(|m| m.len() <= 524288))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str::<Vec<u8>>(&s).ok())
+            .and_then(|v| protect(&v, false))
+            .and_then(|v| serde_json::from_slice::<Settings>(&v).ok())
+            .map(|mut cfg: Settings| {
+                if cfg.profiles.len() == 15 {
+                    cfg.profiles.push(Profile::preset(15));
+                    cfg.profiles.push(Profile::preset(16));
+                }
+                if cfg.saved.is_empty() {
+                    cfg.saved = (1..cfg.profiles.len())
+                        .filter(|&i| {
+                            i != 15
+                                && (!cfg.profiles[i].key.is_empty()
+                                    || !cfg.profiles[i].model.is_empty())
+                        })
+                        .collect();
+                }
+                cfg
+            })
+            .filter(Settings::valid)
+            .unwrap_or_default();
+        *STATE.lock().unwrap() = State {
+            settings: settings.clone(),
+            path,
+            ..Default::default()
+        };
+        let mut session = Self {
+            cfg: settings,
+            checks: vec![],
+            mode: 0,
+            initialized: false,
+        };
+        session.delay();
+        session
+    }
+    fn delay(&mut self) {
+        DELAY.store(
+            if self.cfg.selected(6) == 0 && self.cfg.selected(7) == 0 {
+                0
+            } else if self.cfg.preview {
+                600
+            } else {
+                u32::MAX
+            },
+            Relaxed,
+        )
+    }
+    pub fn enabled(&self, out: bool) -> bool {
+        let start = if out { 6 } else { 0 };
+        let end = if out { 8 } else { 6 };
+        if (start..end).any(|i| self.cfg.selected(i) == 0 || self.cfg.local_backup[i]) {
+            return false;
+        }
+
+        if out {
+            self.cfg.output != 0
+        } else {
+            self.cfg.input != 0
+        }
+    }
+    pub fn launch(&self, root: &Path, pair: &'static str, out: bool) -> Option<Service> {
+        let id = if out { self.cfg.output } else { self.cfg.input };
+        let service = if !self.enabled(out) {
+            if self.cfg.local_gpu {
+                Service::network(root.into(), pair, self.cfg.route(0, pair, false))
+            } else {
+                let range = if out { 6..8 } else { 0..6 };
+                if range.into_iter().any(|i| self.cfg.selected(i) == 0) {
+                    Service::launch(root.into(), pair, false)
+                } else {
+                    Service::installed(root.into(), pair)
+                }
+            }
+        } else {
+            Service::network(root.into(), pair, self.cfg.route(id, pair, false))
+        };
+        service.map(|mut s| {
+            s.hub_owner = true;
+            s
+        })
+    }
+    pub fn tick(&mut self, root: &Path, mode: usize) -> bool {
+        let mut st = STATE.lock().unwrap();
+        st.root = root.into();
+        st.mode = mode;
+        if !self.initialized {
+            crate::accelerator::model_action(if self.cfg.local_gpu { 4 } else { 3 });
+            self.initialized = true;
+        }
+        let changed = std::mem::take(&mut st.dirty);
+        if changed || mode != self.mode || PATH_CONTEXT.with(|c| c.borrow().is_none()) {
+            PATH_CONTEXT.with(|c| {
+                *c.borrow_mut() = Some((std::rc::Rc::new(st.settings.clone()), root.into(), mode))
+            });
+        }
+        if changed || mode != self.mode {
+            self.mode = mode;
+            self.checks.clear();
+            let mut pending = [false; 49];
+            for (id, _, _, _) in &st.check {
+                pending[*id] = true;
+            }
+            for (i, s) in st.stats.iter_mut().enumerate() {
+                if !pending[i] {
+                    *s = Stat::default()
+                }
+            }
+        }
+        if changed {
+            if self.cfg.local_gpu != st.settings.local_gpu {
+                crate::accelerator::model_action(if st.settings.local_gpu { 1 } else { 3 });
+            }
+            self.cfg = st.settings.clone();
+            self.delay();
+            let path = st.path.clone();
+            drop(st);
+            let saved = path.and_then(|path| {
+                let bytes = protect(&serde_json::to_vec(&self.cfg).ok()?, true)?;
+                preferences::save(&path, &serde_json::to_string(&bytes).ok()?).ok()
+            });
+            st = STATE.lock().unwrap();
+            st.failed = saved.is_none();
+        }
+        let pair = crate::view::MODES[mode].0;
+        while self.checks.len() < 3 {
+            let Some((id, test, edited, catalog)) = st.check.pop() else {
+                break;
+            };
+            let pair = if pair.is_empty() { "en-ru" } else { pair };
+            let mut route = self.cfg.route(id, pair, !test);
+            if let Some(p) = edited {
+                route.profile = p;
+            }
+            route.catalog = catalog;
+            route.fallback = None;
+            route.cpu = false;
+            if let Some(worker) = Service::network(root.into(), pair, route) {
+                self.checks.push((id, worker, Instant::now()))
+            } else {
+                st.stats[id].status = 13
+            }
+        }
+        drop(st);
+        self.checks.retain_mut(|(id, s, start)| {
+            if !s.poll() || start.elapsed().as_secs() > 14 {
+                observe(
+                    *id,
+                    &Reply {
+                        status: 13,
+                        ..Default::default()
+                    },
+                );
+                return false;
+            }
+            if s.report.is_some() {
+                return false;
+            }
+            if s.available() {
+                s.request("Hello")
+            }
+            true
+        });
+        changed
+    }
+}
+#[test]
+fn encrypted_profiles_reject_damage() {
+    let mut cfg = Settings::default();
+    cfg.profiles[2].key = "fixture-key".into();
+    let mut data = protect(&serde_json::to_vec(&cfg).unwrap(), true).unwrap();
+    assert!(!data.windows(11).any(|w| w == b"fixture-key"));
+    let restored: Settings = serde_json::from_slice(&protect(&data, false).unwrap()).unwrap();
+    assert!(restored.valid());
+    assert_eq!(restored.profiles[2].key, "fixture-key");
+    for i in [10, 42, data.len() / 2, data.len() - 1] {
+        data[i] ^= 1;
+        assert!(protect(&data, false).is_none());
+        data[i] ^= 1;
+    }
+}
+
+#[repr(C)]
+pub struct Hub {
+    input: u32,
+    output: u32,
+    local: u32,
+    path: [u32; 8],
+    backup: [u32; 8],
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn online_hub(out: *mut Hub, write: bool) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let data = unsafe { &mut *out };
+    let mut st = STATE.lock().unwrap();
+    if !write {
+        data.input = st.settings.input as _;
+        data.output = st.settings.output as _;
+        data.local = st.settings.local_gpu as _;
+        for i in 0..8 {
+            data.path[i] = if st.settings.paths[i] == usize::MAX {
+                u32::MAX
+            } else {
+                st.settings.paths[i] as _
+            };
+            data.backup[i] = st.settings.local_backup[i] as _;
+        }
+        return true;
+    }
+    let mut cfg = st.settings.clone();
+    cfg.input = data.input as _;
+    cfg.output = data.output as _;
+    cfg.local_gpu = data.local != 0;
+    for i in 0..8 {
+        cfg.paths[i] = if data.path[i] == u32::MAX {
+            usize::MAX
+        } else {
+            data.path[i] as _
+        };
+        cfg.local_backup[i] = data.backup[i] != 0;
+    }
+    if !cfg.valid() {
+        return false;
+    }
+    st.settings = cfg;
+    st.dirty = true;
+    true
+}
+#[repr(C)]
+pub struct Entry {
+    slot: u32,
+    kind: u32,
+    name: [u8; 384],
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn online_entries(out: *mut Entry, cap: usize) -> usize {
+    let st = STATE.lock().unwrap();
+    if out.is_null() || cap != 49 {
+        return 0;
+    }
+    for (n, &i) in st.settings.saved.iter().enumerate() {
+        let p = &st.settings.profiles[i];
+        let e = unsafe { &mut *out.add(n) };
+        e.slot = i as _;
+        e.kind = p.id as _;
+        fill(&mut e.name, &p.model);
+    }
+    st.settings.saved.len()
+}
+#[unsafe(no_mangle)]
+extern "C" fn online_clone(slot: u32) -> u32 {
+    let mut st = STATE.lock().unwrap();
+    let id = slot as usize;
+    if st.settings.profiles.len() >= 49 {
+        return 0;
+    }
+    let Some(p) = st.settings.profiles.get(id).cloned() else {
+        return 0;
+    };
+    let next = st.settings.profiles.len();
+    st.settings.profiles.push(p);
+    st.settings.saved.push(next);
+    st.dirty = true;
+    next as _
+}
+thread_local! {static PATH_CONTEXT:std::cell::RefCell<Option<(std::rc::Rc<Settings>,PathBuf,usize)>>=const{std::cell::RefCell::new(None)};}
+pub fn prepare_path(service: &mut Service, source: u8) {
+    let index = match source {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        8 => 3,
+        16 => 4,
+        32 => 5,
+        128 => 7,
+        _ => 6,
+    };
+    let context = PATH_CONTEXT.with(|c| c.borrow().clone());
+    let Some((cfg, root, mode)) = context else {
+        return;
+    };
+    if root.as_os_str().is_empty() {
+        return;
+    }
+    let id = cfg.selected(index);
+    service.selected = source;
+    service.local_fallback = cfg.local_backup[index];
+    if id == 0 {
+        return;
+    }
+    if service
+        .path_errors
+        .get(&source)
+        .is_some_and(|t| t.elapsed().as_secs() < 10)
+    {
+        return;
+    }
+    service.path_errors.remove(&source);
+    if !service.paths.contains_key(&source) {
+        let pair = if index < 6 {
+            crate::view::MODES[mode].0
+        } else {
+            crate::view::MODES[mode].1
+        };
+        let mut route = cfg.route(id, pair, false);
+        route.cpu = false;
+        route.fallback = None;
+        if let Some(mut worker) = Service::network(root.clone(), pair, route) {
+            worker.remote = Some(id);
+            service.paths.insert(source, Box::new(worker));
+        }
+    }
+    if let Some(worker) = service.paths.get_mut(&source) {
+        let before = worker.revision;
+        if !worker.poll() {
+            service.path_errors.insert(source, Instant::now());
+        }
+        if worker.revision != before {
+            service.revision = service.revision.wrapping_add(1);
+        }
+    }
+    if service.path_errors.contains_key(&source) {
+        service.paths.remove(&source);
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn online_kind(slot: u32) -> u32 {
+    STATE
+        .lock()
+        .unwrap()
+        .settings
+        .profiles
+        .get(slot as usize)
+        .map_or(0, |p| p.id as _)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn online_remove(slot: u32) {
+    let mut st = STATE.lock().unwrap();
+    let id = slot as usize;
+    st.settings.saved.retain(|i| *i != id);
+    if st.settings.input == id {
+        st.settings.input = 0
+    }
+    if st.settings.output == id {
+        st.settings.output = 0
+    }
+    for route in &mut st.settings.paths {
+        if *route == id {
+            *route = usize::MAX
+        }
+    }
+    if id < st.settings.profiles.len() {
+        let kind = st.settings.profiles[id].id;
+        st.settings.profiles[id] = Profile::preset(kind);
+    }
+    st.dirty = true;
+}

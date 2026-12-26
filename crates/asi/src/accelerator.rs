@@ -15,7 +15,7 @@ use std::{
 static ACTION: AtomicU32 = AtomicU32::new(0);
 static VIEW: Mutex<[u32; 7]> = Mutex::new([0; 7]);
 #[unsafe(no_mangle)]
-extern "C" fn model_action(action: u32) {
+pub extern "C" fn model_action(action: u32) {
     ACTION.store(action, Relaxed);
 }
 #[unsafe(no_mangle)]
@@ -150,8 +150,8 @@ impl Manager {
             self.pair = None;
             self.online = false;
             if action != 0 {
-                self.requested = action == 1;
-                self.allow = self.requested;
+                self.requested = action == 1 || action == 4;
+                self.allow = action == 1;
                 self.meter = Arc::default();
                 if action == 2 {
                     self.meter.phase.store(5, Relaxed);

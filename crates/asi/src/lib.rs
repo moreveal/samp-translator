@@ -1,5 +1,8 @@
 #![cfg(all(windows, target_arch = "x86"))]
 mod accelerator;
+#[path = "../../online.rs"]
+mod contract;
+mod online;
 mod cef;
 mod alignment;
 mod client;

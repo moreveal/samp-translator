@@ -18,6 +18,7 @@ pub enum Answer<'a> {
     Failed,
 }
 pub trait Engine {
+    fn surface(&mut self, _source: u8) {}
     fn query(&mut self, text: &str, live: bool) -> Answer<'_>;
     /// Only engines with a validated single-reply context input may opt in.
     /// A contextual cache includes the scope and the current source text.
@@ -30,12 +31,38 @@ pub trait Engine {
     fn observer(&mut self) -> Option<&mut Observer> {
         None
     }
+    fn preserve_styles(&self) -> bool {
+        false
+    }
     fn alignment(&self) -> Alignment {
         Alignment::None
     }
 }
 impl Engine for Service {
+    fn surface(&mut self, source: u8) {
+        crate::online::prepare_path(self, source);
+    }
+
+    fn preserve_styles(&self) -> bool {
+        self.paths.contains_key(&self.selected) || self.remote.is_some()
+    }
     fn query(&mut self, key: &str, live: bool) -> Answer<'_> {
+        if self.path_errors.contains_key(&self.selected) && !self.local_fallback {
+            return Answer::Failed;
+        }
+        let use_path = self
+            .paths
+            .get(&self.selected)
+            .is_some_and(|s| !self.local_fallback || !s.failed.contains(key));
+        if use_path && self.paths[&self.selected].ready == false {
+            return Answer::Pending;
+        }
+        if use_path {
+            return self.paths.get_mut(&self.selected).unwrap().query(key, live);
+        }
+        if self.local_unavailable {
+            return Answer::Failed;
+        }
         if self.failed.contains(key) {
             return Answer::Failed;
         }
@@ -57,6 +84,9 @@ impl Engine for Service {
         Some(&mut self.structure)
     }
     fn alignment(&self) -> Alignment {
+        if self.paths.contains_key(&self.selected) || self.remote.is_some() {
+            return Alignment::None;
+        }
         if self.shared {
             Alignment::Colors
         } else {
@@ -98,6 +128,7 @@ impl Output {
     }
 }
 pub fn render(doc: &Document, engine: &mut impl Engine, source: u8, live: bool) -> Output {
+    engine.surface(if live && source == 0 { 64 } else { source });
     render_with(doc, engine, source, live, None)
 }
 
@@ -256,7 +287,7 @@ fn render_with(
             // A string-only backend can display a whole sentence in the native
             // base color. Outgoing text cannot silently lose authored styles.
             if fields > 1 {
-                if mixed && live {
+                if mixed && (live || engine.preserve_styles()) {
                     return Output::Failed;
                 }
                 let phrase: String = group
@@ -470,11 +501,20 @@ mod tests {
         }
         let source = "cmd (/cmd)tail /cmd(arg) /(arg)cmd /cmd /cmd cmd";
         let doc = Document::new(source.as_bytes(), Page::Utf8, &[]).unwrap();
-        let commands: Vec<_> = doc.spans().filter(|s| s.0 == Kind::Command).map(|s| s.1).collect();
-        assert_eq!(commands, ["(/cmd)tail", "/cmd(arg)", "/(arg)cmd", "/cmd", "/cmd"]);
+        let commands: Vec<_> = doc
+            .spans()
+            .filter(|s| s.0 == Kind::Command)
+            .map(|s| s.1)
+            .collect();
+        assert_eq!(
+            commands,
+            ["(/cmd)tail", "/cmd(arg)", "/(arg)cmd", "/cmd", "/cmd"]
+        );
         for live in [false, true] {
-            assert_eq!(render(&doc, &mut Prose, 1, live).tagged(0xffffff).unwrap(),
-                       "word (/cmd)tail /cmd(arg) /(arg)cmd /cmd /cmd word");
+            assert_eq!(
+                render(&doc, &mut Prose, 1, live).tagged(0xffffff).unwrap(),
+                "word (/cmd)tail /cmd(arg) /(arg)cmd /cmd /cmd word"
+            );
         }
     }
 

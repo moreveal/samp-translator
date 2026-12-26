@@ -1,0 +1,225 @@
+use super::*;
+use crate::pipeline::{Output, render};
+use samp_text::{Document, Page};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::time::Duration;
+
+fn endpoint(response: &'static str, code: u16) -> (Profile, std::thread::JoinHandle<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut p = Profile::preset(10);
+    p.url = format!("http://{}/v1", listener.local_addr().unwrap());
+    p.model = "fixture".into();
+    let task = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut input = BufReader::new(&socket);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(input.read_line(&mut head).unwrap() > 0)
+        }
+        let n = head
+            .to_lowercase()
+            .lines()
+            .find_map(|s| {
+                s.strip_prefix("content-length: ")
+                    .and_then(|v| v.parse().ok())
+            })
+            .unwrap();
+        let mut bytes = vec![0; n];
+        input.read_exact(&mut bytes).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let data=serde_json::json!({"choices":[{"finish_reason":"stop","message":{"content":serde_json::json!({"translation":response}).to_string()}}]}).to_string();
+        write!(socket,"HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
+        body["messages"][1]["content"].as_str().unwrap().to_string()
+    });
+    (p, task)
+}
+fn translate(s: &mut Service, input: &str, live: bool) -> Option<String> {
+    let doc = Document::new(input.as_bytes(), Page::Utf8, &[]).unwrap();
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(20) && s.poll());
+        match render(&doc, s, 1, live) {
+            Output::Pending => std::thread::sleep(Duration::from_millis(5)),
+            result => return result.tagged(0xffffff),
+        }
+    }
+}
+#[test]
+#[ignore = "requires the embedded worker"]
+fn online_embedded_loopback() {
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
+        .join(format!("online-{}", std::process::id()));
+    let (profile, first) = endpoint("ignored", 429);
+    let (backup, second) = endpoint("Привет", 200);
+    let route = Route {
+        profile,
+        pair: "en-ru".into(),
+        fallback: Some(backup),
+        probe: false,
+        catalog: false,
+        cpu: false,
+    };
+    let mut s = Service::network(root.clone(), "en-ru", route).unwrap();
+    assert!(translate(&mut s, "Hello {ff0000}world", false).is_none());
+    for _ in 0..2 {
+        assert_eq!(translate(&mut s, "Hello", true).as_deref(), Some("Привет"));
+    }
+    assert_eq!(first.join().unwrap(), "Hello");
+    assert_eq!(second.join().unwrap(), "Hello");
+    assert!(s.report.as_ref().unwrap().backup);
+    assert!(!root.join("models").exists());
+    let (profile, last) = endpoint("ignored", 403);
+    let route = Route {
+        profile,
+        pair: "en-ru".into(),
+        fallback: None,
+        probe: false,
+        catalog: false,
+        cpu: true,
+    };
+    let mut failed = Service::network(root.clone(), "en-ru", route).unwrap();
+    assert!(translate(&mut failed, "Hello", true).is_none());
+    assert_eq!(last.join().unwrap(), "Hello");
+    assert!(!root.join("models/en-ru").exists());
+}
+#[test]
+#[ignore = "requires the embedded worker and installed models"]
+fn online_installed_backup() {
+    let _guard = crate::service::MODEL_FIXTURE.lock().unwrap();
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+    let (profile, task) = endpoint("ignored", 500);
+    let mut s = Service::network(
+        root,
+        "en-ru",
+        Route {
+            profile,
+            pair: "en-ru".into(),
+            fallback: None,
+            probe: false,
+            catalog: false,
+            cpu: true,
+        },
+    )
+    .unwrap();
+    let text = translate(&mut s, "Where is the airport?", false).unwrap();
+    assert!(text.contains("аэропорт"));
+    assert_eq!(task.join().unwrap(), "Where is the airport?");
+}
+#[test]
+fn routes_are_isolated_and_never_chain() {
+    let mut cfg = Settings::default();
+    assert_eq!((cfg.input, cfg.output), (0, 0));
+    cfg.input = 2;
+    cfg.output = 10;
+    cfg.backup = 2;
+    cfg.profiles[2].key = "first".into();
+    cfg.profiles[10].key = "second".into();
+    let a = cfg.route(cfg.input, "en-ru", false);
+    let b = cfg.route(cfg.output, "ru-en", false);
+    assert!(a.fallback.is_none());
+    assert_eq!(b.profile.key, "second");
+    assert_eq!(b.fallback.unwrap().key, "first");
+    assert!(cfg.route(cfg.output, "ru-en", true).fallback.is_none());
+    cfg.backup = 15;
+    assert!(cfg.route(cfg.input, "en-ru", false).cpu);
+    assert!(!cfg.route(cfg.input, "en-ru", true).cpu);
+    cfg.input = 99;
+    assert!(!cfg.valid());
+}
+
+#[test]
+fn paths_inherit_types_and_keep_one_local_family() {
+    let mut cfg = Settings::default();
+    cfg.input = 16;
+    cfg.output = 2;
+    assert!((0..6).all(|p| cfg.selected(p) == 16));
+    assert!((6..8).all(|p| cfg.selected(p) == 2));
+    cfg.paths[1] = 0;
+    cfg.paths[7] = 10;
+    assert_eq!(cfg.selected(0), 16);
+    assert_eq!(cfg.selected(1), 0);
+    assert_eq!(cfg.selected(6), 2);
+    assert_eq!(cfg.selected(7), 10);
+    let copy = cfg.profiles[2].clone();
+    cfg.profiles.push(copy);
+    cfg.profiles[17].model = "second-model".into();
+    cfg.saved = vec![2, 17];
+    cfg.paths[7] = 17;
+    assert!(cfg.valid());
+    cfg.local_gpu = true;
+    let session = Session {
+        cfg: cfg.clone(),
+        checks: vec![],
+        mode: 1,
+        initialized: true,
+    };
+    assert!(!session.enabled(false));
+    assert!(session.enabled(true));
+    cfg.local_backup[6] = true;
+    let session = Session {
+        cfg,
+        checks: vec![],
+        mode: 1,
+        initialized: true,
+    };
+    assert!(!session.enabled(true));
+}
+
+#[test]
+#[ignore = "requires the embedded worker and installed models"]
+fn per_path_api_and_local_fallback() {
+    let _guard = crate::service::MODEL_FIXTURE.lock().unwrap();
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            PATH_CONTEXT.with(|c| *c.borrow_mut() = None)
+        }
+    }
+    let _clear = Clear;
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+    let (profile, task) = endpoint("Привет", 200);
+    let mut cfg = Settings::default();
+    cfg.profiles[10] = profile;
+    cfg.paths[0] = 10;
+    PATH_CONTEXT.with(|c| *c.borrow_mut() = Some((std::rc::Rc::new(cfg.clone()), root.clone(), 1)));
+    let mut local = Service::installed(root.clone(), "en-ru").unwrap();
+    let doc = Document::new(b"Hello", Page::Utf8, &[]).unwrap();
+    let began = Instant::now();
+    loop {
+        assert!(began.elapsed() < Duration::from_secs(20));
+        assert!(local.poll());
+        let revision = local.revision;
+        let result = render(&doc, &mut local, 1, false);
+        if let Some(text) = result.tagged(0xffffff) {
+            assert_eq!(text, "Привет");
+            break;
+        }
+        while local.revision == revision {
+            assert!(local.poll() && began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert_eq!(task.join().unwrap(), "Hello");
+    assert_eq!(local.paths.len(), 1);
+    let (profile, task) = endpoint("ignored", 500);
+    cfg.profiles[10] = profile;
+    cfg.local_backup[0] = true;
+    PATH_CONTEXT.with(|c| *c.borrow_mut() = Some((std::rc::Rc::new(cfg), root.clone(), 1)));
+    local.paths.clear();
+    let result = translate(&mut local, "Where is the airport?", false).unwrap();
+    assert!(result.contains("аэропорт"));
+    assert_eq!(task.join().unwrap(), "Where is the airport?");
+    let doc = Document::new(b"Where is the airport?", Page::Utf8, &[]).unwrap();
+    for _ in 0..1000 {
+        assert!(local.poll());
+        if let Some(text) = render(&doc, &mut local, 2, false).tagged(0xffffff) {
+            assert!(text.contains("аэропорт"));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!local.paths.contains_key(&2));
+}

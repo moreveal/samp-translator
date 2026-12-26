@@ -194,14 +194,16 @@ float ease(ImGuiID id, bool active) {
     store->SetFloat(id, v);
     return v;
 }
-void toggleRow(const char *label, unsigned mask, float width) {
+void toggleRow(const char *label, unsigned mask, float width, unsigned *setting = nullptr) {
     using namespace ImGui;
     bool power = mask == 16;
     PushID(int(mask));
     auto pos = GetCursorScreenPos();
-    if (InvisibleButton("switch", {width, 24}))
-        options ^= mask;
-    bool on = ((options ^ (screenTextOff | cefTextOff)) & mask) != 0;
+    if (InvisibleButton("switch", {width, 24})) {
+        if (setting) *setting ^= 1;
+        else options ^= mask;
+    }
+    bool on = setting ? *setting != 0 : ((options ^ (screenTextOff | cefTextOff)) & mask) != 0;
     float t = ease(GetID("on"), on), hover = ease(GetID("hover"), IsItemHovered());
     auto d = GetWindowDrawList();
     float x = pos.x + width - 32, y = pos.y + 3;
@@ -403,6 +405,57 @@ bool pick(const char *id, int &index, const char **items, int count, float width
     return changed;
 }
 #include "models.inl"
+extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
+    if (!ctx || !menu || !panel || !onlinePanel || ImGui::GetCurrentContext() != ctx ||
+        !ImGui::GetIO().WantTextInput)
+        return false;
+    auto &io = ImGui::GetIO();
+    if (msg == WM_CHAR) {
+        if (key >= 32 && key < 127)
+            io.AddInputCharacter(unsigned(key));
+        return true;
+    }
+    if (msg != WM_KEYDOWN && msg != WM_KEYUP)
+        return false;
+    ImGuiKey k = ImGuiKey_None;
+    switch (key) {
+    case VK_BACK:
+        k = ImGuiKey_Backspace;
+        break;
+    case VK_RETURN:
+        k = ImGuiKey_Enter;
+        break;
+    case VK_DELETE:
+        k = ImGuiKey_Delete;
+        break;
+    case VK_LEFT:
+        k = ImGuiKey_LeftArrow;
+        break;
+    case VK_RIGHT:
+        k = ImGuiKey_RightArrow;
+        break;
+    case VK_HOME:
+        k = ImGuiKey_Home;
+        break;
+    case VK_END:
+        k = ImGuiKey_End;
+        break;
+    case VK_ESCAPE:
+        k = ImGuiKey_Escape;
+        break;
+    case VK_CONTROL:
+        k = ImGuiMod_Ctrl;
+        break;
+    case 'A':
+        k = ImGuiKey_A;
+        break;
+    default:
+        break;
+    }
+    if (k != ImGuiKey_None)
+        io.AddKeyEvent(k, msg == WM_KEYDOWN);
+    return true;
+}
 void settings(const Frame &f, bool demo) {
     using namespace ImGui;
     const int oldSrc = src, oldDst = dst, oldCodec = codec, oldLocale = locale;
@@ -570,8 +623,9 @@ void settings(const Frame &f, bool demo) {
             snprintf(label, sizeof label, "%s", profileLabel());
         auto bp = GetCursorScreenPos();
         PushStyleVar(ImGuiStyleVar_ButtonTextAlign, {0.f, .5f});
-        if (Button(label, {half, GetFrameHeight()}))
-            panel = !panel;
+        if (Button(label, {half, GetFrameHeight()})){
+            panel = !panel;if(panel){onlinePanel=hubPanel=true;routesPanel=advancedPanel=false;online_form(provider,&form,0);}
+        }
         PopStyleVar();
         float bx = bp.x + half - 15, by = bp.y + GetFrameHeight() * .5f;
         for (float k : {-4.f, 4.f})
@@ -1180,6 +1234,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menu = !menu;
     if (toggle || (menu && menuProfile != f.profile)) {
         menuProfile = f.profile;
+        onlinePanel=false;SecureZeroMemory(&form,sizeof form);
         panel = false;
         choice = (demo && !check && !f.mode) ? 1 : f.mode;
         codec = f.page;
@@ -1245,7 +1300,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     auto &io = GetIO();
     // A very small viewport scales the entire settings canvas and its hit targets together.
-    const float scale = menu ? std::min({1.f, vp.Width / 464.f, vp.Height / 440.f}) : 1.f;
+    const float scale = menu ? std::min({1.f, vp.Width / 464.f, vp.Height / (panel ? (onlinePanel&&hubPanel?688.f:452.f) : 440.f)}) : 1.f;
     io.DisplaySize = {vp.Width / scale, vp.Height / scale};
     POINT p{};
     GetCursorPos(&p);
@@ -1330,7 +1385,16 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     } else {
         tipProbe = {};
     }
+    static int onlineTest = 0;
+    if (check >= 37 && check <= 41) {
+        io.MousePos = check == 40 && onlineTest >= 2 ? keyPoint : ImVec2(2, 2);
+        io.MouseDown[0] = check == 40 && onlineTest == 3;
+        if (check == 40 && onlineTest == 6)
+            SendMessageW(cp.hFocusWindow, WM_CHAR, 'X', 0);
+    }
     listWheel = takeListWheel();
+    if (menu && panel && onlinePanel && listWheel)
+        io.AddMouseWheelEvent(0, float(listWheel) / 120.f);
     ImGui_ImplDX9_NewFrame();
     if (screenTip)
         io.DeltaTime = 0.1f;
@@ -1353,6 +1417,19 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     model_info(modelData);
     if (checkTip)
         modelData[0] = tipCase == 4 ? 11 : 0;
+    if (check >= 37 && check <= 41) {
+        enabled = menu = panel = onlinePanel = true;
+        menuOffset = {};
+        locale = 1;
+        hubPanel=check==41;
+        routesPanel = check == 38;
+        advancedPanel = check == 39;
+        provider = check == 40 ? 2 : 10;
+        if (check != 40 || onlineTest == 0)
+            online_form(provider, &form, 0);
+        if (check == 40)
+            ++onlineTest;
+    }
     if ((check >= 8 && check <= 10) || check == 12) {
         enabled = menu = panel = true;
         modelData[0] = check == 12 ? 11 : check == 8 ? 0 : check == 9 ? 2 : 4;
@@ -1444,6 +1521,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
                 return true;
         return false;
     }
+    if(check==40)return !strcmp(form.key,"X");
     if (check == 36)
         return moveTest >= 4 && menuOffset.x - moveStart.x > 20 && menuOffset.y - moveStart.y > 10;
     if (check == 14)

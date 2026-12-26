@@ -80,7 +80,10 @@ fn launcher_reuses_checked_stack_and_preserves_pipes() {
             .creation_flags(CREATE_NO_WINDOW);
         let (reply, result) = mpsc::sync_channel(0);
         queue.send((cmd, reply)).unwrap();
-        let child = result.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        let child = result
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("launcher_reuses_checked_stack"));
@@ -347,7 +350,16 @@ impl std::ops::Index<&str> for Answers {
 }
 
 pub struct Service {
+    pub hub_owner: bool,
+    pub local_unavailable: bool,
+    pub paths: std::collections::HashMap<u8, Box<Service>>,
+    pub path_errors: std::collections::HashMap<u8, Instant>,
+    pub selected: u8,
+    pub local_fallback: bool,
     pub shared: bool,
+    pub remote: Option<usize>,
+    pub report: Option<crate::contract::Reply>,
+    retry_at: Option<Instant>,
     reverse: bool,
     pub beam_search: bool,
     progress: Arc<AtomicU32>,
@@ -419,10 +431,10 @@ fn game_storage_is_shared_but_demos_are_isolated() {
 
 impl Service {
     pub fn launch(root: PathBuf, pair: &'static str, beam_search: bool) -> Option<Self> {
-        Self::spawn(root, pair, beam_search, None, false).map(|p| p.0)
+        Self::spawn(root, pair, beam_search, None, false, None).map(|p| p.0)
     }
     pub fn installed(root: PathBuf, pair: &'static str) -> Option<Self> {
-        Self::spawn(root, pair, false, None, true).map(|p| p.0)
+        Self::spawn(root, pair, false, None, true, None).map(|p| p.0)
     }
     pub fn madlad(
         root: PathBuf,
@@ -430,8 +442,15 @@ impl Service {
         allow: bool,
         stats: Arc<crate::accelerator::Meter>,
     ) -> Option<(Self, Self)> {
-        let (a, b) = Self::spawn(root, pair, false, Some((allow, stats)), false)?;
+        let (a, b) = Self::spawn(root, pair, false, Some((allow, stats)), false, None)?;
         Some((a, b?))
+    }
+    pub fn network(
+        root: PathBuf,
+        pair: &'static str,
+        route: crate::contract::Route,
+    ) -> Option<Self> {
+        Self::spawn(root, pair, false, None, true, Some(route)).map(|p| p.0)
     }
     fn spawn(
         root: PathBuf,
@@ -439,9 +458,11 @@ impl Service {
         beam_search: bool,
         gpu: Option<(bool, Arc<crate::accelerator::Meter>)>,
         offline: bool,
+        network: Option<crate::contract::Route>,
     ) -> Option<(Self, Option<Self>)> {
         let (src, dst) = pair.split_once('-')?;
         let shared = gpu.is_some();
+        let remote = network.as_ref().map(|n| n.profile.id);
         let progress = Arc::new(AtomicU32::new(0));
         let meter = progress.clone();
         let job = Arc::new(Job::new()?);
@@ -459,7 +480,9 @@ impl Service {
                 let mut cmd = Command::new(&exe);
                 let storage = models(&root);
                 cmd.arg(&storage);
-                if let Some((allow, _)) = gpu.as_ref() {
+                if network.is_some() {
+                    cmd.arg("online");
+                } else if let Some((allow, _)) = gpu.as_ref() {
                     cmd.arg("madlad")
                         .arg(if *allow { "install" } else { "offline" });
                 } else {
@@ -488,6 +511,10 @@ impl Service {
                 cleanup_workers(&root, &exe);
                 let mut input = child.stdin.take()?;
                 let mut output = BufReader::new(child.stdout.take()?).lines();
+                if let Some(profile) = network {
+                    writeln!(input, "{}", serde_json::to_string(&profile).ok()?).ok()?;
+                    input.flush().ok()?;
+                }
                 if shared {
                     writeln!(input, "START").ok()?;
                 }
@@ -532,7 +559,7 @@ impl Service {
                             "0"
                         };
                         write!(input, "{to}\t{mode}\t").ok()?;
-                    } else if live {
+                    } else if live && remote.is_none() {
                         input.write_all(b"\t").ok()?;
                     }
                     writeln!(input, "{msg}").ok()?;
@@ -565,7 +592,16 @@ impl Service {
             })
             .ok()?;
         let make = |rx, reverse| Self {
+            hub_owner: false,
+            local_unavailable: false,
+            path_errors: Default::default(),
+            paths: Default::default(),
+            selected: 0,
+            local_fallback: false,
             shared,
+            remote,
+            report: None,
+            retry_at: None,
             reverse,
             beam_search,
             progress: progress.clone(),
@@ -596,6 +632,8 @@ impl Service {
     // Keep an installed model loaded across an encoding change. A pending
     // request still occupies the worker until its one final response arrives.
     pub fn reset_decoder(&mut self) {
+        self.paths.clear();
+        self.path_errors.clear();
         self.cache.clear();
         self.history = Default::default();
         self.boundaries.clear();
@@ -630,6 +668,29 @@ impl Service {
         true
     }
     pub fn poll(&mut self) -> bool {
+        let mut failed_paths = Vec::new();
+        for (&source, worker) in &mut self.paths {
+            let before = (worker.ready, worker.revision);
+            if !worker.poll() {
+                failed_paths.push(source);
+            }
+            if before != (worker.ready, worker.revision) {
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+        for source in failed_paths {
+            self.paths.remove(&source);
+            self.path_errors.insert(source, Instant::now());
+            self.revision = self.revision.wrapping_add(1);
+        }
+
+        if self.retry_at.is_some_and(|t| Instant::now() >= t) {
+            self.retry_at = None;
+            for key in self.failed.drain() {
+                self.cache.remove(&key);
+            }
+            self.revision = self.revision.wrapping_add(1);
+        }
         match self.rx.try_recv() {
             Ok(value) if !self.ready => {
                 if value != "READY" {
@@ -643,8 +704,26 @@ impl Service {
                         self.revision = self.revision.wrapping_add(1);
                         return true;
                     }
+                    let value = if let Some(id) = self.remote {
+                        let Ok(mut report) = serde_json::from_str::<crate::contract::Reply>(&value)
+                        else {
+                            return false;
+                        };
+                        let text = std::mem::take(&mut report.text);
+                        if report.status == 2 && !valid_translation(&text) {
+                            report.status = 12;
+                        }
+                        crate::online::observe(id, &report);
+                        self.report = Some(report);
+                        text
+                    } else {
+                        value
+                    };
                     let ok = self.accept(&key, &value);
                     if !ok {
+                        if self.remote.is_some() && self.retry_at.is_none() {
+                            self.retry_at = Some(Instant::now() + Duration::from_secs(60));
+                        }
                         self.failed.insert(key.clone());
                     }
                     let result = if ok { value } else { key.clone() };
@@ -654,6 +733,11 @@ impl Service {
                     }
                 }
             }
+            Err(mpsc::TryRecvError::Disconnected) if self.hub_owner => {
+                self.ready = true;
+                self.local_unavailable = true;
+                return true;
+            }
             Err(mpsc::TryRecvError::Disconnected) => return false,
             _ => {}
         }
@@ -661,7 +745,9 @@ impl Service {
             return self.started.elapsed()
                 < Duration::from_secs(if self.shared { 7200 } else { 180 });
         }
-        self.pending.is_none() || self.started.elapsed() < Duration::from_secs(4)
+        self.pending.is_none()
+            || self.started.elapsed()
+                < Duration::from_secs(if self.remote.is_some() { 26 } else { 4 })
     }
     // Segmentation evidence belongs to the source that observed it.
     // Retain the first segmentation only while its aligned key is resident.
@@ -672,6 +758,7 @@ impl Service {
         // that cannot be recovered from that exact key on cache eviction.
         // A protected document may have the same visible text as plain prose.
         if self.shared
+            || self.remote.is_some()
             || text.len() > 1024
             || text.trim() != text
             || !matches!(doc.spans().next(), Some((samp_text::Kind::Text, v)) if v == text)
@@ -787,7 +874,16 @@ mod tests {
         let (tx, requests) = mpsc::sync_channel(4);
         let (replies, rx) = mpsc::channel();
         let service = Service {
+            hub_owner: false,
+            local_unavailable: false,
+            path_errors: Default::default(),
+            paths: Default::default(),
+            selected: 0,
+            local_fallback: false,
             shared,
+            remote: None,
+            report: None,
+            retry_at: None,
             reverse: false,
             beam_search: false,
             progress: Arc::new(AtomicU32::new(0)),

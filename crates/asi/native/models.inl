@@ -1,11 +1,18 @@
 extern "C" void model_info(unsigned *);
 extern "C" void model_action(unsigned);
 bool panel = false;
+#include "online.inl"
 constexpr float sideGap = 8;
 unsigned modelData[7]{};
-float sideWidth() { return std::clamp(ImGui::GetIO().DisplaySize.x - 448.f - sideGap - 8.f, 286.f, 336.f); }
-bool compactPanel() { return ImGui::GetIO().DisplaySize.x < 750; }
+float sideWidth() {
+    return onlinePanel ? 480.f
+                       : std::clamp(ImGui::GetIO().DisplaySize.x - 448.f - sideGap - 8.f, 286.f, 336.f);
+}
+bool compactPanel() { return ImGui::GetIO().DisplaySize.x < (onlinePanel ? 952 : 750); }
 const char *profileLabel() {
+    online_stats(provider, net);
+    if (net[7] || net[8])
+        return tr("Онлайн", "Online", "Онлайн");
     switch (modelData[0]) {
     case 1:
     case 3:
@@ -13,11 +20,11 @@ const char *profileLabel() {
     case 2:
         return tr("Загрузка…", "Downloading…", "Завантаження…");
     case 4:
-        return tr("Качественный", "Quality", "Якісний");
+        return "MADLAD";
     case 5:
         return tr("На паузе", "Paused", "Призупинено");
     default:
-        return tr("Быстрый", "Fast", "Швидкий");
+        return "Firefox";
     }
 }
 // Vector status marks share the same scale as the card text.
@@ -54,10 +61,21 @@ void modelMark(ImDrawList *draw, ImVec2 center, unsigned state, bool active) {
 void modelPanel() {
     using namespace ImGui;
     auto size = GetIO().DisplaySize;
-    float width = compactPanel() ? std::min(size.x - 12, 348.f) : sideWidth();
+    float width = compactPanel() ? std::min(size.x - 12, onlinePanel ? 480.f : 348.f) : sideWidth();
     float cx = compactPanel() ? size.x * .5f : size.x * .5f + (448.f + sideGap) * .5f;
-    SetNextWindowPos({cx + menuOffset.x, size.y * .5f + menuOffset.y}, ImGuiCond_Always, {.5f, .5f});
-    SetNextWindowSize({width, modelData[0] == 4 ? 298.f : 370.f});
+    float onlineHeight =
+        hubPanel ? 676.f
+        : advancedPanel || routesPanel
+            ? 376.f
+            : 310.f + (online_kind(provider) <= 10 ? 64.f : 0.f) +
+                  ((online_kind(provider) == 7 || online_kind(provider) == 10 || online_kind(provider) == 14)
+                       ? 64.f
+                       : 0.f);
+    float height = onlinePanel ? onlineHeight : modelData[0] == 4 ? 366.f : 440.f;
+    float center =
+        std::clamp(size.y * .5f + menuOffset.y, height * .5f, std::max(height * .5f, size.y - height * .5f));
+    SetNextWindowPos({cx + menuOffset.x, center}, ImGuiCond_Always, {.5f, .5f});
+    SetNextWindowSize({width, height});
     PushStyleVar(ImGuiStyleVar_WindowPadding, {15, 15});
     Begin("###models", nullptr,
           ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -71,17 +89,78 @@ void modelPanel() {
     };
     const auto soft = GetColorU32(muted), violet = IM_COL32(194, 164, 255, 255),
                green = IM_COL32(153, 219, 168, 255);
-    draw->AddText(heading, heading->FontSize, at(16, 14), IM_COL32_WHITE,
-                  tr("Модель перевода", "Translation model", "Модель перекладу"));
+    const char *title = !onlinePanel    ? tr("Модель перевода", "Translation model", "Модель перекладу")
+                        : hubPanel      ? tr("Подключения", "Connections", "Підключення")
+                        : routesPanel   ? tr("Пути перевода", "Translation paths", "Шляхи перекладу")
+                        : advancedPanel ? tr("Дополнительно", "Advanced", "Додатково")
+                                        : tr("Онлайн", "Online", "Онлайн");
+    draw->AddText(heading, heading->FontSize, at(onlinePanel ? 42 : 16, 14), IM_COL32_WHITE, title);
+    if (onlinePanel) {
+        SetCursorPos({10, 10});
+        if (InvisibleButton("##back", {27, 30})) {
+            if (routesPanel) {
+                routesPanel = false;
+                hubPanel = true;
+            } else if (advancedPanel)
+                advancedPanel = false;
+            else if (!hubPanel)
+                hubPanel = true;
+            else {
+                onlinePanel = false;
+                panel = false;
+            }
+        }
+        for (float k : {-5.f, 5.f})
+            draw->AddLine(at(27, 25 + k), at(22, 25), violet, 1.7f);
+    }
     SetCursorPos({width - 42, 10});
     if (InvisibleButton("##dismiss", {31, 30}))
         panel = false;
     for (float k : {-4.f, 4.f})
         draw->AddLine(at(width - 31, 25 - k), at(width - 23, 25 + k), IsItemHovered() ? IM_COL32_WHITE : soft,
                       1.7f);
+    if (onlinePanel) {
+        onlineSettings(w);
+        End();
+        PopStyleVar();
+        return;
+    }
+    bool isOnline = net[7] || net[8];
+    float oy = height - 67;
+    SetCursorPos({15, oy});
+    if (InvisibleButton("##online", {w, 53})) {
+        onlinePanel = true;
+        hubPanel = true;
+        routesPanel = advancedPanel = false;
+        if (isOnline)
+            provider = net[7] ? net[7] : net[8];
+        online_form(provider, &form, 0);
+        if (isOnline)
+            online_form(provider, &form, 4);
+    }
+    draw->AddRectFilled(at(15, oy), at(width - 15, oy + 53),
+                        isOnline || IsItemHovered() ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255),
+                        10);
+    if (isOnline)
+        draw->AddRect(at(15, oy), at(width - 15, oy + 53), IM_COL32(144, 98, 232, 240), 10, 0, 1.25f);
+    auto globe = at(43, oy + 26);
+    draw->AddCircle(globe, 11, violet, 24, 1.6f);
+    draw->AddEllipse(globe, {5, 11}, violet, 0, 24, 1.4f);
+    draw->AddLine(at(32, oy + 26), at(54, oy + 26), violet, 1.4f);
+    label(69, oy + 7, tr("Онлайн", "Online", "Онлайн"));
+    label(69, oy + 27,
+          isOnline ? providerName(net[7] ? net[7] : net[8]) : tr("Через API", "Via API", "Через API"),
+          violet);
+    chevron(at(width - 34, oy + 26), true);
+    auto local = []() {
+        online_form(provider, &form, 0);
+        form.incoming = form.outgoing = 0;
+        online_form(provider, &form, 1);
+    };
     unsigned phase = modelData[0];
     bool running = phase == 4, busy = phase > 0 && phase < 4;
     auto box = [&](float y, float h, bool active) {
+        active = active && !isOnline;
         draw->AddRectFilled(at(15, y), at(width - 15, y + h),
                             active ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255), 10);
         if (active)
@@ -114,20 +193,22 @@ void modelPanel() {
     };
     box(49, 83, !running);
     chip(43, 78, violet);
-    label(69, 58, tr("Быстрый", "Fast", "Швидкий"));
+    label(69, 58, "Firefox");
     label(69, 80, "Firefox  ·  CPU", violet);
     label(27, 105,
           tr("Мало памяти, без видеокарты", "Low memory, no GPU needed", "Мало пам’яті, без відеокарти"),
           soft);
     SetCursorPos({15, 49});
-    if (InvisibleButton("##fast", {w, 83}) && phase)
+    if (InvisibleButton("##fast", {w, 83}) && (phase || net[7] || net[8])) {
+        local();
         model_action(3);
+    }
     if (IsItemHovered())
         SetTooltip("Firefox Translations · fxtranslate 0.5.1\n%s",
                    tr("Использует процессор", "Runs on CPU", "Працює на процесорі"));
     box(142, 141, running);
     card(43, 171);
-    label(69, 151, tr("Качественный", "Quality", "Якісний"));
+    label(69, 151, "MADLAD");
     label(69, 173, "MADLAD · NVIDIA", green);
     float right = width - 29;
     draw->AddRectFilled(at(right - 40, 171), at(right, 193), IM_COL32(57, 92, 65, 215), 6);
@@ -145,8 +226,11 @@ void modelPanel() {
     label(col, 243, tr("Видеопамять", "VRAM", "Відеопам’ять"), soft);
     SetCursorPos({15, 142});
     bool selectable = enabled && !running && !busy;
-    if (InvisibleButton("##gpu", {w, 141}) && selectable)
-        model_action(1);
+    if (InvisibleButton("##gpu", {w, 141}) && (selectable || running)) {
+        local();
+        if (selectable)
+            model_action(1);
+    }
     if (IsItemHovered()) {
         if (selectable) {
             SetMouseCursor(ImGuiMouseCursor_Hand);

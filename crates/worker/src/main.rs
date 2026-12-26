@@ -536,6 +536,9 @@ fn open_backend(
         beam,
     })
 }
+#[path = "../../online.rs"]
+mod contract;
+mod online;
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let root = std::path::PathBuf::from(args.next().ok_or("missing cache")?);
@@ -549,6 +552,9 @@ fn main() -> Result<(), String> {
     let legacy = args.next().filter(|v| v == "--import-models")
         .and_then(|_| args.next()).map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute() && p != &root);
+    if pair == "online" {
+        return online::run(&root);
+    }
     if pair == "madlad" {
         return gpu::run(&root, mode == "install", legacy.as_deref()).inspect_err(|e| println!("ERROR {e}"));
     }

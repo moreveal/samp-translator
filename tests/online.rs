@@ -1,0 +1,327 @@
+use super::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener};
+
+fn server(code: u16, response: String) -> (SocketAddr, std::thread::JoinHandle<(String, Value)>) {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, peer) = socket.accept().unwrap();
+        assert!(peer.ip().is_loopback());
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut head).unwrap() > 0 && head.len() < 8192)
+        }
+        let length = head
+            .to_lowercase()
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("content-length: ")
+                    .and_then(|v| v.parse().ok())
+            })
+            .unwrap_or(0);
+        let mut bytes = vec![0; length];
+        reader.read_exact(&mut bytes).unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or_default();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {code} Test\r\nContent-Type: application/json\r\nLocation: http://127.0.0.1:1/leak\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+            response.len(),
+            response
+        );
+        (head, body)
+    });
+    (addr, handle)
+}
+fn fixture(id: usize) -> Profile {
+    let mut p = Profile::preset(id);
+    p.key = "fixture-key".into();
+    p.model = "fixture-model".into();
+    if p.url.is_empty() {
+        p.url = "https://example.invalid/prefix/v1/".into()
+    }
+    p
+}
+fn chat(content: &str) -> Value {
+    json!({"choices":[{"finish_reason":"stop","message":{"content":content}}],"usage":{"total_tokens":71}})
+}
+#[test]
+fn contracts_both_directions() {
+    let paths = [
+        "",
+        "/translate/v2/translate",
+        "/v1/chat/completions",
+        "/chat/completions",
+        "/api/v1/chat/completions",
+        "/v1beta/openai/chat/completions",
+        "/openai/v1/chat/completions",
+        "/prefix/v1/chat/completions",
+        "/v1/chat/completions",
+        "/v1/chat/completions",
+        "/prefix/v1/chat/completions",
+        "/v2/translate",
+        "/v2/translate",
+        "/language/translate/v2",
+        "/prefix/v1/translate",
+    ];
+    for (id, path) in paths.iter().enumerate().skip(1) {
+        for (pair, text, answer) in [("en-ru", "Hello", "Привет"), ("ru-en", "Привет", "Hello")]
+        {
+            let p = fixture(id);
+            let value = match id {
+                1 | 11 | 12 => json!({"translations":[{"text":answer}]}),
+                13 => json!({"data":{"translations":[{"translatedText":answer}]}}),
+                14 => json!({"translatedText":answer}),
+                _ => chat(&json!({"translation":answer}).to_string()),
+            };
+            let (addr, task) = server(200, value.to_string());
+            let reply = Client::new(addr).call(&p, pair, text, false);
+            assert_eq!(reply.status, 2, "{id}");
+            assert_eq!(reply.text, answer);
+            let (h, b) = task.join().unwrap();
+            assert!(h.starts_with(&format!("POST {path} HTTP/1.1")));
+            assert!(!h.lines().next().unwrap().contains("fixture-key"));
+            let (a, z) = pair.split_once('-').unwrap();
+            let auth = match id {
+                1 => "Authorization: Api-Key fixture-key",
+                11 | 12 => "Authorization: DeepL-Auth-Key fixture-key",
+                13 => "X-Goog-Api-Key: fixture-key",
+                14 => "",
+                _ => "Authorization: Bearer fixture-key",
+            };
+            assert!(h.to_lowercase().contains(&auth.to_lowercase()));
+            match id {
+                1 => {
+                    assert_eq!(b["sourceLanguageCode"], a);
+                    assert_eq!(b["targetLanguageCode"], z);
+                    assert_eq!(b["texts"][0], text);
+                    assert_eq!(b["folderId"], "fixture-model")
+                }
+                11 | 12 => {
+                    assert_eq!(b["source_lang"], a.to_uppercase());
+                    assert_eq!(b["target_lang"], z.to_uppercase());
+                    assert_eq!(b["text"][0], text)
+                }
+                13 | 14 => {
+                    assert_eq!(b["source"], a);
+                    assert_eq!(b["target"], z);
+                    assert_eq!(b["q"], text);
+                    if id == 14 {
+                        assert_eq!(b["api_key"], "fixture-key")
+                    }
+                }
+                _ => {
+                    assert_eq!(b["model"], "fixture-model");
+                    assert_eq!(b["messages"][1]["content"], text);
+                    assert_eq!(b["messages"][1]["role"], "user");
+                    assert_eq!(reply.tokens, 71);
+                    assert_eq!(
+                        b[if id == 2 {
+                            "max_completion_tokens"
+                        } else {
+                            "max_tokens"
+                        }],
+                        256
+                    );
+                    if id == 3 {
+                        assert_eq!(b["response_format"]["type"], "json_object")
+                    } else {
+                        let spec = &b["response_format"]["json_schema"];
+                        assert_eq!(spec["strict"], true);
+                        assert_eq!(spec["schema"]["additionalProperties"], false);
+                        assert_eq!(spec["schema"]["required"], json!(["translation"]));
+                    }
+                }
+            }
+        }
+        let (addr, task) = server(401, "{}".into());
+        assert_eq!(
+            Client::new(addr)
+                .call(&fixture(id), "en-ru", "hello", false)
+                .status,
+            4
+        );
+        task.join().unwrap();
+        println!("contract {id}: POST {path} x 2 + authentication error");
+    }
+}
+#[test]
+fn errors_and_no_redirects() {
+    for (code, body, expected) in [
+        (403, "{}", 6),
+        (
+            403,
+            r#"{"error":{"code":"unsupported_country_region_territory"}}"#,
+            5,
+        ),
+        (429, "{}", 9),
+        (429, r#"{"error":{"code":"insufficient_quota"}}"#, 7),
+        (400, "{}", 10),
+        (404, "{}", 8),
+        (500, "{}", 11),
+        (307, "{}", 12),
+        (200, "broken", 12),
+        (200, &"x".repeat(65537), 12),
+    ] {
+        let (addr, task) = server(code, body.into());
+        let r = Client::new(addr).call(&fixture(2), "en-ru", "Hello", false);
+        assert_eq!(r.status, expected);
+        assert!(r.text.is_empty());
+        task.join().unwrap();
+    }
+}
+#[test]
+fn schema_is_closed_and_no_silent_retries() {
+    let mut p = fixture(2);
+    for content in [
+        r#"{"translation":"ok","extra":1}"#,
+        r#"{"translation":"ok","translation":"bad"}"#,
+        "plain",
+        r#"{"translation":null}"#,
+    ] {
+        assert!(decode(&p, &chat(content)).is_none());
+    }
+    let mut v = chat(r#"{"translation":"ok"}"#);
+    v["choices"][0]["finish_reason"] = json!("length");
+    assert!(decode(&p, &v).is_none());
+    v["choices"][0]["finish_reason"] = json!("stop");
+    v["choices"][0]["message"]["refusal"] = json!("no");
+    assert!(decode(&p, &v).is_none());
+    p.format = 2;
+    p.tokens = 32;
+    let b = request(&p, "en-ru", "input", false).unwrap().body;
+    assert!(b.get("response_format").is_none());
+    assert_eq!(b["max_completion_tokens"], 32);
+    assert_eq!(decode(&p, &chat("ok")).unwrap(), "ok");
+    p.tokens = 4097;
+    assert!(!p.valid());
+}
+#[test]
+fn probe_has_no_text_or_generation() {
+    let (addr, task) = server(405, "".into());
+    assert_eq!(
+        Client::new(addr)
+            .call(&fixture(5), "en-ru", "secret", true)
+            .status,
+        1
+    );
+    let (h, b) = task.join().unwrap();
+    assert!(h.starts_with("GET /v1beta/openai/models "));
+    assert!(b.is_null());
+    assert!(!h.contains("secret"));
+    let mut p = fixture(10);
+    for bad in [
+        "http://example.invalid",
+        "https://user@example.invalid",
+        "https://example.invalid/?key=xx",
+        "file:///tmp",
+    ] {
+        p.url = bad.into();
+        assert!(request(&p, "en-ru", "input", false).is_err())
+    }
+}
+#[test]
+fn model_picker_validates_ids() {
+    let (addr, task) = server(
+        200,
+        json!({"data":[{"id":"small"},{"id":"small"},{"id":"red##injected"},{"id":"large"}]})
+            .to_string(),
+    );
+    let r = Client::new(addr).call(&fixture(2), "en-ru", "", true);
+    assert_eq!(r.models, ["large", "small"]);
+    let (head, body) = task.join().unwrap();
+    assert!(head.starts_with("GET /v1/models "));
+    assert!(body.is_null());
+}
+#[test]
+fn local_dns_tls_timeout_and_disconnect() {
+    let mut client = Client::new("127.0.0.1:1".parse().unwrap());
+    client.agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .resolver(|_: &str| Err(std::io::Error::other("fixture DNS failure")))
+        .build();
+    assert_eq!(client.call(&fixture(2), "en-ru", "", true).status, 13);
+    for failure in ["timeout", "disconnect", "tls"] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = Client::new(listener.local_addr().unwrap());
+        client.tls = failure == "tls";
+        let task = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            if failure == "timeout" {
+                std::thread::sleep(Duration::from_millis(3300));
+            }
+            if failure == "tls" {
+                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            }
+        });
+        let r = client.call(&fixture(2), "en-ru", "", true);
+        assert_eq!(r.status, 13, "{failure}");
+        if failure == "timeout" {
+            assert!((2700..=4200).contains(&r.ms))
+        }
+        task.join().unwrap();
+    }
+}
+
+#[test]
+fn yandex_free_legacy_contract() {
+    let p = Profile::preset(16);
+    for (pair, text, answer) in [
+        (
+            "en-ru",
+            "Where is the train station?",
+            "Где находится железнодорожная станция?",
+        ),
+        (
+            "ru-en",
+            "Где находится вокзал?",
+            "Where is the train station?",
+        ),
+    ] {
+        let req = request(&p, pair, text, false).unwrap();
+        let u = url::Url::parse(&req.url).unwrap();
+        let q: std::collections::HashMap<_, _> = u.query_pairs().collect();
+        assert_eq!(u.path(), "/api/v1/tr.json/translate");
+        assert_eq!(q["srv"], "ios");
+        assert_eq!(q["lang"], pair);
+        assert_eq!(q["ucid"], "9676696D-0B56-4F13-B4D5-4A3DA2A3344D");
+        assert_eq!(q["sid"], "1A5A10A952AB4A3B82533F44B87EE696");
+        assert_eq!(q["id"], "1A5A10A952AB4A3B82533F44B87EE696-0-0");
+        assert!(req.auth.is_none());
+        assert_eq!(
+            decode(&p, &json!({"code":200,"text":[answer]})).as_deref(),
+            Some(answer)
+        );
+        assert!(decode(&p, &json!({"code":403,"text":[answer]})).is_none());
+    }
+    assert!(
+        request(&p, "en-ru", "", true)
+            .unwrap()
+            .url
+            .contains("/getLangs?")
+    );
+}
+
+#[test]
+fn availability_is_keyless_head_for_every_provider() {
+    for id in (1..17).filter(|id| *id != 15) {
+        let p = if id == 16 {
+            Profile::preset(16)
+        } else {
+            fixture(id)
+        };
+        let (addr, task) = server(401, "".into());
+        let reply = Client::new(addr).ping(&p);
+        assert_eq!(reply.status, 1);
+        assert!(reply.text.is_empty() && reply.tokens == 0);
+        let (head, body) = task.join().unwrap();
+        assert!(head.starts_with("HEAD / HTTP/1.1"));
+        assert!(!head.to_lowercase().contains("authorization"));
+        assert!(!head.contains("fixture-key"));
+        assert!(body.is_null());
+    }
+}

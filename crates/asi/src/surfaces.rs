@@ -97,6 +97,7 @@ struct Queue {
     foreground_due: bool,
     ready_order: VecDeque<(Surface, Arc<[u8]>)>,
     outgoing: Option<String>,
+    outgoing_path:u8,
     reply: Option<String>,
     preview: Option<String>,
 }
@@ -487,7 +488,14 @@ fn local_page() -> Option<Page> {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn outgoing(text: *const u8, n: u32) -> bool {
+unsafe extern "C" fn outgoing_route(text:*const u8,n:u32,dialog:bool)->bool{
+ unsafe{enqueue_outgoing(text,n,dialog)}
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn outgoing(text:*const u8,n:u32)->bool{
+ unsafe{enqueue_outgoing(text,n,false)}
+}
+unsafe fn enqueue_outgoing(text:*const u8,n:u32,dialog:bool)->bool{
     if text.is_null() || n == 0 || n > 1024 {
         return false;
     }
@@ -505,6 +513,7 @@ unsafe extern "C" fn outgoing(text: *const u8, n: u32) -> bool {
         return false;
     };
     q.revision = DRAFT.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    q.outgoing_path=if dialog{128}else{64};
     q.outgoing = Some(value.to_string());
     q.reply = None;
     q.preview = None;
@@ -588,11 +597,11 @@ pub fn tick(
         return;
     };
     if reverse.as_ref().is_some_and(|r| {
-        !r.service.shared && r.service.ready && r.last.elapsed() > Duration::from_secs(30)
+        r.service.remote.is_none() && !r.service.shared && r.service.ready && r.last.elapsed() > Duration::from_secs(30)
     }) {
         *reverse = None;
     }
-    let (draft, task, revision, epoch) = {
+    let (draft, task, revision, epoch,path) = {
         let Ok(mut q) = QUEUE.lock() else {
             return;
         };
@@ -611,7 +620,7 @@ pub fn tick(
             }
             q.front_work()
         });
-        (q.outgoing.clone(), task, q.revision, translation_epoch())
+        (q.outgoing.clone(), task, q.revision, translation_epoch(),q.outgoing_path)
     };
     if draft.is_none() && reverse.as_mut().is_some_and(|r| !r.service.poll()) {
         *reverse = None;
@@ -619,7 +628,7 @@ pub fn tick(
     if let Some(value) = draft {
         let mut partial = String::new();
         let answer = (|| {
-            if reverse.is_none() && !svc.shared {
+            if reverse.is_none() && !svc.shared && !crate::online::outgoing_enabled() {
                 *reverse = Reverse::start(root, mode, svc.beam_search);
             }
             let Some(rev) = reverse.as_mut() else {
@@ -631,7 +640,7 @@ pub fn tick(
                 return Some(String::new());
             }
             let doc = Document::new(value.as_bytes(), Page::Utf8, &[]).ok()?;
-            let result = match render(&doc, &mut rev.service, 0, true) {
+            let result = match render(&doc, &mut rev.service, path, true) {
                 Output::Pending => return None,
                 Output::Preview(v) => {
                     partial = v;
@@ -2103,6 +2112,23 @@ pub(crate) mod tests {
         configure(0, 0);
     }
 
+    #[test]
+    fn outgoing_path_is_bound_to_the_accepted_revision(){
+        let _lock=FIXTURE.lock().unwrap();
+        configure(768,3);
+        unsafe{
+            assert!(outgoing_route(b"Hello".as_ptr(),5,false));
+            let revision=QUEUE.lock().unwrap().revision;
+            assert_eq!(QUEUE.lock().unwrap().outgoing_path,64);
+            assert!(!outgoing_route(b"/help".as_ptr(),5,true));
+            assert_eq!(QUEUE.lock().unwrap().outgoing_path,64);
+            assert_eq!(QUEUE.lock().unwrap().revision,revision);
+            assert!(outgoing_route(b"Reply".as_ptr(),5,true));
+            assert_eq!(QUEUE.lock().unwrap().outgoing_path,128);
+            assert_ne!(QUEUE.lock().unwrap().revision,revision);
+        }
+        configure(0,3);
+    }
     #[test]
     fn opt_in_and_input_validation() {
         let _lock = FIXTURE.lock().unwrap();
