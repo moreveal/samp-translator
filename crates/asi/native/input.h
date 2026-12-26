@@ -10,6 +10,9 @@ struct DraftHint {
     bool canEdit = true, canSubmit = true;
 };
 inline DraftHint hint;
+enum class ReplyStatus { Idle, Translating, Sent, Cancelled, Failed };
+inline thread_local ReplyStatus replyStatus = ReplyStatus::Idle;
+inline thread_local ULONGLONG replySince = 0;
 void updateDraft(const Frame &, bool, bool);
 void editDraft();
 void *inputCallback(unsigned);

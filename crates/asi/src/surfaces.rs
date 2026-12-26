@@ -66,6 +66,10 @@ impl Surface {
 // Clearing the editor must never wait for the worker queue.
 static DRAFT: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
+extern "C" fn draft_revision() -> u32 {
+    DRAFT.load(Ordering::Acquire)
+}
+#[unsafe(no_mangle)]
 extern "C" fn cancel_draft() {
     DRAFT.fetch_add(1, Ordering::AcqRel);
 }
@@ -2040,6 +2044,24 @@ pub(crate) mod tests {
         assert_eq!(&out[..5], b"Gare\0");
         configure(0, 0);
         assert_eq!(lookup(&mut out), 0);
+    }
+
+    #[test]
+    fn closed_dialog_waits_for_a_slow_final_reply_and_sends_once() {
+        unsafe extern "C" {
+            fn st_check_delayed_reply(step: u32) -> bool;
+        }
+        let _lock = FIXTURE.lock().unwrap();
+        configure(512, 3);
+        assert!(unsafe { st_check_delayed_reply(0) });
+        QUEUE.lock().unwrap().preview = Some("partial".to_owned());
+        std::thread::sleep(Duration::from_millis(2050));
+        assert!(unsafe { st_check_delayed_reply(1) });
+        QUEUE.lock().unwrap().reply = Some("final".to_owned());
+        assert!(unsafe { st_check_delayed_reply(2) });
+        assert!(unsafe { st_check_delayed_reply(3) });
+        invalidate_translations();
+        configure(0, 0);
     }
 
     #[test]

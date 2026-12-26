@@ -60,17 +60,28 @@ struct PendingReply {
     char channel;
     bool timestamp;
     char header[6];
-    ULONGLONG deadline;
+    unsigned revision;
     char source[513];
     unsigned length;
-    bool queued;
+    bool queued, closed;
 };
 thread_local PendingReply pending;
-void cancelPendingReply() {
+extern "C" unsigned draft_revision();
+void replyNotice(ReplyStatus status) {
+    replyStatus = status;
+    replySince = GetTickCount64();
+}
+void clearPendingReply() {
     if (pending.client) {
-        if (pending.queued)
+        if (pending.queued && pending.revision == draft_revision())
             cancel_draft();
         pending = {};
+    }
+}
+void cancelPendingReply() {
+    if (pending.client) {
+        clearPendingReply();
+        replyNotice(ReplyStatus::Cancelled);
     }
 }
 bool currentClient(void *client) {
@@ -88,10 +99,17 @@ bool inputDialog(void *d, const char *header) {
 bool replyPacket(void *d, const RpcStream &stream) {
     return d && get<int>(d, 44) == 1 && packetSize(stream, 6) && inputDialog(d, stream.data);
 }
-bool sameReply(const PendingReply &p, const Frame &f, void *d, ULONGLONG now) {
-    return (f.flags & (512 | 16)) == 512 && p.epoch == translation_epoch() &&
-        p.profile == f.profile && p.page == f.page && p.mode == f.mode &&
-        d == p.dialog && inputDialog(d, p.header) && now <= p.deadline;
+// The packet owns its ID and button after admission. A closed custom
+// editor may clear all of CDialog before the next render pass.
+bool replyStillValid(PendingReply &p, const Frame &f, void *d) {
+    if ((f.flags & (512 | 16)) != 512 || p.profile != f.profile || p.page != f.page ||
+        p.mode != f.mode || p.epoch != translation_epoch())
+        return false;
+    if (!d || !get<int>(d, 40)) {
+        p.closed = true;
+        return true;
+    }
+    return !p.closed && d == p.dialog && inputDialog(d, p.header);
 }
 enum class ReplyAction { Wait, Send, Cancel };
 ReplyAction finishReply(const PendingReply &p, int result, const char *text, RpcStream &translated) {
@@ -103,31 +121,50 @@ ReplyAction finishReply(const PendingReply &p, int result, const char *text, Rpc
     composeRpc(translated, p.header, 6, bytes);
     return ReplyAction::Send;
 }
-bool pumpReply(const Frame &f, bool enabled) {
+void queueReply(PendingReply &p) {
+    p.queued = outgoing(p.source, p.length);
+    if (p.queued)
+        p.revision = draft_revision();
+}
+bool advanceReply(const Frame &f, bool enabled, void *d, bool connected, Rpc send) {
     if (!pending.client)
         return false;
-    auto d = get<void *>(inputBase, api.dialog);
-    if (!enabled || !currentClient(pending.client) || !sameReply(pending, f, d, GetTickCount64())) {
+    if (!enabled || !connected || !replyStillValid(pending, f, d) ||
+        (pending.queued && pending.revision != draft_revision())) {
         cancelPendingReply();
         return false;
     }
+    // A cold reverse worker can take longer than the editor Enter window.
+    // Wait for its own completion or failure, keeping the captured revision.
     if (!pending.queued) {
-        pending.queued = outgoing(pending.source, pending.length);
+        queueReply(pending);
         if (!pending.queued)
             return true;
     }
     char text[4096]{};
     RpcStream translated;
-    auto action = finishReply(pending, outgoing_result(text, sizeof text), text, translated);
+    int result = outgoing_result(text, sizeof text);
+    auto action = finishReply(pending, result, text, translated);
     if (action == ReplyAction::Wait)
         return true;
     auto p = pending;
-    cancelPendingReply();
-    if (action == ReplyAction::Send && p.epoch == translation_epoch()) {
-        int id = 62;
-        rpcOriginal(p.client, &id, &translated, p.priority, p.reliability, p.channel, p.timestamp);
+    if (p.epoch != translation_epoch() || p.revision != draft_revision()) {
+        cancelPendingReply();
+        return false;
     }
+    clearPendingReply();
+    if (action == ReplyAction::Cancel) {
+        replyNotice(ReplyStatus::Failed);
+        return false;
+    }
+    int id = 62;
+    bool accepted = send(p.client, &id, &translated, p.priority, p.reliability, p.channel, p.timestamp);
+    replyNotice(accepted ? ReplyStatus::Sent : ReplyStatus::Failed);
     return false;
+}
+bool pumpReply(const Frame &f, bool enabled) {
+    return pending.client && advanceReply(f, enabled, get<void *>(inputBase, api.dialog),
+                                          currentClient(pending.client), rpcOriginal);
 }
 bool __fastcall outgoingRpc(void *client, void *, int *id, RpcStream *stream,
                             int priority, int reliability, char channel, bool timestamp) {
@@ -142,7 +179,9 @@ bool __fastcall outgoingRpc(void *client, void *, int *id, RpcStream *stream,
             return forward(stream);
         return submitting->epoch == translation_epoch() && forward(&translated);
     }
-    if (*id != 62 || GetCurrentThreadId() != rpcThread || !inputBase)
+    if (*id != 62)
+        return forward(stream);
+    if (GetCurrentThreadId() != rpcThread || !inputBase)
         return forward(stream);
     cancelPendingReply();
     auto f = current();
@@ -157,10 +196,12 @@ bool __fastcall outgoingRpc(void *client, void *, int *id, RpcStream *stream,
     clear();
     auto epoch = translation_epoch();
     pending = {client, d, epoch, f->profile, f->page, f->mode, priority, reliability,
-               channel, timestamp, {}, GetTickCount64() + 1800};
+               channel, timestamp};
+    pending.closed = !get<int>(d, 40);
     memcpy(pending.header, stream->data, 6);
     memcpy(pending.source, raw, n);
     pending.length = n;
-    pending.queued = outgoing(raw, n);
+    queueReply(pending);
+    replyNotice(ReplyStatus::Translating);
     return true;
 }

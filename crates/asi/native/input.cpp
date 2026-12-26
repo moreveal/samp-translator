@@ -631,6 +631,51 @@ void bindChatKeys(HWND hwnd) {
 }
 // Exercise the real window chain in the isolated test process. The owner
 // selects its decoder at message time, just like a hosted chat editor.
+// Exercise the real queue and packet builder with a local receiver.
+namespace {
+struct ReplyFixture {
+    unsigned owner[16]{};
+    unsigned calls = 0;
+    bool valid = false;
+};
+thread_local ReplyFixture receiver;
+bool __fastcall captureReply(void *client, void *, int *id, RpcStream *stream,
+                             int priority, int reliability, char channel, bool timestamp) {
+    ++receiver.calls;
+    const char expected[] = {7, 0, 1, -1, -1, 5, 'f', 'i', 'n', 'a', 'l'};
+    receiver.valid = client == &receiver && *id == 62 && stream->bits == sizeof(expected) * 8 &&
+                     !memcmp(stream->data, expected, sizeof expected) && priority == 1 &&
+                     reliability == 9 && channel == 0 && !timestamp;
+    return receiver.valid;
+}
+}
+extern "C" bool st_check_delayed_reply(unsigned step) {
+    Frame frame;
+    frame.mode = 1;
+    frame.flags = 512;
+    frame.page = 3;
+    if (!step) {
+        receiver = {};
+        receiver.owner[10] = 1;
+        receiver.owner[11] = 1;
+        receiver.owner[12] = 7;
+        pending = {&receiver, receiver.owner, translation_epoch(), frame.profile, frame.page,
+                   frame.mode, 1, 9, 0, false, {7, 0, 1, -1, -1, 6}};
+        memcpy(pending.source, "source", 6);
+        pending.length = 6;
+        queueReply(pending);
+    }
+    if (step == 1) {
+        receiver.owner[10] = 0;
+        receiver.owner[11] = 0;
+        receiver.owner[12] = ~0u;
+    }
+    void *dialog = step >= 2 ? nullptr : receiver.owner;
+    bool waiting = advanceReply(frame, true, dialog, true, reinterpret_cast<Rpc>(captureReply));
+    if (step < 2)
+        return waiting && receiver.calls == 0;
+    return !waiting && !pending.client && receiver.calls == 1 && receiver.valid;
+}
 extern "C" bool st_check_rpc() {
     Submit sub{};
     sub.packet = true;
@@ -668,21 +713,24 @@ extern "C" bool st_check_rpc() {
     PendingReply reply{};
     reply.dialog = owner;
     reply.mode = 1;
-    reply.deadline = 1800;
     reply.epoch = translation_epoch();
     memcpy(reply.header, header, 6);
-    if (!sameReply(reply, frame, owner, 1700) || sameReply(reply, frame, owner, 1801) ||
+    if (!replyStillValid(reply, frame, owner) ||
         finishReply(reply, 2, "partial", out) != ReplyAction::Wait ||
         finishReply(reply, 1, "/help", out) != ReplyAction::Cancel ||
         finishReply(reply, 1, "final", out) != ReplyAction::Send ||
         out.bits != 88 || memcmp(out.data, header, 6) || memcmp(out.data + 6, "final", 5))
         return false;
     ++frame.profile;
-    if (sameReply(reply, frame, owner, 1700))
+    if (replyStillValid(reply, frame, owner))
         return false;
     --frame.profile;
+    owner[10] = 1;
+    if (replyStillValid(reply, frame, owner))
+        return false;
+    reply.closed = false;
     ++owner[12];
-    if (replyPacket(owner, in) || sameReply(reply, frame, owner, 1700))
+    if (replyPacket(owner, in) || replyStillValid(reply, frame, owner))
         return false;
     in.data[2] = 0;
     if (replaceRpc(sub, 62, in, out))

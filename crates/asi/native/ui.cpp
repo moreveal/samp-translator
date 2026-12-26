@@ -1128,7 +1128,10 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     editButton = {};
     const bool showRoom = !demo && !hit && (f.flags & 32) && !(f.flags & 16) &&
                           !roomHover.item.original.empty() && !(GetAsyncKeyState(VK_RBUTTON) & 0x8000);
-    if (!demo && !hit && !menu && !hint.state && !showRoom)
+    const bool showReply = !demo && !menu && replyStatus != ReplyStatus::Idle &&
+        (replyStatus == ReplyStatus::Translating || GetTickCount64() - replySince <
+            (replyStatus == ReplyStatus::Sent ? 1300u : 4500u));
+    if (!demo && !hit && !menu && !hint.state && !showRoom && !showReply)
         return false;
     D3DVIEWPORT9 vp{};
     D3DDEVICE_CREATION_PARAMETERS cp{};
@@ -1304,6 +1307,21 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         auto r = roomHover.bounds;
         tooltip({{LONG(r.left / scale), LONG(r.top / scale), LONG(r.right / scale), LONG(r.bottom / scale)}, 0},
                 roomHover.item);
+    }
+    if (showReply) {
+        const char *label = replyStatus == ReplyStatus::Translating
+            ? tr("Перевожу ответ…", "Translating reply…", "Перекладаю відповідь…")
+            : replyStatus == ReplyStatus::Sent
+            ? tr("Ответ отправлен", "Reply sent", "Відповідь надіслано")
+            : replyStatus == ReplyStatus::Cancelled
+            ? tr("Отправка ответа отменена", "Reply cancelled", "Надсилання відповіді скасовано")
+            : tr("Ответ не отправлен. Повторите ввод.", "Reply failed. Enter it again.", "Відповідь не надіслано. Введіть ще раз.");
+        float wrap = io.DisplaySize.x - 48.f;
+        auto size = CalcTextSize(label, nullptr, false, wrap);
+        float left = (io.DisplaySize.x - size.x) * .5f;
+        auto draw = GetForegroundDrawList();
+        draw->AddRectFilled({left - 12, 16}, {left + size.x + 12, 32 + size.y}, IM_COL32(29, 22, 43, 242), 7);
+        draw->AddText(GetFont(), GetFontSize(), {left, 24}, IM_COL32(239, 230, 255, 255), label, nullptr, wrap);
     }
     if (check == 6 || check == 11) {
         panel = false;
