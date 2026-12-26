@@ -1,6 +1,8 @@
 //! Presentation state for GTA display fields. The caller owns native drawing,
 //! selection, timing and geometry. Workers receive only immutable snapshots.
-use crate::glyphs::{Candidate, Decoded, Profile, Reading, Surface, decode};
+use crate::glyphs::{
+    Candidate, Decoded, FontSession, Profile, Reading, Surface, decode, decode_with_fonts,
+};
 use crate::{Document, Error, Kind, Page};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
@@ -78,6 +80,24 @@ impl Display {
         snapshot: Snapshot<'_>,
         decide: impl FnMut(Candidate<'_>) -> Reading,
     ) -> Result<Option<Request>, Error> {
+        self.replace_inner(snapshot, decide, None)
+    }
+
+    pub fn replace_russian(
+        &mut self,
+        mut snapshot: Snapshot<'_>,
+        fonts: &mut FontSession,
+    ) -> Result<Option<Request>, Error> {
+        snapshot.profile = Some(fonts.fallback());
+        self.replace_inner(snapshot, |c| c.russian_reading(), Some(fonts))
+    }
+
+    fn replace_inner(
+        &mut self,
+        snapshot: Snapshot<'_>,
+        decide: impl FnMut(Candidate<'_>) -> Reading,
+        fonts: Option<&mut FontSession>,
+    ) -> Result<Option<Request>, Error> {
         let Snapshot {
             field,
             surface,
@@ -108,7 +128,7 @@ impl Display {
             ) => {}
             _ => return Ok(None),
         }
-        let Some(decoded) = decode(surface, raw, page, profile, decide)? else {
+        let Some(decoded) = decode_with_fonts(surface, raw, page, profile, decide, fonts)? else {
             return Ok(None);
         };
         let source = Arc::new(decoded);

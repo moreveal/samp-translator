@@ -213,6 +213,79 @@ fn pears_reorder_replace_and_reopen() {
 
 #[test]
 #[ignore = "requires installed offline ru-en model"]
+fn gta_whole_label_replay() {
+    use samp_text::{
+        glyphs::{FontSession, SAN_LTD, Surface, encode_native},
+        presentation::{Display, Field, Snapshot},
+    };
+    let _guard = MODEL_FIXTURE.lock().unwrap();
+    let mut service = cpu("ru-en");
+    let mut display = Display::default();
+    let mut fonts = FontSession::default();
+    for (i, label) in ["ПОСЛЕДНЕЕ МЕСТО", "ОРГАНИ3АЦИЯ", "ЖИЛЬЕ", "СЕМЬЯ"].iter().enumerate() {
+        let raw: Vec<_> = label.chars().map(|c| {
+            SAN_LTD.letters.chars().position(|v| v == c)
+                .map_or_else(|| u8::try_from(c).unwrap(), |index| SAN_LTD.codes[index])
+        }).collect();
+        let view = display.replace_russian(Snapshot {
+            surface: Surface::TextDraw { font: 1 },
+            field: Field::Global(i as u16),
+            raw: &raw,
+            page: Page::Cp1251,
+            profile: None,
+            until: None,
+        }, &mut fonts).unwrap().unwrap();
+        let doc = view.document();
+        assert_eq!(doc.text(), label.replace('3', "З"));
+        let result = finish(&mut service, 16, doc);
+        assert!(service.cache.contains_key(doc.text()));
+        let translated = encode_native(doc, &result, None, 800).unwrap();
+        assert!(translated.is_ascii() && translated != raw);
+    }
+}
+
+#[test]
+#[ignore = "requires installed offline ru-en model"]
+fn gta_shared_digit_reaches_model_as_one_word() {
+    use samp_text::{
+        glyphs::{FontSession, Surface, encode_native},
+        presentation::{Display, Field, Snapshot},
+    };
+    let mut fonts = FontSession::default();
+    let mut display = Display::default();
+    let _guard = MODEL_FIXTURE.lock().unwrap();
+    let mut service = cpu("ru-en");
+    for (raw, word) in [
+        (b"OP\x82AH\x853A\x89\x85\x95 33".as_slice(), "ОРГАНИЗАЦИЯ"),
+        (b"\x8cO\x87Y4EH\x85E 33", "ПОЛУЧЕНИЕ"),
+        (b"\x8b\x916\x85PA\x86\x8fE 33", "ВЫБИРАЙТЕ"),
+        (b"3AKP\x91\x8f\x92 33", "ЗАКРЫТЬ"),
+        (b"K\x87\x944 33", "КЛЮЧ"),
+        (b"6AHK 33", "БАНК"),
+        (b"3A\x83A4A 33", "ЗАДАЧА"),
+    ] {
+        let view = display.replace_russian(Snapshot {
+            surface: Surface::TextDraw { font: 1 },
+            field: Field::Global(1),
+            raw,
+            page: Page::Cp1251,
+            profile: None,
+            until: None,
+        }, &mut fonts).unwrap().unwrap();
+        let doc = view.document();
+        assert_eq!(doc.text(), format!("{word} 33"));
+        let result = finish(&mut service, 16, doc);
+        assert!(service.cache.contains_key(word));
+        let encoded = encode_native(doc, &result, None, 800).unwrap();
+        assert!(encoded.ends_with(b" 33"));
+        if word == "ОРГАНИЗАЦИЯ" {
+            assert_eq!(encoded, b"ORGANIZATION 33");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires installed offline ru-en model"]
 fn gta_fields_reuse_the_worker_and_reject_obsolete_readings() {
     use samp_text::{
         glyphs::{ONE_C, Profile, Reading, SAN_LTD, Surface},

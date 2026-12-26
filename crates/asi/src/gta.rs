@@ -9,7 +9,7 @@ use crate::{
 };
 use samp_text::{
     Page,
-    glyphs::{Profile, Surface, encode_native},
+    glyphs::{FontSession, SAN_LTD, Surface, encode_native},
     presentation::{Display, Field, Snapshot},
 };
 use std::{
@@ -114,6 +114,16 @@ impl Draws {
             },
         );
         None
+    }
+
+    fn redecode(&mut self) {
+        self.waiting.clear();
+        for live in self.fields.values_mut() {
+            live.result = None;
+            live.retry = None;
+            self.waiting.push_back(live.source.clone());
+        }
+        self.waiting.make_contiguous().sort_by_key(|s| (s.until.is_none(), s.until));
     }
 
     fn next(&mut self, now: Instant) -> Option<Arc<Source>> {
@@ -230,11 +240,18 @@ pub(crate) fn replacement(
 
 #[derive(Default)]
 pub struct Worker {
+    fonts: FontSession,
     active: Option<(Arc<Source>, samp_text::presentation::Request)>,
     display: Display,
 }
 
 impl Worker {
+    // Translation settings and backend changes do not change the server font.
+    pub fn reset_translation(&mut self) {
+        self.active = None;
+        self.display.clear();
+    }
+
     pub fn tick(
         &mut self,
         page: Page,
@@ -274,11 +291,24 @@ impl Worker {
                 field: source.field,
                 surface: source.surface,
                 raw: &source.raw,
-                profile: Profile::select(russian, None),
+                profile: None,
                 page,
                 until: source.until,
             };
-            let Ok(Some(request)) = self.display.replace(input, |c| c.russian_reading()) else {
+            let before = self.fonts.state();
+            let request = if russian {
+                self.display.replace_russian(input, &mut self.fonts)
+            } else {
+                self.display.replace(input, |c| c.russian_reading())
+            };
+            if before != self.fonts.state() {
+                // Retry from original bytes, including previously skipped fields.
+                if let Ok(mut draws) = DRAWS.lock() {
+                    draws.redecode();
+                }
+                return;
+            }
+            let Ok(Some(request)) = request else {
                 return finish(None);
             };
             if russian && request.document().text().is_ascii() {
@@ -310,10 +340,13 @@ impl Worker {
         if !self.display.complete(request, text, now) {
             return finish(None);
         }
+        // The native GTA font uses display slots independently of the
+        // server page and of any input profile learned for that connection.
+        let output = MODES[mode].0.ends_with("-ru").then_some(SAN_LTD);
         let bytes = self
             .display
             .replacement(source.field, now, |_| true)
-            .and_then(|s| encode_native(doc, s, None, 800).ok());
+            .and_then(|s| encode_native(doc, s, output, 800).ok());
         finish(bytes);
         self.active = None;
     }
@@ -324,7 +357,6 @@ use std::ffi::c_void;
 unsafe extern "C" {
     fn st_gta_pool() -> *mut c_void;
     fn st_gta_print() -> *mut c_void;
-    static mut gta_advance: *mut c_void;
     static mut gta_expand: *mut c_void;
     static mut gta_pool_original: *mut c_void;
     static mut gta_print_original: *mut c_void;
@@ -358,7 +390,6 @@ fn layout(base: usize) -> Result<(), &'static str> {
     }
     if copy::<7>(base + 0xb2bf0) != Some([0x83, 0xb9, 0xa3, 9, 0, 0, 0xff])
         || copy::<6>(base + 0xb2939) != Some([0x8d, 0xbe, 0x21, 3, 0, 0])
-        || copy::<7>(base + 0xb2a5c) != Some([0x0f, 0xb6, 0x8e, 0x7e, 9, 0, 0])
         || copy::<6>(base + 0xb2a9a) != Some([0x8b, 0x96, 0x87, 9, 0, 0])
         || copy::<6>(base + 0xb2abc) != Some([0x8a, 0x86, 0xc0, 9, 0, 0])
     {
@@ -385,28 +416,16 @@ pub(crate) fn calls(at: usize, target: usize) -> bool {
     })
 }
 
-// Only use the character advance called by this renderer's width routine.
-// Follow PrintString -> ProcessCurrentString -> GetStringWidth -> GetCharacterSize.
-// The key resolver is independent of the font metrics.
-pub(crate) fn font_interfaces(base: usize) -> (usize, usize) {
+fn key_resolver(base: usize) -> *mut c_void {
     use crate::client::copy;
-    let advance = if calls(0x71a2a5, 0x71a0e0)
-        && calls(0x71a1c7, 0x719750)
-        && copy::<4>(0x719750) == Some([0x8a, 0x44, 0x24, 4])
-    {
-        0x719750
-    } else {
-        0
-    };
-    let expand = if calls(base + 0xb2aca, base + 0x9f840)
+    if calls(base + 0xb2aca, base + 0x9f840)
         && copy::<7>(base + 0x9f840) == Some([0xb8, 0x60, 0xe1, 0x69, 0, 0xff, 0xe0])
         && copy::<4>(0x69e160) == Some([0x8b, 0x54, 0x24, 4])
     {
-        base + 0x9f840
+        (base + 0x9f840) as *mut c_void
     } else {
-        0
-    };
-    (advance, expand)
+        std::ptr::null_mut()
+    }
 }
 
 pub unsafe fn install(base: usize) -> &'static str {
@@ -423,16 +442,7 @@ pub unsafe fn install(base: usize) -> &'static str {
             let _ = MinHook::remove_hook(pool);
             return "TextDraw unavailable: font bridge already owned\n";
         };
-        let (advance, expand) = font_interfaces(base);
-        gta_advance = if crate::client::copy::<5>(base + PRINT + 12)
-            == Some([0xb8, 0, 0xa7, 0x71, 0])
-            && calls(0x71a802, 0x71a220)
-        {
-            advance as *mut c_void
-        } else {
-            std::ptr::null_mut()
-        };
-        gta_expand = expand as *mut c_void;
+        gta_expand = key_resolver(base);
         gta_pool_original = draw;
         gta_print_original = font;
         if MinHook::enable_hook(print).is_err() || MinHook::enable_hook(pool).is_err() {
@@ -442,11 +452,10 @@ pub unsafe fn install(base: usize) -> &'static str {
         }
     }
     crate::native::screen_text_available();
-    match unsafe { (gta_advance.is_null(), gta_expand.is_null()) } {
-        (false, false) => "TextDraw: scoped font bridge active with metrics and bindings\n",
-        (true, false) => "TextDraw: active, proportional font ABI unavailable\n",
-        (false, true) => "TextDraw: active, control key ABI unavailable\n",
-        _ => "TextDraw: active, proportional font and control key ABIs unavailable\n",
+    if unsafe { gta_expand.is_null() } {
+        "TextDraw: active, control key ABI unavailable\n"
+    } else {
+        "TextDraw: scoped font bridge active with bindings\n"
     }
 }
 
@@ -469,6 +478,24 @@ pub fn check_layout(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn font_change_replays_original_fields_without_extending_deadlines() {
+        let mut draws = Draws::default();
+        let now = Instant::now();
+        let end = now + Duration::from_millis(100);
+        let id = Field::Global(2);
+        let surface = Surface::TextDraw { font: 1 };
+        draws.observe(id, surface, b"6AHK", 1, now, None);
+        let first = draws.next(now).unwrap();
+        draws.finish(&first, Some(b"old".to_vec()));
+        draws.observe(Field::GameText(1), Surface::GameText, b"hud", 1, now, Some(end));
+        draws.redecode();
+        assert_eq!(draws.next(now).unwrap().until, Some(end));
+        assert!(draws.observe(id, surface, b"6AHK", 2, end, None).is_none());
+        assert_eq!(draws.next(end).unwrap().raw.as_ref(), b"6AHK");
+        assert_eq!(draws.waiting.len(), 1);
+    }
+
     #[test]
     fn route_cooldown_does_not_block_other_fields_or_revive_expired_hud() {
         let mut draws = Draws::default();
@@ -551,7 +578,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed offline ru-en, ko-en, en-ru and en-ko models"]
-    fn stock_textdraw_keeps_original_when_utf8_translation_has_no_native_glyphs() {
+    fn native_textdraw_uses_sanltd_for_russian_and_rejects_unsupported_scripts() {
         let _model = crate::service::MODEL_FIXTURE.lock().unwrap();
         let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
         let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
@@ -588,7 +615,11 @@ mod tests {
                 assert_eq!(service.revision, 1);
                 // This is the actual byte-buffer handoff used by printGta.
                 // A rejected replacement must leave every output byte alone.
-                if expected.is_ascii() {
+                if pair == "en-ru" {
+                    assert!(draw(frame, &mut out));
+                    let slots = b"~g~A \x99\x9ae \x9be a\xaapo\xa3op\xa6?~w~\0";
+                    assert_eq!(&out[..slots.len()], slots);
+                } else if expected.is_ascii() {
                     assert!(draw(frame, &mut out));
                     assert_eq!(&out[..translated.len()], translated.as_bytes());
                     assert_eq!(out[translated.len()], 0);

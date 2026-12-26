@@ -2,7 +2,7 @@
 //! animation and clock. Measure and draw through the same active font callback.
 use crate::{
     client::copy,
-    gta::{calls, font_interfaces, replacement},
+    gta::{calls, replacement},
     surfaces::translation_epoch,
 };
 use minhook::MinHook;
@@ -289,7 +289,15 @@ pub unsafe fn install(base: usize) -> &'static str {
     let Some(slot) = source_slot(base) else {
         return "GameText unavailable: R3 display ABI mismatch\n";
     };
-    let (advance, _) = font_interfaces(base);
+    // Only the HUD checks advances from its own string width routine.
+    let advance = if calls(0x71a2a5, 0x71a0e0)
+        && calls(0x71a1c7, 0x719750)
+        && copy::<4>(0x719750) == Some([0x8a, 0x44, 0x24, 4])
+    {
+        0x719750
+    } else {
+        0
+    };
     let Some(path) = font_path(
         copy(PROCESS),
         copy(PRINT),

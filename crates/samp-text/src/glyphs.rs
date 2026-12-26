@@ -2,6 +2,10 @@
 //! Profile data adapted from ziggi/rustext (MIT, Sergei Marochkin, 2016).
 //! See docs/glyphs.md for the pinned source, attribution and license.
 
+mod recognition;
+mod rustext;
+pub use recognition::FontSession;
+
 use crate::{Document, Error, Kind, Page, Span, parse};
 use std::ops::Range;
 
@@ -17,22 +21,12 @@ const LETTERS: &str = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪ�
 pub const SAN_LTD: Profile = Profile {
     name: "SanLtd",
     letters: LETTERS,
-    codes: &[
-        65, 128, 139, 130, 131, 69, 69, 132, 136, 133, 134, 75, 135, 77, 72, 79, 140, 80, 67, 143,
-        89, 129, 88, 137, 141, 142, 138, 144, 145, 146, 147, 148, 149, 97, 151, 162, 153, 154, 101,
-        101, 155, 159, 156, 157, 107, 158, 175, 174, 111, 163, 112, 99, 166, 121, 152, 120, 160,
-        164, 165, 161, 167, 168, 169, 170, 171, 172, 93, 124,
-    ],
+    codes: &rustext::column(0),
 };
 pub const ONE_C: Profile = Profile {
     name: "OneC",
     letters: LETTERS,
-    codes: &[
-        65, 129, 139, 136, 131, 69, 137, 132, 133, 134, 135, 75, 138, 77, 141, 79, 140, 80, 67, 84,
-        89, 144, 88, 145, 130, 142, 146, 147, 148, 149, 143, 128, 173, 97, 152, 162, 159, 154, 101,
-        160, 155, 156, 157, 158, 107, 161, 109, 164, 111, 163, 112, 99, 116, 121, 167, 120, 168,
-        153, 165, 169, 170, 171, 172, 166, 151, 174, 93, 124,
-    ],
+    codes: &rustext::column(1),
 };
 
 impl Profile {
@@ -48,10 +42,21 @@ impl Profile {
         confirmed.or(russian_server.then_some(SAN_LTD))
     }
 
-    fn unique(self, bytes: &[u8]) -> Option<String> {
+    fn candidate(self, bytes: &[u8]) -> Option<String> {
+        // SanLtd prints the same undotted glyph for both spellings. Only
+        // offer that reading when other distinct slots support the table.
+        let mut high = bytes.iter().filter(|b| !b.is_ascii());
+        let shared = high.next().is_some_and(|first| high.any(|b| b != first)) && self == SAN_LTD;
         bytes
             .iter()
             .map(|&code| {
+                if shared {
+                    match code {
+                        b'E' => return Some('Е'),
+                        b'e' => return Some('е'),
+                        _ => {}
+                    }
+                }
                 let mut candidates = self.alternatives(code);
                 let first = candidates.next()?;
                 candidates.next().is_none().then_some(first)
@@ -78,7 +83,7 @@ pub struct Candidate<'a> {
     /// Offset in the complete unmodified input, for checking nearby evidence.
     pub bytes: Range<usize>,
     pub plain: &'a str,
-    /// None when several letters share a glyph. Never pick the first match.
+    /// Table reading, including supported shared slots. None for unresolved ambiguity.
     pub mapped: Option<&'a str>,
 }
 
@@ -242,7 +247,18 @@ pub fn decode(
     raw: &[u8],
     page: Page,
     profile: Option<Profile>,
+    decide: impl FnMut(Candidate<'_>) -> Reading,
+) -> Result<Option<Decoded>, Error> {
+    decode_with_fonts(surface, raw, page, profile, decide, None)
+}
+
+pub(crate) fn decode_with_fonts(
+    surface: Surface,
+    raw: &[u8],
+    page: Page,
+    profile: Option<Profile>,
     mut decide: impl FnMut(Candidate<'_>) -> Reading,
+    mut fonts: Option<&mut FontSession>,
 ) -> Result<Option<Decoded>, Error> {
     if matches!(surface, Surface::TextDraw { font: 4.. }) {
         return Ok(None);
@@ -252,6 +268,9 @@ pub fn decode(
     }
     // A multibyte page must never be split on individual glyph slots.
     let profile = profile.filter(|_| matches!(page, Page::Cp1251 | Page::Cp1252 | Page::Cp1250));
+    let mixed = profile.filter(|p| {
+        fonts.is_some() || (matches!(*p, SAN_LTD | ONE_C) && raw.iter().any(u8::is_ascii_digit))
+    });
     let mut runs = Vec::new();
     let mut text = String::new();
     let mut cursor = 0;
@@ -262,6 +281,26 @@ pub fn decode(
             let n = directive(rest);
             text.push_str(&page.decode(&rest[..n])?);
             (n, Representation::Control)
+        } else if matches!(surface, Surface::TextDraw { .. })
+            && let Some(table) = mixed
+            && fonts.is_some()
+            && let Some((n, mapped)) = recognition::spaced_label(raw, cursor, table)
+        {
+            text.push_str(&mapped);
+            (n, Representation::Text(Reading::Glyphs))
+        } else if let Some(table) = mixed
+            && (rest[0].is_ascii_alphanumeric() || !rest[0].is_ascii())
+            && let Some((n, mapped)) =
+                recognition::recognize(raw, cursor, table, fonts.as_deref_mut())
+            && (fonts.is_some()
+                || decide(Candidate {
+                    bytes: cursor..cursor + n,
+                    plain: &page.decode(&rest[..n])?,
+                    mapped: Some(&mapped),
+                }) == Reading::Glyphs)
+        {
+            text.push_str(&mapped);
+            (n, Representation::Text(Reading::Glyphs))
         } else {
             let word = |b: u8| b.is_ascii_alphabetic() || b >= 128;
             let n = if profile.is_none() {
@@ -280,18 +319,22 @@ pub fn decode(
                 crate::token(prefix, true, &[]).map_or(1, |(_, size)| size)
             } else {
                 rest.iter()
-                    .take_while(|&&b| !matches!(b, b'~' | b'{' | b'/') && word(b) == word(rest[0]))
+                    .take_while(|&&b| {
+                        !matches!(b, b'~' | b'{' | b'/')
+                            && word(b) == word(rest[0])
+                            && (mixed.is_none() || b.is_ascii_digit() == rest[0].is_ascii_digit())
+                    })
                     .count()
             };
             let bytes = &rest[..n];
             let plain = page.decode(bytes)?;
             let mut reading = Reading::Plain;
             let mut mapped = None;
-            if let Some(table) = profile
+            if let Some(table) = profile.map(|p| fonts.as_ref().map_or(p, |f| f.fallback()))
                 && word(rest[0])
                 && bytes.iter().all(|b| table.codes.contains(b))
             {
-                mapped = table.unique(bytes);
+                mapped = table.candidate(bytes);
                 reading = decide(Candidate {
                     bytes: cursor..cursor + n,
                     plain: &plain,
@@ -397,13 +440,21 @@ mod tests {
     fn native_output_requires_a_separate_confirmed_font() {
         for surface in SURFACES {
             let raw = b"~r~Tea~n~~k~~PED_SPRINT~ 20";
-            let source = decode(surface, raw, Page::Cp1251, Some(SAN_LTD), |_| Reading::Plain)
-                .unwrap()
-                .unwrap();
+            let source = decode(surface, raw, Page::Cp1251, Some(SAN_LTD), |_| {
+                Reading::Plain
+            })
+            .unwrap()
+            .unwrap();
             let doc = source.document();
-            assert_eq!(encode_native(doc, doc.text(), None, raw.len()).unwrap(), raw);
+            assert_eq!(
+                encode_native(doc, doc.text(), None, raw.len()).unwrap(),
+                raw
+            );
             let target = "~r~Чай~n~~k~~PED_SPRINT~ 20";
-            assert_eq!(encode_native(doc, target, None, 128), Err(Error::Unrepresentable));
+            assert_eq!(
+                encode_native(doc, target, None, 128),
+                Err(Error::Unrepresentable)
+            );
             for (font, glyphs) in [(SAN_LTD, b"\x8da\x9d"), (ONE_C, b"\x82a\x9e")] {
                 let result = encode_native(doc, target, Some(font), raw.len()).unwrap();
                 let mut expected = raw.to_vec();
@@ -451,9 +502,11 @@ mod tests {
             "{АААААА}Чай",
             "/ААА",
         ] {
-            let src = decode(Surface::GameText, raw.as_bytes(), Page::Utf8, None, |_| Reading::Plain)
-                .unwrap()
-                .unwrap();
+            let src = decode(Surface::GameText, raw.as_bytes(), Page::Utf8, None, |_| {
+                Reading::Plain
+            })
+            .unwrap()
+            .unwrap();
             assert_eq!(
                 encode_native(src.document(), raw, Some(SAN_LTD), 128),
                 Err(Error::Control)
@@ -587,6 +640,112 @@ mod tests {
             assert_eq!(controls, ["~r~", "~w~", "~n~", "~k~~PED_SPRINT~"]);
             assert!(view.document().spans().any(|(k, _)| k == Kind::Number));
             assert_eq!(view.document().raw(), raw);
+        }
+    }
+
+    #[test]
+    fn shared_digit_slots_precede_number_parsing() {
+        for surface in SURFACES {
+            for table in [SAN_LTD, ONE_C] {
+                for word in [
+                    "ОРГАНИЗАЦИЯ",
+                    "организация",
+                    "Организация",
+                    "ПРОИЗВОДСТВО",
+                    "ПОЛУЧЕНИЕ",
+                    "получение",
+                    "ВЫБИРАЙТЕ",
+                    "выбирайте",
+                ] {
+                    let bytes: Vec<_> = word
+                        .chars()
+                        .map(|c| match c {
+                            'З' | 'з' => b'3',
+                            'Ч' | 'ч' => b'4',
+                            'Б' | 'б' => b'6',
+                            _ => table.codes[table.letters.chars().position(|v| v == c).unwrap()],
+                        })
+                        .collect();
+                    let raw =
+                        [b"~r~".as_slice(), &bytes, b" 33 ", &bytes, b"~n~~k~~KEY3~"].concat();
+                    let view = decode(surface, &raw, Page::Cp1251, Some(table), |c| {
+                        c.russian_reading()
+                    })
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(
+                        view.document().text(),
+                        format!("~r~{word} 33 {word}~n~~k~~KEY3~")
+                    );
+                    assert_eq!(view.document().raw(), raw);
+                    assert_eq!(
+                        view.document()
+                            .spans()
+                            .filter(|(k, _)| *k == Kind::Number)
+                            .collect::<Vec<_>>(),
+                        [(Kind::Number, "33")]
+                    );
+                    let words: Vec<_> = view
+                        .runs
+                        .iter()
+                        .filter(|run| raw[run.bytes.clone()] == bytes)
+                        .collect();
+                    assert_eq!(words.len(), 2);
+                    for run in words {
+                        assert_eq!(&view.document().text()[run.utf8.clone()], word);
+                        assert_eq!(run.representation, Representation::Text(Reading::Glyphs));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_numbers_keep_their_original_reading() {
+        for raw in [
+            b"3 4 6 46 64 33 3.14 13:30 A3B BMW M3 24/7 3D 50% /cmd3 ~k~~KEY3~".as_slice(),
+            b"OP\x82AH\x8533A\x89\x85\x95",
+            b"OP\x82AH\x853ABC",
+            b"OP\x82AH\x853A\x89\x85\x95_1",
+            b"OP\x82AH\x853A\x89\x85\x953",
+            b"OP\x82AH\x855A\x89\x85\x95",
+        ] {
+            let view = decode(SURFACES[0], raw, Page::Cp1251, Some(SAN_LTD), |c| {
+                c.russian_reading()
+            })
+            .unwrap()
+            .unwrap();
+            assert!(
+                view.document()
+                    .text()
+                    .bytes()
+                    .filter(u8::is_ascii_digit)
+                    .eq(raw.iter().copied().filter(u8::is_ascii_digit))
+            );
+        }
+    }
+
+    #[test]
+    fn russian_font_shared_e_slots_require_independent_glyph_evidence() {
+        for label in [
+            "ОРГАНИЗАЦИЯ",
+            "ЖИЛЬЕ",
+            "СЕМЬЯ",
+            "ПОСЛЕДНЕЕ",
+            "ПЕРСОНАЖА",
+            "жилье",
+        ] {
+            let raw: Vec<_> = label
+                .chars()
+                .map(|c| SAN_LTD.codes[SAN_LTD.letters.chars().position(|v| v == c).unwrap()])
+                .collect();
+            let decoded = decode(SURFACES[0], &raw, Page::Cp1251, Some(SAN_LTD), |c| {
+                c.russian_reading()
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(decoded.document().text(), label);
+            assert_eq!(decoded.document().raw(), raw);
         }
     }
 

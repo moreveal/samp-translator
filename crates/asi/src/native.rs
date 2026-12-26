@@ -618,6 +618,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         let current = source.connection();
         if current != connection {
             connection = current;
+            gta = crate::gta::Worker::default();
             profile = next_profile();
             (page, mode, flags) = preferences::load(prefs.as_deref(), current.map(|x| x.1), legacy);
             replacement::reset();
@@ -634,6 +635,9 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             let (old_mode, old_page) = (mode, page);
 
             (page, mode, flags) = unpack_action(action);
+            if page != old_page {
+                gta = crate::gta::Worker::default();
+            }
             if mode != old_mode {
                 reverse = None;
                 svc = None;
@@ -656,7 +660,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         let active = mode != 0 && flags & 16 == 0;
         if start {
             scheduler = crate::scheduler::Scheduler::default();
-            gta = crate::gta::Worker::default();
+            gta.reset_translation();
             router = language::Router::default();
             if !active {
                 svc = None;
@@ -692,7 +696,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             last = None;
             gpu_active = use_gpu;
             scheduler = crate::scheduler::Scheduler::default();
-            gta = crate::gta::Worker::default();
+            gta.reset_translation();
             router = language::Router::default();
         }
         let (svc, reverse) = if let Some((forward, back)) = gpu.pair.as_mut().filter(|_| use_gpu) {
