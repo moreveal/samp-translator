@@ -222,6 +222,21 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use samp_text::{Document, Page};
+
+    fn translated(service: &mut Service, doc: &Document) -> String {
+        let start = Instant::now();
+        loop {
+            assert!(service.poll() && start.elapsed().as_secs() < 15);
+            match crate::pipeline::render(doc, service, 1, false) {
+                crate::pipeline::Output::Pending => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                result => return result.tagged(0x123456).expect("missing GPU result"),
+            }
+        }
+    }
+
     #[test]
     #[ignore = "explicit GPU hardware test"]
     fn bidirectional() {
@@ -254,18 +269,67 @@ mod tests {
         }
         println!("MADLAD {} / {}", a.cache[src], b.cache[dst]);
         assert!(a.cache[src].contains("car") && b.cache[dst].contains("Где"));
-        let doc = samp_text::Document::new(
+        let doc = Document::new(
             "Где можно {FF0000}арендовать{FFFFFF} машину?".as_bytes(),
-            samp_text::Page::Utf8,
+            Page::Utf8,
             &[],
         )
         .unwrap();
         let before = a.revision;
+        let styled = translated(a, &doc);
+        assert!(styled.contains("{FF0000}rent"));
+        let plain = Document::new(styled.as_bytes(), Page::Utf8, &[]).unwrap();
+        let visible: String = plain
+            .spans()
+            .filter_map(|(k, s)| (k == samp_text::Kind::Text).then_some(s))
+            .collect();
+        assert_eq!(visible, a.cache[src]);
         for id in [1, 2, 4, 8] {
             let translated = crate::pipeline::render(&doc, a, id, false).tagged(0x123456);
-            assert_eq!(translated.as_ref(), Some(&a.cache[src]));
+            assert_eq!(translated.as_ref(), Some(&styled));
         }
-        assert_eq!(before, a.revision);
+        assert_eq!(before + 1, a.revision);
+        let mut chat = Vec::new();
+        for (input, expected) in [
+            (
+                "{EF9800}Обучение: {FFFFFF}нажмите Y, откройте телефон и выберите Контакты",
+                "{EF9800}Tutorial: {FFFFFF}Press Y, open the phone and select Contacts",
+            ),
+            (
+                "{0099FF}Часы в Игре: {FFCC00}Сегодня: 0 | Всего: 17",
+                "{0099FF}Hours in Game: {FFCC00}Today: 0 | Total: 17",
+            ),
+            (
+                "Я {FF0000}не{FFFFFF} согласен.",
+                "I {FF0000}disagree{FFFFFF}.",
+            ),
+            (
+                "{FF0000}Выключи{FFFFFF} его.",
+                "{FF0000}Turn {FFFFFF}it {FF0000}off{FFFFFF}.",
+            ),
+        ] {
+            let bytes = Page::Cp1251.encode_display(input, 256).unwrap();
+            let doc = Document::new(&bytes, Page::Cp1251, &[]).unwrap();
+            let result = translated(a, &doc);
+            println!("MADLAD {result}");
+            assert_eq!(result, expected);
+            assert_eq!(doc.raw(), bytes);
+            chat.push(doc);
+        }
+        crate::native::check_gpu_chat(&chat, a);
+        // A wide scoring batch must keep the cached final in the base color.
+        // The next short request still has to work on this same device.
+        let many = ["машина аптека больница мост склад банк"; 4].join(" ");
+        let plain = Document::new(many.as_bytes(), Page::Utf8, &[]).unwrap();
+        let final_text = translated(a, &plain);
+        let marked = many.replacen(' ', " {00FF00}", 1);
+        let wide = Document::new(marked.as_bytes(), Page::Utf8, &[]).unwrap();
+        let before = a.revision;
+        assert_eq!(translated(a, &wide), final_text);
+        assert_eq!(a.revision, before + 1);
+        assert!(a.failed.is_empty());
+        let reverse = Document::new(b"I {FF0000}disagree{FFFFFF}.", Page::Utf8, &[]).unwrap();
+        assert_eq!(translated(b, &reverse), "Я {FF0000}не согласен{FFFFFF}.");
         model_action(3);
         assert!(!manager.tick(&root, 2, true, true));
         assert!(manager.pair.is_none());

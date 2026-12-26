@@ -28,18 +28,22 @@ pub(super) fn clear_replay() {
 struct Warm {
     epoch: u32,
     page: Option<Page>,
-    align: bool,
-    answers: HashMap<Arc<str>, String>,
+    align: pipeline::Alignment,
+    // None records a rejected alignment. A warm replay must reach the
+    // successful whole-phrase fallback without waiting for another probe.
+    answers: HashMap<Arc<str>, Option<String>>,
     order: VecDeque<Arc<str>>,
 }
 
 impl Engine for &Warm {
     fn query(&mut self, key: &str, _: bool) -> Answer<'_> {
-        self.answers
-            .get(key)
-            .map_or(Answer::Pending, |v| Answer::Final(v))
+        match self.answers.get(key) {
+            Some(Some(value)) => Answer::Final(value),
+            Some(None) => Answer::Failed,
+            None => Answer::Pending,
+        }
     }
-    fn alignment(&self) -> bool {
+    fn alignment(&self) -> pipeline::Alignment {
         self.align
     }
 }
@@ -62,17 +66,19 @@ pub(super) fn replay(page: Page, bytes: &[u8]) -> Option<Output> {
 
 pub(super) struct Capture<'a, E> {
     engine: &'a mut E,
-    queries: Vec<(String, String)>,
+    queries: Vec<(String, Option<String>)>,
 }
 
 impl<E: Engine> Engine for Capture<'_, E> {
     fn query(&mut self, key: &str, live: bool) -> Answer<'_> {
         let answer = self.engine.query(key, live);
-        if let Answer::Final(text) = &answer
-            && self.queries.len() < 32
-            && key.len() + text.len() <= 2048
-        {
-            self.queries.push((key.to_owned(), (*text).to_owned()));
+        if self.queries.len() < 32 && key.len() <= 2048 {
+            let value = match &answer {
+                Answer::Final(text) if key.len() + text.len() <= 2048 => Some((*text).to_owned()),
+                Answer::Failed if key.starts_with(crate::alignment::ALIGNED) => None,
+                _ => return answer,
+            };
+            self.queries.push((key.to_owned(), value));
         }
         answer
     }
@@ -82,7 +88,7 @@ impl<E: Engine> Engine for Capture<'_, E> {
     fn observer(&mut self) -> Option<&mut crate::structure::Observer> {
         self.engine.observer()
     }
-    fn alignment(&self) -> bool {
+    fn alignment(&self) -> pipeline::Alignment {
         self.engine.alignment()
     }
 }
@@ -332,6 +338,46 @@ impl Labels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn warm_label_reuses_a_refused_alignment_with_fresh_numbers() {
+        struct Refused;
+        impl Engine for Refused {
+            fn alignment(&self) -> pipeline::Alignment {
+                pipeline::Alignment::Colors
+            }
+            fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+                match text {
+                    "\x1eЧасы: \x1fСегодня:" => Answer::Failed,
+                    "Часы: Сегодня:" => Answer::Final("Hours: Today:"),
+                    _ => panic!("Unexpected request"),
+                }
+            }
+        }
+        let _lock = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        clear_replay();
+        let doc = Document::new(
+            "{0099FF}Часы: {FFCC00}Сегодня: 0".as_bytes(),
+            Page::Utf8,
+            &[],
+        )
+        .unwrap();
+        let mut engine = Refused;
+        let mut capture = Capture::new(&mut engine);
+        let result = pipeline::render(&doc, &mut capture, Surface::Label as u8, false);
+        assert_eq!(result.tagged(0).as_deref(), Some("Hours: Today: {FFCC00}0"));
+        capture.commit(translation_epoch(), Page::Utf8);
+        let next = "{0099FF}Часы: {00FF00}Сегодня: 17";
+        assert_eq!(
+            replay(Page::Utf8, next.as_bytes())
+                .unwrap()
+                .tagged(0)
+                .as_deref(),
+            Some("Hours: Today: {00FF00}17")
+        );
+        clear_replay();
+        assert!(replay(Page::Utf8, next.as_bytes()).is_none());
+    }
+
     #[test]
     fn perspective_camera_rejects_ui_and_invalid_transforms() {
         let mut view = [

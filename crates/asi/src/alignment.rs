@@ -17,6 +17,32 @@ fn decode(value: &str, count: usize) -> Option<Vec<(usize, &str)>> {
     }
     Some(result)
 }
+
+// Color-only replies never bind protected numbers. Validate the entire
+// visible translation, including unlinked runs, before sharing a plain answer.
+pub fn color_pair(fields: &str, value: &str) -> Option<(String, String)> {
+    let count = fields.split(SEP).count();
+    if !(2..=32).contains(&count) || value.len() > 4096 {
+        return None;
+    }
+    let runs = decode(value, count)?;
+    let target: String = runs.iter().map(|(_, text)| *text).collect();
+    if !crate::service::valid_translation(&target) {
+        return None;
+    }
+    intact_graphemes(&target, runs.iter().map(|(_, text)| text.len()))
+        .then(|| (fields.replace(SEP, ""), target))
+}
+
+fn intact_graphemes(target: &str, mut lengths: impl Iterator<Item = usize>) -> bool {
+    let mut boundaries = samp_text::graphemes(target);
+    let mut end = 0;
+    lengths.all(|len| {
+        end += len;
+        boundaries.any(|g| g.end == end)
+    }) && end == target.len()
+}
+
 pub fn validate(key: &str, value: &str) -> bool {
     let count = key.split(SEP).count();
     let Some(runs) = decode(value, count) else {
@@ -236,15 +262,7 @@ pub(crate) fn present(
         return None;
     }
     // Reject a boundary inside a combining sequence or ZWJ emoji.
-    let mut boundaries = samp_text::graphemes(target);
-    let mut end = 0;
-    for part in &parts {
-        end += part.text.len();
-        if !boundaries.any(|g| g.end == end) {
-            return None;
-        }
-    }
-    Some(parts)
+    intact_graphemes(target, parts.iter().map(|part| part.text.len())).then_some(parts)
 }
 
 pub fn styled(
@@ -254,9 +272,6 @@ pub fn styled(
     mut color: Option<u32>,
     split: Option<usize>,
 ) -> Option<Vec<Part>> {
-    if !svc.alignment() {
-        return None;
-    }
     let mut styles = Vec::new();
     let mut text = Vec::new();
     for &(k, v) in spans {
@@ -280,7 +295,11 @@ pub fn styled(
         text = vec![a, b];
         styles.push(styles[0]);
     }
-    if !(2..=32).contains(&styles.len()) {
+    if !(2..=32).contains(&styles.len())
+        || !text
+            .iter()
+            .any(|field| field.chars().any(char::is_alphabetic))
+    {
         return None;
     }
     // Boundary whitespace belongs to the cell, not to the tokenizer's
@@ -359,6 +378,24 @@ pub fn styled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn colors_only_cannot_authorize_numbers_markup_or_broken_graphemes() {
+        let fields = "Раз \x1fдва";
+        assert_eq!(
+            color_pair(fields, "1:Two \x1f32:and \x1f0:one."),
+            Some(("Раз два".into(), "Two and one.".into()))
+        );
+        for bad in [
+            "1:Two \x1f0:123",
+            "32:{00FF00}word",
+            "0:one\x1f1:/cmd",
+            "2:unknown",
+            "0:e\x1f1:\u{301}",
+            "0:👩\x1f1:‍💻",
+        ] {
+            assert!(color_pair(fields, bad).is_none());
+        }
+    }
     #[test]
     fn explicit_links_preserve_discontinuity_and_abstain_on_conflict() {
         struct Fixed;

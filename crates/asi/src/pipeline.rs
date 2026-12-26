@@ -3,6 +3,14 @@
 use crate::{service::Service, structure::Observer};
 use samp_text::{Document, Kind, conversation::Turn};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Alignment {
+    #[default]
+    None,
+    Colors,
+    ColorsAndIntegers,
+}
+
 pub enum Answer<'a> {
     Pending,
     Preview(String),
@@ -22,8 +30,8 @@ pub trait Engine {
     fn observer(&mut self) -> Option<&mut Observer> {
         None
     }
-    fn alignment(&self) -> bool {
-        false
+    fn alignment(&self) -> Alignment {
+        Alignment::None
     }
 }
 impl Engine for Service {
@@ -48,8 +56,12 @@ impl Engine for Service {
     fn observer(&mut self) -> Option<&mut Observer> {
         Some(&mut self.structure)
     }
-    fn alignment(&self) -> bool {
-        !self.shared
+    fn alignment(&self) -> Alignment {
+        if self.shared {
+            Alignment::Colors
+        } else {
+            Alignment::ColorsAndIntegers
+        }
     }
 }
 
@@ -140,8 +152,10 @@ fn render_with(
     let spans: Vec<_> = doc.spans().collect();
     // An editable draft has no renderer base color. Use aligned requests for
     // plain contextual numbers only, never synthesize formatting on send.
-    let align =
-        engine.alignment() && (!live || !spans.iter().any(|(k, _)| matches!(k, Kind::Color(_))));
+    let mode = engine.alignment();
+    let align = mode != Alignment::None
+        && (!live || !spans.iter().any(|(k, _)| matches!(k, Kind::Color(_))));
+    let integers = (align && mode == Alignment::ColorsAndIntegers) || (!live && provider.is_some());
     let mut parts: Vec<Part> = Vec::new();
     let mut color = None;
     let mut pos = 0;
@@ -165,7 +179,7 @@ fn render_with(
             end = pos;
             while end < spans.len()
                 && (matches!(spans[end].0, Kind::Text | Kind::Color(_))
-                    || ((align || (!live && provider.is_some()))
+                    || (integers
                         && end >= protected_until
                         && spans[end].0 == Kind::Number
                         && crate::alignment::contextual_integer(&spans, end)))
@@ -343,8 +357,8 @@ mod tests {
             fn observer(&mut self) -> Option<&mut Observer> {
                 Some(&mut self.0)
             }
-            fn alignment(&self) -> bool {
-                true
+            fn alignment(&self) -> Alignment {
+                Alignment::ColorsAndIntegers
             }
         }
         let mut engine = Refusal::default();
@@ -463,8 +477,8 @@ mod tests {
     fn two_highlights_move_across_a_verified_integer() {
         struct Linked;
         impl Engine for Linked {
-            fn alignment(&self) -> bool {
-                true
+            fn alignment(&self) -> Alignment {
+                Alignment::ColorsAndIntegers
             }
             fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
                 assert_eq!(text, "\x1eСиние\x1f машины купили \x1f2\x1f \x1fбрата\x1f.");
@@ -484,8 +498,8 @@ mod tests {
     fn failed_numeric_link_keeps_reordered_styles_on_both_sides() {
         struct NumericFailure(Vec<String>);
         impl Engine for NumericFailure {
-            fn alignment(&self) -> bool {
-                true
+            fn alignment(&self) -> Alignment {
+                Alignment::ColorsAndIntegers
             }
             fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
                 self.0.push(text.to_owned());
@@ -515,8 +529,8 @@ mod tests {
     fn alignment_restores_each_subscribers_base() {
         struct Reordered;
         impl Engine for Reordered {
-            fn alignment(&self) -> bool {
-                true
+            fn alignment(&self) -> Alignment {
+                Alignment::ColorsAndIntegers
             }
             fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
                 assert_eq!(text, "\x1eone \x1ftwo");
@@ -532,6 +546,44 @@ mod tests {
         assert_eq!(
             out.tagged(0xffffff).unwrap(),
             "{FF0000}second word{FFFFFF} first"
+        );
+    }
+    #[test]
+    fn color_only_preserves_current_numbers_and_never_styles_a_draft() {
+        struct Colors;
+        impl Engine for Colors {
+            fn alignment(&self) -> Alignment {
+                Alignment::Colors
+            }
+            fn query(&mut self, text: &str, live: bool) -> Answer<'_> {
+                assert!(!live);
+                match text {
+                    "\x1eЧасы в Игре: \x1fСегодня:" => {
+                        Answer::Final("0:Hours in Game: \x1f1:Today:")
+                    }
+                    "часов" => Answer::Final("hours"),
+                    _ => panic!("Unexpected color or number in request"),
+                }
+            }
+        }
+        for n in [0, 3, 17] {
+            let raw = format!("{{0099FF}}Часы в Игре: {{FFCC00}}Сегодня: {n} часов");
+            let doc = Document::new(raw.as_bytes(), Page::Utf8, &[]).unwrap();
+            assert_eq!(
+                render(&doc, &mut Colors, 1, false)
+                    .tagged(0x123456)
+                    .unwrap(),
+                format!("{{0099FF}}Hours in Game: {{FFCC00}}Today: {n} hours")
+            );
+            assert!(matches!(render(&doc, &mut Colors, 0, true), Output::Failed));
+        }
+        let frame = "{0099FF}└────{FFCC00}────┘";
+        let doc = Document::new(frame.as_bytes(), Page::Utf8, &[]).unwrap();
+        assert_eq!(
+            render(&doc, &mut Colors, 1, false)
+                .tagged(0x123456)
+                .as_deref(),
+            Some(frame)
         );
     }
     #[test]
@@ -566,8 +618,12 @@ mod tests {
         use crate::alignment::{AlignmentEngine, Link};
         struct Translator(bool);
         impl Engine for Translator {
-            fn alignment(&self) -> bool {
-                self.0
+            fn alignment(&self) -> Alignment {
+                if self.0 {
+                    Alignment::ColorsAndIntegers
+                } else {
+                    Alignment::None
+                }
             }
             fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
                 assert_eq!(text, "Выключи его.");

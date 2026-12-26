@@ -43,10 +43,11 @@ def vram():
     ], text=True).strip().splitlines()[0]
 
 
-def run(mode, routes, writer):
+def run(mode, routes, writer, samples=SAMPLES):
     gpu = mode == "cuda"
     storage = TARGET / "gpu-lab/models" if gpu else TARGET / "models"
     before = vram() if gpu else "-"
+    start = time.perf_counter()
     with subprocess.Popen(
         [WORKER, storage, "madlad" if gpu else routes[0],
          "offline-beam3" if mode == "beam3" else "offline"],
@@ -62,6 +63,8 @@ def run(mode, routes, writer):
                 raise RuntimeError(line.strip())
         else:
             raise RuntimeError("Start failed")
+        ready_ms = round((time.perf_counter() - start) * 1000)
+        warm = vram() if gpu else "-"
 
         def query(value):
             start = time.perf_counter_ns()
@@ -72,23 +75,23 @@ def run(mode, routes, writer):
                 raise RuntimeError("Missing final result")
             return result.rstrip("\r\n"), round((time.perf_counter_ns() - start) / 1e6, 2)
 
-        query("en\t0\tПроверка." if gpu else SAMPLES[routes[0][:2]][0][0].replace("|", ""))
+        query("en\t0\tПроверка." if gpu else samples[routes[0][:2]][0][0].replace("|", ""))
         for route in routes:
-            for sample, colors in SAMPLES[route[:2]]:
+            for sample, colors in samples[route[:2]]:
                 plain, ms = query((route[-2:] + "\t0\t" if gpu else "") + sample.replace("|", ""))
-                links, cost, status = "", "", "unsupported"
-                if not gpu:
-                    links, cost = query("\x1e" + sample.replace("|", "\x1f"))
-                    if links and "".join(v.split(":", 1)[1] for v in links.split("\x1f")) != plain:
-                        raise ValueError(f"{mode} {route}: links for a different final reply")
-                    links = links.replace("\x1f", "|")
-                    ids = {run.partition(":")[0] for run in links.split("|")}
-                    status = "links" if links else "empty"
-                    if links and not set(colors.split(",")) <= ids:
-                        status = "missing-highlight"
+                prefix = f"{route[-2:]}\t{route[:2]}\t" if gpu else ""
+                links, cost = query(prefix + "\x1e" + sample.replace("|", "\x1f"))
+                if links and "".join(v.split(":", 1)[1] for v in links.split("\x1f")) != plain:
+                    raise ValueError(f"{mode} {route}: links for a different final reply")
+                links = links.replace("\x1f", "|")
+                ids = {run.partition(":")[0] for run in links.split("|")}
+                status = "links" if links else "empty"
+                if links and not set(colors.split(",")) <= ids:
+                    status = "missing-highlight"
                 writer.writerow([mode, route, sample, colors, plain, ms, links, cost, status])
         peak = psutil.Process(worker.pid).memory_info().peak_wset
-        print(mode, routes[0], "peak MiB", round(peak / 2**20), "VRAM", before, vram() if gpu else "-")
+        print(mode, routes[0], "ready ms", ready_ms, "peak MiB", round(peak / 2**20),
+              "device MiB before / warm / after", before, warm, vram() if gpu else "-")
         worker.stdin.close()
         if worker.wait(timeout=20):
             raise RuntimeError("Shutdown failed")

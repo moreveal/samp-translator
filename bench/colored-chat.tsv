@@ -1,0 +1,24 @@
+ru-en	Баланс счёта: |Доступно:	[0:Account balance:] [1:Available:]	[0:Account balance:] [1:Available:]
+ru-en	Время аренды: |Осталось:	[0:Rental time:] [1:Left:]	[0:Rental time:] [1:Remaining:]
+ru-en	Награда за смену: |Получено:	[0:Reward per shift:] [1:Received:]	[0:Reward for the shift:] [1:Received:]
+ru-en	Задание: |вернитесь на склад.	[0:Task:] [1:Return to the warehouse.]	[0:Task:] [1:Return to the warehouse.]
+ru-en	Подсказка: |пристегните ремень.	[0:Hint:] [1:fasten your belt.]	[0:Tip:] [1:Strap on the belt.]
+ru-en	Срочно| вызовите врача!	Call the doctor [0:immediately]!	Call a doctor [0:immediately]!
+ru-en	У ворот стоит |жёлтый| автобус.	There's a [1:yellow] bus at the gate.	A [1:yellow] bus is at the gate.
+ru-en	Зелёный| рюкзак забрала |Анна|.	The [0:green] backpack was taken by [2:Anna].	[2:Anna] took the [0:green] backpack.
+ru-en	Не| открывай сейф!	[0:Don't] open the safe!	[0:Don't] open the safe!
+ru-en	Сними |шлем| и положи |шлем| на стол.	Take your [1:helmet] off and put your [3:helmet] on the table.	Take off the [1:helmet] and put the [3:helmet] on the table.
+ru-en	Пришли |точный адрес| в чат.	The [1:exact address] came to the chat.	Come [1:exact address] in the chat.
+ru-en	Мы встретимся |после заката|.	We'll meet [1:after sunset].	We'll meet [1:after sunset].
+en-ru	Account status: |Active	[0:Статус счета:] [1:Активный]	[0:Статус аккаунта:] [1:Активный]
+en-ru	Weekly bonus: |Claimed	[0:Еженедельный бонус:] [1:Утверждено]	[0:Еженедельный бонус:] [1:Заявлено]
+en-ru	Delivery: |Return to the warehouse.	[0:Доставка:] [1:Возвращение на склад.]	[0:Доставка:] [1:Возврат на склад.]
+en-ru	Warning: |The bridge is closed.	[0:Предупреждение:] [1:мост закрыт.]	[0:Предупреждение:] [1:Мост закрыт.]
+en-ru	Payment: |Pending	[0:Оплата:] [1:Находится на рассмотрении]	[0:Оплата:] [1:Ожидается]
+en-ru	Bring the |red| suitcase to the |hotel|.	Принесите [1:красный] чемодан в [3:отель].	Принесите [1:красный] чемодан в [3:отель].
+en-ru	The |pilot| lost the key.	[1:Пилот] потерял ключ.	[1:Пилот] потерял ключ.
+en-ru	Keep the |gate| open.	Держите [1:ворота] открытыми.	Держите [1:ворота] открытыми.
+en-ru	Please do |not| move the van.	Пожалуйста, [1:не] двигайте фургон.	Пожалуйста, [1:не] двигайте фургон.
+en-ru	Open the |box| and close the |box|.	Откройте [1:коробку] и закройте [3:коробку].	Откройте [1:коробку] и закройте [3:коробку].
+en-ru	Meet me at the |bus stop|.	Встретимся на [1:автобусной остановке].	Встретимся на [1:автобусной остановке].
+en-ru	I will pay |after the trip|.	Я заплачу [1:после поездки].	Я оплачу [1:после поездки].

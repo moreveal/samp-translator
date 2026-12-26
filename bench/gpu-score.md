@@ -1,6 +1,6 @@
 # SAMP-1 · Fixed-target scoring with MADLAD
 
-The scorer remains an offline experiment. It misses important negation and requires a loaded CUDA model even to align a Firefox translation. No player setting, dependency or download is added.
+This historical experiment scores frozen targets from two different translators. The [player implementation](gpu-colors.md) now uses the same scoring bridge on MADLAD's own output only. Firefox never starts CUDA for color transfer.
 
 ## Reproduce
 

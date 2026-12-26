@@ -101,7 +101,9 @@ extern "C" __declspec(dllexport) bool score_pairs(const char **inputs, size_t co
             sources.emplace_back(tokens(inputs[i]));
             targets.emplace_back(output);
         }
-        auto rows = model->score_batch(sources, targets, {}, 16);
+        // Bound the number of target positions in a batch on smaller cards.
+        const size_t batch = width <= 16 ? 16 : 256 / width;
+        auto rows = model->score_batch(sources, targets, {}, batch);
         if (rows.size() != count) return false;
         for (const auto &row : rows) {
             if (row.tokens.size() < width || row.tokens_score.size() < width) return false;
@@ -112,8 +114,7 @@ extern "C" __declspec(dllexport) bool score_pairs(const char **inputs, size_t co
             }
         }
         return true;
-    } catch (const std::exception &error) {
-        fprintf(stderr, "%s\n", error.what());
+    } catch (...) {
         return false;
     }
 }

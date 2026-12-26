@@ -1,0 +1,16 @@
+ru-en	Статус заказа: |Отменён	[0:Order status:] [1:Cancelled]	[0:Order Status:] [1:Cancelled]
+ru-en	Состояние двигателя: |Отличное	[0:Engine condition:] [1:Excellent]	[0:Engine condition:] [1:Excellent]
+ru-en	Внимание: |закройте двери.	[0:Attention:] [1:close the doors.]	[0:Warning:] [1:Close the door.]
+ru-en	До конца смены: |Осталось:	[0:Until the end of the shift:]	[0:Until end of shift:] Remaining:
+ru-en	Я |не| продам свой дом.	I'm [1:not] selling my house.	I'm [1:not] selling my house.
+ru-en	Ключ от машины нашёл |врач|.	The car key was found by a [1:doctor].	The [1:doctor] found the car key.
+ru-en	Купить |билет| или вернуть |билет|?	Buy a [1:ticket] or return a [3:ticket]?	Buy a [1:ticket] or return a [3:ticket]?
+ru-en	Красную| куртку купила |Мария|.	The [0:red] jacket was bought by [2:Maria].	The [0:red] jacket was bought by [2:Maria].
+en-ru	Vehicle owner: |Unknown	[0:Владелец автомобиля:] [1:Неизвестно]	[0:Владелец транспортного средства:] [1:Неизвестно]
+en-ru	Bank transfer: |Completed	[0:Банковский перевод:] [1:Завершен]	[0:Банковский перевод:] [1:завершено]
+en-ru	New task: |Find the missing truck.	[0:Новое задание:] [1:найти пропавший грузовик.]	[0:Новая задача:] [1:Найти пропавший грузовик.]
+en-ru	Engine temperature: |Normal	[0:Температура двигателя:] [1:нормальная]	[0:Температура двигателя:] [1:Нормальная]
+en-ru	Do |not| lock the garage.	[1:Не] запирайте гараж.	[1:Не] запирайте гараж.
+en-ru	I left my |backpack| in the |car|.	Я оставил свой [1:рюкзак] в [3:машине].	Я оставил свой [1:рюкзак] в [3:машине].
+en-ru	Take the |key| and hide the |key|.	Возьмите [1:ключ] и спрячьте [3:ключ].	Возьмите [1:ключ] и спрятать [3:ключ].
+en-ru	Call a |mechanic| after the race.	Назовите [1:механика] после гонки.	Вызови [1:механика] после гонки.

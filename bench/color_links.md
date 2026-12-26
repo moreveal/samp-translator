@@ -1,6 +1,6 @@
 # Color links in the release worker
 
-Historical measurements below used the previous beam implementation. Beam search now declines decoder links before inference and returns the ordinary translation in the base color. Greedy decoding is unchanged.
+The tables below predate [MADLAD color transfer](gpu-colors.md) and fixed-target CPU beam scoring. The current script requests links in all three modes.
 
 Run `python -B bench/color_links.py` from the repository root with Python 3, psutil,
 nvidia-smi, the release x64 worker and installed test packages. The script uses
@@ -10,7 +10,9 @@ The 96-row matrix is in `target/color-links.tsv`. Each row includes the mode,
 direction, source segments, zero-based highlight indices, plain translation,
 aligned runs with source indices, timings and transport status. Pipes denote
 segment boundaries in the file. The worker receives its normal binary control
-characters on CPU and plain sentences on CUDA.
+characters on CPU. CUDA receives both language codes on a styled request.
+
+## Historical results
 
 Worker SHA-256 `D7FDC9609210D839D676ECFB4BB31D66B56A8B6058E1D30DBFBF5199040C303E`.
 Firefox RU↔EN and KO→EN 3.1, EN→KO 3.0 from the worker manifest.
@@ -31,7 +33,7 @@ both request types.
 | Firefox beam 3 | 140.20 / 346.97 | 187.60 / 494.89 | 55–141 | 21 | 5 | 6 |
 | MADLAD CUDA | 138.42 / 391.07 | unavailable | 3123 | unavailable | unavailable | unavailable |
 
-CUDA produced 32 translations. Its current protocol carries no target links.
+CUDA produced 32 translations. That build carried no target links.
 The previous beam worker returned links for a different final sentence in
 three cases. The new worker checks each pivot leg against beam decoding.
 It refused those three and one RU→KO pivot with a changed intermediate

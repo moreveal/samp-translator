@@ -450,13 +450,17 @@ impl Service {
                     };
                     let now = Instant::now();
                     if shared {
-                        write!(
-                            input,
-                            "{}\t{}\t",
-                            if reverse { src } else { dst },
-                            u8::from(live)
-                        )
-                        .ok()?;
+                        let (from, to) = if reverse { (dst, src) } else { (src, dst) };
+                        // Only fixed-target scoring needs the source language.
+                        // Ordinary translation and draft frames stay unchanged.
+                        let mode = if msg.starts_with(crate::alignment::ALIGNED) {
+                            from
+                        } else if live {
+                            "1"
+                        } else {
+                            "0"
+                        };
+                        write!(input, "{to}\t{mode}\t").ok()?;
                     } else if live {
                         input.write_all(b"\t").ok()?;
                     }
@@ -529,6 +533,29 @@ impl Service {
             *snapshot = None;
         }
     }
+    fn accept(&mut self, key: &str, value: &str) -> bool {
+        let Some(fields) = key.strip_prefix(crate::alignment::ALIGNED) else {
+            return valid_translation(value);
+        };
+        if !self.shared {
+            return crate::alignment::validate(key, value);
+        }
+        let Some((source, target)) = crate::alignment::color_pair(fields, value) else {
+            return false;
+        };
+        // A different segmentation can request links for an existing final.
+        // Do not accept a rewrite or share a failed entry as a translation.
+        if self.failed.contains(&source) {
+            return false;
+        }
+        if let Some(known) = self.cache.get(&source) {
+            return *known == target;
+        }
+        for old in self.cache.insert(source, target) {
+            self.evict(&old);
+        }
+        true
+    }
     pub fn poll(&mut self) -> bool {
         match self.rx.try_recv() {
             Ok(value) if !self.ready => {
@@ -543,11 +570,7 @@ impl Service {
                         self.revision = self.revision.wrapping_add(1);
                         return true;
                     }
-                    let ok = if key.starts_with(crate::alignment::ALIGNED) {
-                        crate::alignment::validate(&key, &value)
-                    } else {
-                        valid_translation(&value)
-                    };
+                    let ok = self.accept(&key, &value);
                     if !ok {
                         self.failed.insert(key.clone());
                     }
@@ -654,11 +677,21 @@ impl Service {
         if self.cache.items.contains_key(key) {
             self.evict(key);
         }
-        if self
-            .tx
-            .try_send((key.to_owned(), live, self.reverse))
-            .is_ok()
+        let mut message = key.to_owned();
+        // The worker can score an existing final answer without decoding it
+        // again. Tabs cannot occur in a validated answer or a styled phrase.
+        if self.shared
+            && let Some(fields) = key.strip_prefix(crate::alignment::ALIGNED)
         {
+            let plain = fields.replace('\x1f', "");
+            if !self.failed.contains(&plain)
+                && let Some(target) = self.cache.get(&plain)
+            {
+                message.push('\t');
+                message.push_str(target);
+            }
+        }
+        if self.tx.try_send((message, live, self.reverse)).is_ok() {
             self.pending = Some(key.to_owned());
             self.started = Instant::now();
         }
@@ -671,12 +704,17 @@ pub(crate) static MODEL_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(()
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn exact_answer_is_shared_by_surfaces_while_another_query_is_busy() {
+    fn ready_service(
+        shared: bool,
+    ) -> (
+        Service,
+        Receiver<(String, bool, bool)>,
+        mpsc::Sender<String>,
+    ) {
         let (tx, requests) = mpsc::sync_channel(4);
         let (replies, rx) = mpsc::channel();
-        let mut service = Service {
-            shared: false,
+        let service = Service {
+            shared,
             reverse: false,
             beam_search: false,
             progress: Arc::new(AtomicU32::new(0)),
@@ -694,6 +732,41 @@ mod tests {
             obsolete: false,
             started: Instant::now(),
         };
+        (service, requests, replies)
+    }
+
+    #[test]
+    fn gpu_styles_share_only_the_exact_final_pair() {
+        let (mut service, requests, replies) = ready_service(true);
+        let first = "\x1eОдин \x1fдва три";
+        service.request(first);
+        assert_eq!(requests.try_recv().unwrap(), (first.into(), false, false));
+        replies.send("1:Two three \x1f0:one.".into()).unwrap();
+        assert!(service.poll());
+        let plain = "Один два три";
+        service.request(plain);
+        assert_eq!(service.cache[plain], "Two three one.");
+        assert!(requests.try_recv().is_err());
+        let second = "\x1eОдин два \x1fтри";
+        service.request(second);
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            (format!("{second}\tTwo three one."), false, false)
+        );
+        replies.send("1:Three \x1f0:two one.".into()).unwrap();
+        assert!(service.poll() && service.failed.contains(second));
+        assert_eq!(service.cache[plain], "Two three one.");
+        service.reset_decoder();
+        service.request(first);
+        assert_eq!(requests.try_recv().unwrap().0, first);
+        replies.send("32:One two three.".into()).unwrap();
+        assert!(service.poll() && !service.failed.contains(first));
+        assert_eq!(service.cache[plain], "One two three.");
+    }
+
+    #[test]
+    fn exact_answer_is_shared_by_surfaces_while_another_query_is_busy() {
+        let (mut service, requests, replies) = ready_service(false);
         let document =
             samp_text::Document::new("Добрый день.".as_bytes(), samp_text::Page::Utf8, &[])
                 .unwrap();

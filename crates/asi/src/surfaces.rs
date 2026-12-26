@@ -727,13 +727,17 @@ impl crate::pipeline::Engine for Cached<'_> {
     fn query(&mut self, key: &str, _: bool) -> crate::pipeline::Answer<'_> {
         use crate::pipeline::Answer;
         if self.0.failed.contains(key) {
-            return Answer::Pending;
+            return if key.starts_with(crate::alignment::ALIGNED) {
+                Answer::Failed
+            } else {
+                Answer::Pending
+            };
         }
         self.0.cache.get(key).map_or(Answer::Pending, |v| Answer::Final(v))
     }
 
-    fn alignment(&self) -> bool {
-        !self.0.shared
+    fn alignment(&self) -> crate::pipeline::Alignment {
+        crate::pipeline::Engine::alignment(self.0)
     }
 }
 fn background(page: Page, svc: &mut Service, reserved: bool) {
@@ -1537,7 +1541,9 @@ pub(crate) mod tests {
                 assert_eq!(text, "До старта");
                 Answer::Final("Starts in")
             }
-            fn alignment(&self) -> bool { true }
+            fn alignment(&self) -> crate::pipeline::Alignment {
+                crate::pipeline::Alignment::ColorsAndIntegers
+            }
         }
         let _lock = FIXTURE.lock().unwrap();
         let draw = |text: &str| {

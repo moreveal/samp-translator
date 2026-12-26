@@ -1,6 +1,6 @@
 # Color transfer on hand-marked translations
 
-Historical measurements below used the previous beam implementation. Beam search now declines decoder links before inference and returns the ordinary translation in the base color. Greedy decoding is unchanged.
+The measurements below predate [MADLAD color transfer](gpu-colors.md) and fixed-target CPU beam scoring. The scorer treats run 32 as unlinked. It excludes any wording that differs from the annotated target.
 
 Run `python -B bench/color_score.py` after the [release worker replay](color_links.md).
 An optional argument selects another TSV file. The scorer uses the standard

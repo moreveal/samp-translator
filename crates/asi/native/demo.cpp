@@ -61,9 +61,9 @@ static HRESULT createPreviewDevice(IDirect3D9 *api, HWND window, IDirect3DDevice
     }
 }
 
-bool previewList(IDirect3DDevice9 *, const char *const *, bool);
-extern "C" bool st_check_list(const char *const *cells, const wchar_t *path, bool whole) {
-    HWND window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 442, 346,
+template<class Draw>
+static bool checkCapture(const wchar_t *path, int width, int height, Draw draw) {
+    HWND window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, width, height,
                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!window)
         return false;
@@ -71,11 +71,9 @@ extern "C" bool st_check_list(const char *const *cells, const wchar_t *path, boo
     IDirect3DDevice9 *device = nullptr;
     bool ok = false;
     if (api && SUCCEEDED(createPreviewDevice(api, window, &device, true))) {
-        D3DRECT selection{11, 11, 426, 29};
         if (SUCCEEDED(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff161519, 1, 0)) &&
-            SUCCEEDED(device->Clear(1, &selection, D3DCLEAR_TARGET, 0xff450b10, 1, 0)) &&
             SUCCEEDED(device->BeginScene())) {
-            bool fit = previewList(device, cells, whole);
+            bool fit = draw(device);
             ok = SUCCEEDED(device->EndScene()) && capture(device, path) && fit;
         }
         device->Release();
@@ -83,6 +81,33 @@ extern "C" bool st_check_list(const char *const *cells, const wchar_t *path, boo
     if (api)
         api->Release();
     DestroyWindow(window);
+    return ok;
+}
+
+bool previewList(IDirect3DDevice9 *, const char *const *, bool);
+extern "C" bool st_check_list(const char *const *cells, const wchar_t *path, bool whole) {
+    return checkCapture(path, 442, 346, [&](IDirect3DDevice9 *device) {
+        D3DRECT selection{11, 11, 426, 29};
+        return SUCCEEDED(device->Clear(1, &selection, D3DCLEAR_TARGET, 0xff450b10, 1, 0))
+            && previewList(device, cells, whole);
+    });
+}
+
+extern "C" bool st_check_chat(const Message *messages, unsigned count, const wchar_t *path) {
+    Frame frame;
+    if (!count || count > frame.entries.size())
+        return false;
+    for (unsigned i = 0; i < count; ++i) {
+        for (unsigned j = 0; j < messages[i].count; ++j) {
+            const auto &run = messages[i].runs[j];
+            frame.entries[i].parts.push_back({run.color, std::wstring(run.text, run.len)});
+        }
+    }
+    bool ok = checkCapture(path, 780, 66 + 20 * count, [&](IDirect3DDevice9 *device) {
+        Hit hover{};
+        return previewChat(device, frame, {-1, -1}, false, hover);
+    });
+    releasePreview();
     return ok;
 }
 

@@ -1,4 +1,6 @@
 //! Optional private x64 runtime. No system-wide installation or PATH changes.
+mod links;
+
 use sentencepiece_rs::SentencePieceProcessor;
 use sha2::{Digest, Sha256};
 use std::{
@@ -283,6 +285,7 @@ extern "C" fn emit(ctx: *mut Tokens, ptr: *const u8, len: usize, live: bool) {
 }
 struct Runtime {
     infer: Infer,
+    score: Option<links::Score>,
     release: unsafe extern "C" fn(),
 }
 
@@ -325,10 +328,16 @@ fn load() -> Result<Runtime> {
                 let infer: Infer = std::mem::transmute(
                     GetProcAddress(handle, c"infer".as_ptr().cast()).ok_or("bridge")?,
                 );
+                let score = GetProcAddress(handle, c"score_pairs".as_ptr().cast())
+                    .map(|f| std::mem::transmute::<_, links::Score>(f));
                 if !init() {
                     return Err("gpu".into());
                 }
-                return Ok(Runtime { infer, release });
+                return Ok(Runtime {
+                    infer,
+                    score,
+                    release,
+                });
             }
         }
         Err("bridge".into())
@@ -397,8 +406,33 @@ pub fn run(root: &Path, allow: bool, legacy: Option<&Path>) -> Result<()> {
         }
         let mut fields = line.trim_end_matches(['\r', '\n']).splitn(3, '\t');
         let lang = fields.next().ok_or("request")?;
-        let live = fields.next() == Some("1");
-        event(translate(lang, fields.next().ok_or("request")?, live)?);
+        let mode = fields.next().ok_or("request")?;
+        let input = fields.next().ok_or("request")?;
+        if let Some(marked) = input.strip_prefix('\x1e') {
+            let (segments, cached) = marked
+                .split_once('\t')
+                .map_or((marked, None), |(s, t)| (s, Some(t)));
+            let Some(source) = links::source(segments, mode, lang) else {
+                event("");
+                continue;
+            };
+            let target = match cached {
+                Some(t) if t.len() <= 1024 && !t.chars().any(char::is_control) => t.to_owned(),
+                Some(_) => {
+                    event("");
+                    continue;
+                }
+                None => translate(lang, &source, false)?,
+            };
+            let runs = runtime.score.and_then(|score| {
+                links::transfer(&sp, score, mode, lang, segments, &source, &target)
+            });
+            event(runs.unwrap_or_else(|| format!("32:{target}")));
+        } else if matches!(mode, "0" | "1") && !input.chars().any(char::is_control) {
+            event(translate(lang, input, mode == "1")?);
+        } else {
+            event("");
+        }
     }
     Ok(())
 }

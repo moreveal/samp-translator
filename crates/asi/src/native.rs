@@ -366,6 +366,60 @@ struct Prepared {
     spans: Vec<u32>,
     runs: Vec<Run>,
 }
+impl Prepared {
+    fn message(&self) -> Message {
+        Message {
+            slot: self.slot,
+            raw: self.raw.as_ptr(),
+            len: self.raw.len() as u32,
+            original: self.original.as_ptr(),
+            display: self.display.as_ptr(),
+            spans: self.spans.as_ptr(),
+            runs: self.runs.as_ptr(),
+            count: self.runs.len() as u32,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn check_gpu_chat(docs: &[samp_text::Document], service: &mut Service) {
+    unsafe extern "C" {
+        fn st_check_chat(messages: *const Message, count: u32, path: *const u16) -> bool;
+    }
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/preview");
+    std::fs::create_dir_all(&folder).unwrap();
+    let before = service.revision;
+    for (name, enabled) in [("gpu-original.bmp", false), ("gpu-chat.bmp", true)] {
+        let items: Vec<_> = docs
+            .iter()
+            .enumerate()
+            .map(|(slot, doc)| {
+                let row = client::Row {
+                    slot: slot as u32,
+                    prefix: Vec::new(),
+                    body: doc.raw().to_vec(),
+                    color: 0xffffff,
+                    prefix_color: 0xffffff,
+                    stamp: 0,
+                };
+                let item = prepare(row, doc, enabled.then_some(&mut *service), false).unwrap();
+                assert_eq!(item.display != item.original, enabled);
+                item
+            })
+            .collect();
+        let wire: Vec<_> = items.iter().map(Prepared::message).collect();
+        let path: Vec<_> = folder
+            .join(name)
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        assert!(unsafe { st_check_chat(wire.as_ptr(), wire.len() as u32, path.as_ptr()) });
+    }
+    assert!(!service.busy());
+    assert_eq!(service.revision, before);
+}
+
 fn plain(line: &Line) -> String {
     line.0.iter().map(|(_, x)| x.as_str()).collect()
 }
@@ -715,19 +769,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             if !demo && items.iter().any(|i| i.original != i.display) {
                 chat_event(1 << 24);
             }
-            let wire: Vec<_> = items
-                .iter()
-                .map(|i| Message {
-                    slot: i.slot,
-                    raw: i.raw.as_ptr(),
-                    len: i.raw.len() as u32,
-                    original: i.original.as_ptr(),
-                    display: i.display.as_ptr(),
-                    spans: i.spans.as_ptr(),
-                    runs: i.runs.as_ptr(),
-                    count: i.runs.len() as u32,
-                })
-                .collect();
+            let wire: Vec<_> = items.iter().map(Prepared::message).collect();
             // Show one real non-ASCII line under each encoding in the menu.
             // Ambiguous bytes never silently change the server encoding.
             let sample = rows.iter().rev().find(|r| !r.body.is_ascii());
