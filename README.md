@@ -49,6 +49,6 @@ Internet is needed for model downloads. The game, ASI loader and model weights a
 
 Targets **SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1**. All four have fixture checks; full in-game verification is still pending. Native text support varies by surface and server. CEF translation is experimental. The in-process adapter has fixture checks with CEF 140 and 150. External browser hosts require a compatible adapter. Compatibility varies between custom launchers, and full in-game verification is pending. See [CEF compatibility](docs/cef.md).
 
-[Validation status](docs/VALIDATION.md) · [Roadmap](TODO.md) · [Report an issue](https://github.com/moreveal/samp-translator/issues)
+[Validation status](docs/VALIDATION.md) · [Report an issue](https://github.com/moreveal/samp-translator/issues)
 
 <sub>[Build & test](docs/BUILD.md) · [Benchmarks](bench/GPU.md) · [Third-party notices](THIRD-PARTY.txt)</sub>

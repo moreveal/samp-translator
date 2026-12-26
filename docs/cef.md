@@ -72,3 +72,18 @@ TriggerCefApiEvent message and argument types. The host prefixes the API
 group "cef" when serializing the local call.
 The native dispatcher receives that group followed by the method name.
 The bridge matches both fields before consuming its message.
+
+## Shared translation reuse
+
+All surfaces use the active model service's answer cache. Entries are keyed
+by the exact decoded model request and stay scoped to the model/direction.
+Contextual or alignment requests retain their full input key.
+The cache uses least-recently-used eviction, at most 1024 entries and a
+1 MiB accounted budget for keys, values and entry metadata per active
+service. Container allocation overhead remains bounded by the entry limit.
+Results are kept only in RAM.
+
+CEF may complete up to 16 ready cache hits per scheduler visit even while
+an unrelated model request is busy. Reopening a document creates new node
+identities, but does not require new inference for resident exact requests.
+Misses still enter the same model admission path as other surfaces.

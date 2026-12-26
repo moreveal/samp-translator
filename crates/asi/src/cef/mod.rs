@@ -206,50 +206,51 @@ fn receive_browser(browser: u32, payload: &str) -> bool {
     true
 }
 pub(crate) fn tick(service: Option<&mut Service>) {
-    let Some(service) = service.filter(|v| v.ready && !v.busy()) else {
+    let Some(service) = service.filter(|value| value.ready) else {
         return;
     };
-    let job = HUB.try_lock().ok().and_then(|h| {
-        if h.enabled {
-            h.pending.front().cloned()
-        } else {
-            None
+    // Complete a bounded batch of cache hits even while another request runs.
+    for _ in 0..16 {
+        let job = HUB.try_lock().ok().and_then(|hub| {
+            if hub.enabled {
+                hub.pending.front().cloned()
+            } else {
+                None
+            }
+        });
+        let Some(job) = job else { break };
+        let text = match Document::new(job.text.as_bytes(), Page::Utf8, &[]) {
+            Ok(document) => match pipeline::render(&document, service, 8, false) {
+                pipeline::Output::Pending | pipeline::Output::Preview(_) => break,
+                pipeline::Output::Final(parts) => {
+                    Some(parts.into_iter().map(|part| part.text).collect::<String>())
+                }
+                pipeline::Output::Failed => None,
+            },
+            Err(_) => None,
+        };
+        let Ok(mut hub) = HUB.lock() else { break };
+        if !hub.enabled || hub.epoch != job.epoch {
+            break;
         }
-    });
-    let Some(job) = job else { return };
-    let Ok(document) = Document::new(job.text.as_bytes(), Page::Utf8, &[]) else {
-        return;
-    };
-    let result = pipeline::render(&document, service, 8, false);
-    let text = match result {
-        pipeline::Output::Pending | pipeline::Output::Preview(_) => return,
-        pipeline::Output::Final(parts) => {
-            Some(parts.into_iter().map(|p| p.text).collect::<String>())
+        if !hub.pending.front().is_some_and(|value| {
+            value.browser == job.browser
+                && value.document == job.document
+                && value.id == job.id
+                && value.revision == job.revision
+        }) {
+            continue;
         }
-        pipeline::Output::Failed => None,
-    };
-    let Ok(mut hub) = HUB.lock() else { return };
-    if !hub.enabled || hub.epoch != job.epoch {
-        return;
-    }
-    if !hub.pending.front().is_some_and(|v| {
-        v.browser == job.browser
-            && v.document == job.document
-            && v.id == job.id
-            && v.revision == job.revision
-    }) {
-        return;
-    }
-    hub.pending.pop_front();
-
-    if let Some(text) = text {
-        if let Some(browser) = hub
-            .browsers
-            .get_mut(&job.browser)
-            .filter(|v| v.document == job.document)
-        {
-            if browser.replies.len() < 256 {
-                browser.replies.push_back(json!({"document":job.document,"epoch":job.epoch,"id":job.id,"revision":job.revision,"text":text}));
+        hub.pending.pop_front();
+        if let Some(text) = text {
+            if let Some(browser) = hub
+                .browsers
+                .get_mut(&job.browser)
+                .filter(|value| value.document == job.document)
+            {
+                if browser.replies.len() < 256 {
+                    browser.replies.push_back(json!({"document":job.document,"epoch":job.epoch,"id":job.id,"revision":job.revision,"text":text}));
+                }
             }
         }
     }

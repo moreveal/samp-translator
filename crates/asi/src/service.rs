@@ -164,7 +164,13 @@ pub(crate) fn valid_translation(value: &str) -> bool {
 // to their exact input so a damaged entry or swapped value becomes a miss.
 // This is an in-memory consistency check, with no persisted player text.
 #[derive(Default)]
-pub(crate) struct Answers(std::collections::HashMap<String, (String, u64)>);
+pub(crate) struct Answers {
+    items: std::collections::HashMap<String, (String, u64, std::cell::Cell<u64>, usize)>,
+    clock: std::cell::Cell<u64>,
+    bytes: usize,
+}
+const ANSWER_BYTES: usize = 1024 * 1024;
+const ANSWER_COUNT: usize = 1024;
 
 impl Answers {
     fn stamp(key: &str, value: &str) -> u64 {
@@ -174,14 +180,57 @@ impl Answers {
         h.finish()
     }
 
-    fn insert(&mut self, key: String, value: String) {
-        let stamp = Self::stamp(&key, &value);
-        self.0.insert(key, (value, stamp));
+    fn charge(key: &String, value: &String) -> usize {
+        key.capacity()
+            + value.capacity()
+            + size_of::<(String, (String, u64, std::cell::Cell<u64>, usize))>()
+            + 24
     }
-
+    fn remove(&mut self, key: &str) {
+        if let Some((_, (_, _, _, charge))) = self.items.remove_entry(key) {
+            self.bytes -= charge;
+        }
+    }
+    fn clear(&mut self) {
+        self.items.clear();
+        self.bytes = 0;
+    }
+    fn insert(&mut self, key: String, value: String) -> Vec<String> {
+        self.remove(&key);
+        let charge = Self::charge(&key, &value);
+        let mut removed = Vec::new();
+        if charge > ANSWER_BYTES {
+            return removed;
+        }
+        while self.items.len() >= ANSWER_COUNT || self.bytes + charge > ANSWER_BYTES {
+            let Some(old) = self
+                .items
+                .iter()
+                .min_by_key(|(_, (_, _, used, _))| used.get())
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.remove(&old);
+            removed.push(old);
+        }
+        let stamp = Self::stamp(&key, &value);
+        let used = self.clock.get().wrapping_add(1);
+        self.clock.set(used);
+        self.bytes += charge;
+        self.items
+            .insert(key, (value, stamp, std::cell::Cell::new(used), charge));
+        removed
+    }
     pub(crate) fn get(&self, key: &str) -> Option<&String> {
-        let (value, stamp) = self.0.get(key)?;
-        (Self::stamp(key, value) == *stamp).then_some(value)
+        let (value, stamp, used, _) = self.items.get(key)?;
+        if Self::stamp(key, value) != *stamp {
+            return None;
+        }
+        let now = self.clock.get().wrapping_add(1);
+        self.clock.set(now);
+        used.set(now);
+        Some(value)
     }
 
     pub(crate) fn contains_key(&self, key: &str) -> bool {
@@ -189,29 +238,40 @@ impl Answers {
     }
 
     #[cfg(test)]
-    pub(crate) fn len(&self) -> usize { self.0.len() }
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
 
     #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
 
     #[cfg(test)]
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &String> { self.0.keys() }
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &String> {
+        self.items.keys()
+    }
 
     #[cfg(test)]
     pub(crate) fn payload(&self) -> usize {
-        self.0.iter().map(|(key, (value, _))| key.len() + value.len() + size_of::<u64>()).sum()
+        self.items
+            .iter()
+            .map(|(key, (value, _, _, _))| key.len() + value.len() + size_of::<u64>())
+            .sum()
     }
 
     #[cfg(test)]
     pub(crate) fn damage(&mut self, key: &str) {
-        self.0.get_mut(key).unwrap().0.push('!');
+        self.items.get_mut(key).unwrap().0.push('!');
     }
 }
 
 #[cfg(test)]
 impl std::ops::Index<&str> for Answers {
     type Output = String;
-    fn index(&self, key: &str) -> &String { self.get(key).unwrap() }
+    fn index(&self, key: &str) -> &String {
+        self.get(key).unwrap()
+    }
 }
 
 pub struct Service {
@@ -229,7 +289,6 @@ pub struct Service {
     pub revision: u64,
     pub structure: crate::structure::Observer,
     boundaries: std::collections::HashMap<String, (u8, usize)>,
-    order: std::collections::VecDeque<String>,
     pending: Option<String>,
     obsolete: bool,
     started: Instant,
@@ -261,7 +320,10 @@ pub fn init_player_models() {
 }
 
 pub fn models(root: &std::path::Path) -> PathBuf {
-    PLAYER_MODELS.get().cloned().unwrap_or_else(|| root.join("models"))
+    PLAYER_MODELS
+        .get()
+        .cloned()
+        .unwrap_or_else(|| root.join("models"))
 }
 
 #[test]
@@ -442,7 +504,6 @@ impl Service {
             revision: 0,
             structure: Default::default(),
             boundaries: Default::default(),
-            order: Default::default(),
             pending: None,
             obsolete: false,
             started: Instant::now(),
@@ -459,9 +520,8 @@ impl Service {
     // Keep an installed model loaded across an encoding change. A pending
     // request still occupies the worker until its one final response arrives.
     pub fn reset_decoder(&mut self) {
-        self.cache.0.clear();
+        self.cache.clear();
         self.boundaries.clear();
-        self.order.clear();
         self.failed.clear();
         self.structure = Default::default();
         self.obsolete = self.pending.is_some();
@@ -483,11 +543,6 @@ impl Service {
                         self.revision = self.revision.wrapping_add(1);
                         return true;
                     }
-                    if self.cache.0.len() >= 1024
-                        && let Some(old) = self.order.pop_front()
-                    {
-                        self.evict(&old);
-                    }
                     let ok = if key.starts_with(crate::alignment::ALIGNED) {
                         crate::alignment::validate(&key, &value)
                     } else {
@@ -497,9 +552,10 @@ impl Service {
                         self.failed.insert(key.clone());
                     }
                     let result = if ok { value } else { key.clone() };
-                    self.order.push_back(key.clone());
                     self.revision = self.revision.wrapping_add(1);
-                    self.cache.insert(key, result);
+                    for old in self.cache.insert(key, result) {
+                        self.evict(&old);
+                    }
                 }
             }
             Err(mpsc::TryRecvError::Disconnected) => return false,
@@ -519,7 +575,9 @@ impl Service {
         // The aligned key drops outer whitespace. Never retain a boundary
         // that cannot be recovered from that exact key on cache eviction.
         // A protected document may have the same visible text as plain prose.
-        if self.shared || text.len() > 1024 || text.trim() != text
+        if self.shared
+            || text.len() > 1024
+            || text.trim() != text
             || !matches!(doc.spans().next(), Some((samp_text::Kind::Text, v)) if v == text)
         {
             return None;
@@ -531,9 +589,10 @@ impl Service {
             if owner != source {
                 return None;
             }
-            if text.split_at_checked(i).is_some_and(|(a, b)| {
-                !a.is_empty() && b.starts_with(char::is_whitespace)
-            }) {
+            if text
+                .split_at_checked(i)
+                .is_some_and(|(a, b)| !a.is_empty() && b.starts_with(char::is_whitespace))
+            {
                 return Some(i);
             }
             self.boundaries.remove(text);
@@ -576,11 +635,15 @@ impl Service {
             .and_then(|k| k.split_once('\x1f'))
         {
             let full = format!("{a}{b}");
-            if self.boundaries.get(&full).is_some_and(|&(_, i)| i == a.len()) {
+            if self
+                .boundaries
+                .get(&full)
+                .is_some_and(|&(_, i)| i == a.len())
+            {
                 self.boundaries.remove(&full);
             }
         }
-        self.cache.0.remove(old);
+        self.cache.remove(old);
         self.failed.remove(old);
     }
 
@@ -588,11 +651,13 @@ impl Service {
         if !self.available() || self.cache.contains_key(key) {
             return;
         }
-        if self.cache.0.contains_key(key) {
+        if self.cache.items.contains_key(key) {
             self.evict(key);
-            self.order.retain(|entry| entry != key);
         }
-        if self.tx.try_send((key.to_owned(), live, self.reverse)).is_ok()
+        if self
+            .tx
+            .try_send((key.to_owned(), live, self.reverse))
+            .is_ok()
         {
             self.pending = Some(key.to_owned());
             self.started = Instant::now();
@@ -606,6 +671,74 @@ pub(crate) static MODEL_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(()
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_answer_is_shared_by_surfaces_while_another_query_is_busy() {
+        let (tx, requests) = mpsc::sync_channel(4);
+        let (replies, rx) = mpsc::channel();
+        let mut service = Service {
+            shared: false,
+            reverse: false,
+            beam_search: false,
+            progress: Arc::new(AtomicU32::new(0)),
+            tx,
+            preview: Arc::new(std::sync::Mutex::new(None)),
+            rx,
+            _job: Arc::new(Job::new().unwrap()),
+            ready: true,
+            failed: Default::default(),
+            cache: Default::default(),
+            revision: 0,
+            structure: Default::default(),
+            boundaries: Default::default(),
+            pending: None,
+            obsolete: false,
+            started: Instant::now(),
+        };
+        let document =
+            samp_text::Document::new("Добрый день.".as_bytes(), samp_text::Page::Utf8, &[])
+                .unwrap();
+        assert!(matches!(
+            crate::pipeline::render(&document, &mut service, 1, false),
+            crate::pipeline::Output::Pending
+        ));
+        assert!(requests.try_recv().is_ok());
+        replies.send("Good afternoon.".to_owned()).unwrap();
+        assert!(service.poll());
+        service.pending = Some("A different request".into());
+        for source in 1..=8 {
+            let answer = crate::pipeline::render(&document, &mut service, source, false);
+            let crate::pipeline::Output::Final(parts) = answer else {
+                panic!("Cached answer missing for source {source}")
+            };
+            assert_eq!(
+                parts.into_iter().map(|part| part.text).collect::<String>(),
+                "Good afternoon."
+            );
+        }
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn answer_cache_bounds_bytes_and_keeps_recent_hits() {
+        let mut answers = Answers::default();
+        for index in 0..ANSWER_COUNT {
+            answers.insert(format!("key-{index}"), "value".into());
+        }
+        assert_eq!(answers.get("key-0").map(String::as_str), Some("value"));
+        let removed = answers.insert("new".into(), "value".into());
+        assert_eq!(removed, vec!["key-1"]);
+        assert!(answers.get("key-0").is_some());
+        assert!(answers.items.len() <= ANSWER_COUNT);
+        for index in 0..200 {
+            answers.insert(format!("large-{index}"), "x".repeat(16384));
+        }
+        assert!(answers.bytes <= ANSWER_BYTES);
+        assert!(answers.items.len() < ANSWER_COUNT);
+        answers.insert("oversized".into(), "x".repeat(ANSWER_BYTES + 1));
+        assert!(answers.get("oversized").is_none());
+        assert!(answers.bytes <= ANSWER_BYTES);
+    }
+
     #[test]
     fn cleanup_preserves_current_busy_and_unverified_files() {
         let root = std::env::temp_dir().join(format!("samp-clean-{}", std::process::id()));
@@ -856,7 +989,8 @@ mod tests {
                 let padded = format!("{plain} ");
                 let make = |text: &str| Document::new(text.as_bytes(), Page::Utf8, &[]).unwrap();
                 for tail in ["письмо", "уведомление", "сообщение"] {
-                    s.structure.observe(2, &make(&format!("Поступило новое {tail}")));
+                    s.structure
+                        .observe(2, &make(&format!("Поступило новое {tail}")));
                 }
                 assert_eq!(s.plan_boundary(2, &make(&padded)), None);
                 assert!(!s.boundaries.contains_key(&padded));
