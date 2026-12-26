@@ -29,7 +29,7 @@ use crate::profiles::PROFILES;
 use crate::profiles::Profile;
 pub struct Client(usize, pub Profile);
 const SIZE: usize = 252;
-const KEEP: usize = 100;
+pub(crate) const KEEP: usize = 100;
 const START: usize = 306 + (100 - KEEP) * SIZE;
 pub(crate) fn copy<const N: usize>(address: usize) -> Option<[u8; N]> {
     let mut data = [0; N];

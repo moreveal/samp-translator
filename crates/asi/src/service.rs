@@ -242,7 +242,7 @@ pub(crate) struct Answers {
     bytes: usize,
 }
 const ANSWER_BYTES: usize = 1024 * 1024;
-const ANSWER_COUNT: usize = 1024;
+pub(crate) const ANSWER_COUNT: usize = 1024;
 
 impl Answers {
     fn stamp(key: &str, value: &str) -> u64 {
@@ -358,6 +358,7 @@ pub struct Service {
     pub ready: bool,
     pub failed: std::collections::HashSet<String>,
     pub cache: Answers,
+    pub history: crate::view::History,
     pub revision: u64,
     pub structure: crate::structure::Observer,
     boundaries: std::collections::HashMap<String, (u8, usize)>,
@@ -575,6 +576,7 @@ impl Service {
             ready: reverse,
             failed: Default::default(),
             cache: Default::default(),
+            history: Default::default(),
             revision: 0,
             structure: Default::default(),
             boundaries: Default::default(),
@@ -595,6 +597,7 @@ impl Service {
     // request still occupies the worker until its one final response arrives.
     pub fn reset_decoder(&mut self) {
         self.cache.clear();
+        self.history = Default::default();
         self.boundaries.clear();
         self.failed.clear();
         self.structure = Default::default();
@@ -795,6 +798,7 @@ mod tests {
             ready: true,
             failed: Default::default(),
             cache: Default::default(),
+            history: Default::default(),
             revision: 0,
             structure: Default::default(),
             boundaries: Default::default(),
@@ -859,6 +863,101 @@ mod tests {
             );
         }
         assert!(requests.try_recv().is_err());
+    }
+
+    fn cell(n: usize) -> String {
+        let letter =
+            |i: usize| char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[i % 52]);
+        format!("{}{}", letter(n / 52), letter(n))
+    }
+
+    #[test]
+    fn chat_history_does_not_resubmit_evicted_fragments() {
+        use crate::{client::Row, view::decoded};
+        use samp_text::{Document, Page};
+        let (mut service, requests, replies) = ready_service(false);
+        // A refresh visits all 100 rows after every reply. Eleven different
+        // cells per row exceed the fragment LRU even with very short answers.
+        let rows: Vec<_> = (0..100)
+            .map(|slot| {
+                let body = (0..11)
+                    .map(|col| cell(slot as usize * 11 + col))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                let doc = Document::new(body.as_bytes(), Page::Utf8, &[]).unwrap();
+                let row = Row {
+                    slot,
+                    stamp: 1,
+                    prefix: vec![],
+                    prefix_color: 0,
+                    body: body.into_bytes(),
+                    color: 0xffffff,
+                };
+                (row, doc)
+            })
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let mut completed = 0;
+            for (row, doc) in rows.iter().rev() {
+                let line = decoded(row, doc, Some(&mut service));
+                if line.0.iter().filter(|(_, s)| s == "Translated").count() == 11 {
+                    completed += 1;
+                }
+            }
+            let Ok((key, _, _)) = requests.try_recv() else {
+                assert_eq!(completed, rows.len());
+                break;
+            };
+            assert!(
+                seen.insert(key),
+                "duplicate request after {} unique keys",
+                seen.len()
+            );
+            replies.send("Translated".into()).unwrap();
+            assert!(service.poll());
+        }
+        assert_eq!(seen.len(), 1100);
+        assert!(service.cache.len() <= ANSWER_COUNT);
+        let (row, doc) = &rows[99];
+        let mut changed = row.clone();
+        changed.color = 0xff00ff;
+        changed.prefix = b"New".to_vec();
+        let line = decoded(&changed, doc, Some(&mut service));
+        assert_eq!(line.0[0].1, "New");
+        assert_eq!(line.0[2], (changed.color, "Translated".into()));
+        assert!(requests.try_recv().is_err());
+        let protected = Document::new(rows[0].1.raw(), Page::Utf8, &["AA"]).unwrap();
+        let line = decoded(&rows[0].0, &protected, Some(&mut service));
+        assert_eq!(line.0[0].1, "AA");
+        assert!(requests.try_recv().is_err());
+        service.reset_decoder();
+        assert_eq!(
+            decoded(row, doc, Some(&mut service)),
+            decoded(row, doc, None)
+        );
+        assert!(requests.try_recv().is_ok());
+    }
+
+    #[test]
+    fn oversized_table_cannot_cycle_through_the_fragment_cache() {
+        use crate::pipeline::{Output, render};
+        use samp_text::{Document, Page};
+        let (mut service, requests, _) = ready_service(false);
+        let mut table = (0..=ANSWER_COUNT).map(cell).collect::<Vec<_>>();
+        let doc = Document::new(table.join("|").as_bytes(), Page::Utf8, &[]).unwrap();
+        assert!(matches!(
+            render(&doc, &mut service, 2, false),
+            Output::Failed
+        ));
+        assert!(requests.try_recv().is_err());
+        table[ANSWER_COUNT] = table[0].clone();
+        let doc = Document::new(table.join("|").as_bytes(), Page::Utf8, &[]).unwrap();
+        assert!(matches!(
+            render(&doc, &mut service, 2, false),
+            Output::Pending
+        ));
+        assert_eq!(requests.try_recv().unwrap().0, "AA");
     }
 
     #[test]

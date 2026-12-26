@@ -1,4 +1,4 @@
-use crate::{client::Row, service::Service};
+use crate::{client::Row, pipeline::Part, service::Service};
 use samp_text::{Document, Kind, Page};
 include!(concat!(env!("OUT_DIR"), "/routes.rs"));
 pub const PAGES: [(Page, &str); 5] = [
@@ -11,6 +11,68 @@ pub const PAGES: [(Page, &str); 5] = [
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Line(pub Vec<(u32, String)>);
+
+// Each reply refreshes the whole chat. Retain completed bodies on their
+// service so a history larger than the fragment cache can still converge.
+// The current row supplies the prefix and base color on every redraw.
+#[derive(Default)]
+pub(crate) struct History {
+    bodies: std::collections::HashMap<String, Body>,
+    clock: u64,
+}
+
+struct Body {
+    spans: Vec<(Kind, usize)>,
+    parts: Vec<Part>,
+    used: u64,
+}
+
+impl History {
+    fn get(&mut self, doc: &Document) -> Option<&[Part]> {
+        let body = self.bodies.get_mut(doc.text())?;
+        if !doc
+            .spans()
+            .map(|(k, s)| (k, s.len()))
+            .eq(body.spans.iter().copied())
+        {
+            return None;
+        }
+        self.clock = self.clock.wrapping_add(1);
+        body.used = self.clock;
+        Some(&body.parts)
+    }
+
+    fn remember(&mut self, doc: &Document, parts: Vec<Part>) {
+        let spans: Vec<_> = doc.spans().map(|(k, s)| (k, s.len())).collect();
+        let bytes = doc.text().len()
+            + spans.capacity() * size_of::<(Kind, usize)>()
+            + parts.capacity() * size_of::<Part>()
+            + parts.iter().map(|p| p.text.capacity()).sum::<usize>();
+        if bytes > 8192 {
+            return;
+        }
+        if self.bodies.len() >= crate::client::KEEP
+            && !self.bodies.contains_key(doc.text())
+            && let Some(old) = self
+                .bodies
+                .iter()
+                .min_by_key(|(_, b)| b.used)
+                .map(|(s, _)| s.clone())
+        {
+            self.bodies.remove(&old);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.bodies.insert(
+            doc.text().into(),
+            Body {
+                spans,
+                parts,
+                used: self.clock,
+            },
+        );
+    }
+}
+
 impl Line {
     pub fn add(&mut self, c: u32, v: &str) {
         if !v.is_empty() {
@@ -43,19 +105,29 @@ pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line
     };
     // This source supplies only a display slot and prefix. Neither identifies
     // an author or a channel, even when two adjacent prefixes match.
-    let turn = samp_text::conversation::Turn::isolated(doc.text());
-    if let Some(Output::Final(parts)) = service.map(|s| incoming(doc, s, &turn)) {
-        for p in parts {
-            add(p.color.unwrap_or(row.color), p.kind, &p.text);
-        }
-    } else {
-        let mut color = row.color;
-        for (kind, text) in doc.spans() {
-            if let Kind::Color(c) = kind {
-                color = c;
+    if let Some(service) = service {
+        let mut display = |parts: &[Part]| {
+            for p in parts {
+                add(p.color.unwrap_or(row.color), p.kind, &p.text);
             }
-            add(color, kind, text);
+        };
+        if let Some(parts) = service.history.get(doc) {
+            display(parts);
+            return line;
         }
+        let turn = samp_text::conversation::Turn::isolated(doc.text());
+        if let Output::Final(parts) = incoming(doc, service, &turn) {
+            display(&parts);
+            service.history.remember(doc, parts);
+            return line;
+        }
+    }
+    let mut color = row.color;
+    for (kind, text) in doc.spans() {
+        if let Kind::Color(c) = kind {
+            color = c;
+        }
+        add(color, kind, text);
     }
     line
 }

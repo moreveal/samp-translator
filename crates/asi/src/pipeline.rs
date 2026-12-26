@@ -156,6 +156,23 @@ fn render_with(
     let align = mode != Alignment::None
         && (!live || !spans.iter().any(|(k, _)| matches!(k, Kind::Color(_))));
     let integers = (align && mode == Alignment::ColorsAndIntegers) || (!live && provider.is_some());
+    // Rendering restarts at the first cell after each miss. If even the
+    // independent plain cells cannot coexist, polling would evict the start
+    // of the document forever. Repeated cells only need one cache entry.
+    if spans.len() > 2 * crate::service::ANSWER_COUNT {
+        let mut keys = std::collections::HashSet::new();
+        for cell in spans.split(|(kind, _)| {
+            !matches!(kind, Kind::Text | Kind::Color(_)) && !(integers && *kind == Kind::Number)
+        }) {
+            if let [(Kind::Text, text)] = cell
+                && text.chars().any(char::is_alphabetic)
+                && keys.insert(text.trim())
+                && keys.len() > crate::service::ANSWER_COUNT
+            {
+                return Output::Failed;
+            }
+        }
+    }
     let mut parts: Vec<Part> = Vec::new();
     let mut color = None;
     let mut pos = 0;
