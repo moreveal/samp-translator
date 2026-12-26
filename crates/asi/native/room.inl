@@ -29,7 +29,7 @@ template <unsigned Count> struct Sites {
         return mask & ~ambiguous;
     }
 };
-using Layout = Sites<7>;
+using Layout = Sites<9>;
 bool matches(const unsigned char *code, const Method &method) {
     auto next = std::begin(method.relocations);
     uint64_t digest = 14695981039346656037ULL;
@@ -118,41 +118,99 @@ Draw draw;
 Measure measure;
 void *drawEntry, *measureEntry;
 thread_local bool presenting = false;
-static void __fastcall present(Plain *row, void *, float *position) {
-    if (!presenting && row && row->type && row->type[1] == drawEntry && row->type[2] == measureEntry &&
-        row->begin == row->end && position && row->text.valid() && row->text.length) {
-        chat_event(1u << 27);
-        char buffer[8193];
-        unsigned count = chat_presentation(row->text.data(), row->text.length, buffer, sizeof buffer,
-                                           row->color & 0xffffff);
-        if (count && (count != row->text.length || memcmp(buffer, row->text.data(), count))) {
-            Plain copy = *row;
-            copy.text = Text::view(buffer, count);
-            copy.width = -1.f;
-            presenting = true;
-            measure(&copy);
-            if (copy.width > 0 && copy.width < 16384 && position[0] >= 0 && position[0] < 16384 &&
-                position[1] >= 0 && position[1] < 16384) {
-                auto bounds = RECT{LONG(position[0]), LONG(position[1]), LONG(position[0] + copy.width),
-                                   LONG(position[1] + 18)};
-                POINT point{};
-                auto window = GetForegroundWindow();
-                DWORD pid = 0;
-                GetWindowThreadProcessId(window, &pid);
-                if (pid == GetCurrentProcessId() && GetCursorPos(&point) &&
-                    ScreenToClient(window, &point) && PtInRect(&bounds, point)) {
-                    roomHover = {};
-                    roomHover.bounds = bounds;
-                    room_original(row->text.data(), row->text.length, row->color);
-                }
-            }
-            draw(&copy, position);
-            presenting = false;
-            chat_event(1u << 28);
-            return;
+// A composite row draws its timestamp and advances each child by the
+// float returned by that child's Draw. Only the text child exposes both
+// its final position and its string. The shared font also draws controls.
+struct InlineText {
+    void **type;
+    unsigned color;
+    Text text;
+    float width;
+};
+static_assert(offsetof(InlineText, text) == 8 && offsetof(InlineText, width) == 32);
+using InlineDraw = float(__thiscall *)(InlineText *, float *);
+using InlineMeasure = float(__thiscall *)(InlineText *);
+InlineDraw inlineDraw;
+InlineMeasure inlineMeasure;
+void *inlineEntry;
+thread_local Plain *ownerRow = nullptr;
+
+static bool owns(const Plain *row, const InlineText *item) {
+    if (!row || !row->begin)
+        return false;
+    auto first = reinterpret_cast<uintptr_t>(row->begin);
+    auto last = reinterpret_cast<uintptr_t>(row->end);
+    if (last <= first || last > reinterpret_cast<uintptr_t>(row->limit) ||
+        (last - first) % sizeof(void *) || last - first > 4096 * sizeof(void *))
+        return false;
+    auto children = static_cast<void **>(row->begin);
+    for (size_t i = 0; i < (last - first) / sizeof(void *); ++i)
+        if (children[i] == item)
+            return true;
+    return false;
+}
+
+template<class Item, class MeasureItem, class Paint>
+static bool translated(Item *row, float *position, MeasureItem size, Paint paint) {
+    if (!position || !row->text.valid() || !row->text.length)
+        return false;
+    chat_event(1u << 27);
+    char buffer[8193];
+    unsigned count = chat_presentation(row->text.data(), row->text.length, buffer, sizeof buffer,
+                                       row->color & 0xffffff);
+    if (!count || (count == row->text.length && !memcmp(buffer, row->text.data(), count)))
+        return false;
+    Item copy = *row;
+    copy.text = Text::view(buffer, count);
+    copy.width = -1.f;
+    presenting = true;
+    size(&copy);
+    if (!(copy.width > 0 && copy.width < 16384)) {
+        presenting = false;
+        return false;
+    }
+    if (position[0] >= 0 && position[0] < 16384 && position[1] >= 0 && position[1] < 16384) {
+        auto bounds = RECT{LONG(position[0]), LONG(position[1]), LONG(position[0] + copy.width),
+                           LONG(position[1] + 18)};
+        POINT point{};
+        auto window = GetForegroundWindow();
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (pid == GetCurrentProcessId() && GetCursorPos(&point) &&
+            ScreenToClient(window, &point) && PtInRect(&bounds, point)) {
+            roomHover = {};
+            roomHover.bounds = bounds;
+            room_original(row->text.data(), row->text.length, row->color);
         }
     }
-    draw(row, position);
+    paint(&copy);
+    presenting = false;
+    chat_event(1u << 28);
+    return true;
+}
+
+static float __fastcall presentInline(InlineText *item, void *, float *position) {
+    float advance;
+    if (!presenting && item && owns(ownerRow, item) && item->type && item->type[1] == inlineEntry &&
+        item->type[2] == reinterpret_cast<void *>(inlineMeasure) &&
+        translated(item, position, inlineMeasure, [&](InlineText *copy) { advance = inlineDraw(copy, position); }))
+        return advance;
+    return inlineDraw(item, position);
+}
+
+static void __fastcall present(Plain *row, void *, float *position) {
+    auto previous = ownerRow;
+    ownerRow = nullptr;
+    bool handled = false;
+    if (!presenting && row && row->type && row->type[1] == drawEntry && row->type[2] == measureEntry) {
+        if (row->begin != row->end)
+            ownerRow = row;
+        else
+            handled = translated(row, position, measure, [&](Plain *copy) { draw(copy, position); });
+    }
+    if (!handled)
+        draw(row, position);
+    ownerRow = previous;
 }
 } // namespace room
 

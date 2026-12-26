@@ -13,3 +13,7 @@
     {581, 0x5a33e8151334999bULL, {6, 21, 42, 49, 54, 59, 67, 78, 84, 90, 98, 105, 115, 142, 167, 180, 191, 236, 243, 283, 301, 321, 337, 346, 353, 380, 392, 406, 424, 444, 460, 467, 494, 500, 506, 517, 526, 533, 541, 547, 552, 573}},
     // ChatString24::AssignBytes
     {213, 0x7ebcdf896b7636b7ULL, {43, 76, 139, 161, 185, 209}},
+    // Inline text draw returns the advance used by the next child.
+    {44, 0x359daf820402f70eULL, {29}},
+    // Inline text measure includes native item spacing.
+    {88, 0xc7596e0671392953ULL, {46, 52}},

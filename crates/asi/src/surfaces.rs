@@ -34,7 +34,7 @@ impl Surface {
     }
 
     fn document(self, raw: &[u8], server: Page) -> Result<Document, samp_text::Error> {
-        if matches!(self, Self::Utf8Bubble | Self::Utf8Label) {
+        if matches!(self, Self::Chat | Self::Utf8Bubble | Self::Utf8Label) {
             // The font bridge can display supplementary symbols and private-use glyphs.
             return Document::renderer_utf8(raw, |c| {
                 matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10fffd}')
@@ -916,7 +916,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn world_price_glyph_survives_with_a_legacy_server_code_page() {
+    fn renderer_price_glyph_survives_with_a_legacy_server_code_page() {
         use crate::pipeline::{Answer, Engine};
         struct Translate;
         impl Engine for Translate {
@@ -925,13 +925,13 @@ pub(crate) mod tests {
                 Answer::Final("Cost:")
             }
         }
-        let source = "Стоимость: {90EE90}{90EE90}\u{1fc22}1.000";
+        let source = "\u{f23b} Стоимость: {90EE90}{90EE90}\u{1fc22}1.000";
         assert!(Page::Cp1251.encode_display(source, 4096).is_err());
-        for kind in [Surface::Utf8Label, Surface::Utf8Bubble] {
+        for kind in [Surface::Chat, Surface::Utf8Label, Surface::Utf8Bubble] {
             let doc = kind.document(source.as_bytes(), Page::Cp1251).unwrap();
             let shown = render(&doc, &mut Translate, kind.settings_bit(), false)
                 .tagged(0xffffff).unwrap();
-            assert_eq!(shown, "Cost: {90EE90}{90EE90}\u{1fc22}1.000");
+            assert_eq!(shown, "\u{f23b} Cost: {90EE90}{90EE90}\u{1fc22}1.000");
         }
     }
 

@@ -950,6 +950,16 @@ namespace {
 std::string roomPainted, roomSent, roomValue;
 unsigned roomSends = 0;
 void __fastcall mockRoomMeasure(room::Plain *row, void *) { row->width = 210; }
+float __fastcall mockInlineMeasure(room::InlineText *item, void *) { return item->width = 211; }
+float __fastcall mockInlineDraw(room::InlineText *item, void *, float *) {
+    roomPainted.assign(item->text.data(), item->text.length);
+    return item->width;
+}
+float nextChildX;
+void __fastcall mockComposite(room::Plain *row, void *, float *pos) {
+    auto children = static_cast<void **>(row->begin);
+    nextChildX = pos[0] + room::presentInline(static_cast<room::InlineText *>(children[0]), nullptr, pos);
+}
 void __fastcall mockRoomDraw(room::Plain *row, void *, float *) {
     roomPainted.assign(row->text.data(), row->text.length);
 }
@@ -1022,6 +1032,27 @@ int checkRoom(const Frame &frame) {
     room::present(&row, nullptr, pos);
     if (roomPainted != source)
         return -__LINE__;
+    room::inlineDraw = reinterpret_cast<room::InlineDraw>(mockInlineDraw);
+    room::inlineMeasure = reinterpret_cast<room::InlineMeasure>(mockInlineMeasure);
+    void *childTable[] = {nullptr, room::inlineEntry, reinterpret_cast<void *>(room::inlineMeasure)};
+    room::InlineText item{childTable, row.color, row.text, 19};
+    int control = 42;
+    void *children[] = {&item, &control};
+    row.begin = children;
+    row.end = row.limit = children + 2;
+    room::draw = reinterpret_cast<room::Draw>(mockComposite);
+    room::present(&row, nullptr, pos);
+    if (roomPainted.find("аэропорт") == std::string::npos || nextChildX != pos[0] + 211 ||
+        item.width != 19 || item.text.data() != source.c_str() || children[1] != &control || control != 42)
+        return -__LINE__;
+    if (room::presentInline(&item, nullptr, pos) != 19 || roomPainted != source)
+        return -__LINE__;
+    childTable[2] = nullptr;
+    room::present(&row, nullptr, pos);
+    if (roomPainted != source || nextChildX != pos[0] + 19)
+        return -__LINE__;
+    room::inlineDraw = nullptr;
+    room::inlineMeasure = nullptr;
     room::draw = nullptr;
     room::measure = nullptr;
     room::Text editor = row.text;
@@ -1336,6 +1367,13 @@ extern "C" unsigned room_start() {
         room::measure = reinterpret_cast<room::Measure>(m[1]);
         if (room_attach(m[0], reinterpret_cast<void *>(room::present), reinterpret_cast<void **>(&room::draw)))
             active |= 1;
+        if ((active & 1) && (found.bits() & 0x180) == 0x180) {
+            room::inlineEntry = m[7];
+            room::inlineMeasure = reinterpret_cast<room::InlineMeasure>(m[8]);
+            if (room_attach(m[7], reinterpret_cast<void *>(room::presentInline),
+                            reinterpret_cast<void **>(&room::inlineDraw)))
+                active |= 16;
+        }
     }
     if (mask & 2) {
         room::chatCallback = m[3];

@@ -1098,15 +1098,15 @@ mod tests {
         unsafe {
             let image = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
             assert!(!image.is_null());
-            let mut sites = [null_mut(); 7];
-            assert_eq!(room_layout(image, sites.as_mut_ptr()), 127);
-            for index in [0, 2, 3, 5] {
+            let mut sites = [null_mut(); 9];
+            assert_eq!(room_layout(image, sites.as_mut_ptr()), 511);
+            for index in [0, 2, 3, 5, 7] {
                 // Inert image only. No plugin entry point or callback is executed.
                 MinHook::create_hook(sites[index], st_callback(0)).unwrap();
                 MinHook::remove_hook(sites[index]).unwrap();
             }
-            let mut second = [null_mut(); 7];
-            assert_eq!(room_layout(image, second.as_mut_ptr()), 127);
+            let mut second = [null_mut(); 9];
+            assert_eq!(room_layout(image, second.as_mut_ptr()), 511);
             assert_eq!(sites, second);
             // A private, non-executable copy with no export directory should
             // resolve the same UI operations. Never change the loaded image.
@@ -1129,14 +1129,14 @@ mod tests {
             }
             assert_eq!(
                 room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()),
-                127
+                511
             );
             for (index, &site) in sites.iter().enumerate() {
                 let pos = site as usize - image as usize;
                 copy[pos] ^= 1;
                 assert_eq!(
                     room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()),
-                    127 ^ (1 << index)
+                    511 ^ (1 << index)
                 );
                 copy[pos] ^= 1;
             }

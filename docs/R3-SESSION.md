@@ -76,12 +76,16 @@ Run `/room` on the private fixture. Compare both copies of each colored line bef
 
 The adapter identifies UI operations by normalized code signatures. It does not need an API export, a particular filename, SAMPFUNCS or a launcher. Never require an incidental signal when the operation does not use it. A modified implementation can leave a single operation unavailable. See the adapter discovery rule in AGENTS.md.
 
-The chat room capabilities line in startup.log combines four values. Add 1 for plain message drawing, 2 for draft preview, 4 for transferring a draft to the editor and 8 for translated submit. A value of 0xf means all four paths were installed. Confirm the corresponding events and visual behavior separately. Existing rich messages with interactive children retain their original rendering. Hover currently assumes an 18-pixel row. Check small and large fonts. Oversize translated drafts stay in the editor without automatic splitting.
+The chat room capabilities line in startup.log combines five values. Add 1 for plain message drawing, 2 for draft preview, 4 for transferring a draft to the editor, 8 for translated submit and 16 for inline text in composite rows. A value of 0x1f means all five paths were installed. Confirm the corresponding events and visual behavior separately. Hover currently assumes an 18-pixel row. Check small and large fonts. Oversize translated drafts stay in the editor without automatic splitting.
+
+On the private fixture, compare a plain row and a row containing an icon, text and a clickable control. Test shorter and longer translations, then turn translation off. Check the icon, timestamp, original on hover, selection and click target after each change. The parent owns the timestamp and positions each child using the previous child's returned width. The font call alone loses that ownership and advance. Translate only verified text children during their own parent draw. Leave all controls on their native path. If either inline method is unavailable, the composite row stays original and plain rows still work.
 
 The optional SAMP_TEST_ROOM variable points to an inert x86 room plugin image for the room_profile test. It checks matching, callback creation without activation, removal, an image without exports and individual method mismatches. It never runs the host plugin. The DX9 check uses fixture callbacks, local models and a mock recipient. Neither test establishes live compatibility.
 
 
 ### Recorded room evidence
+
+With Translator 516916EA and room E5D6C9F6, two untranslated rows in the running client each contained a text child and a separate phone control. The previous adapter skipped any nonempty child list. This observation establishes the original failure only. Repeat the composite checks above in a client with the updated adapter.
 
 The owner confirmed manual testing and in-place translations on R3 at 2560×1440 with Translator A168A925 and room build E5D6C9F6 (SHA-256 prefixes). The log independently recorded room translation drawing, an active room editor, the preview alongside settings, translated submit and an original at EndScene. All available room binaries had the same digest. This observation covers one distinct room build.
 
