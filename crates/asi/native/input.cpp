@@ -472,10 +472,44 @@ void readWheel(LPARAM data) {
         observeRawWheel(raw.data.mouse);
 }
 
+// Consume the whole press, but close only on the matching release.
+bool escapeHeld = false;
+bool consumeEscape(UINT msg, WPARAM key, LPARAM data) {
+    if (key != VK_ESCAPE)
+        return false;
+    switch (msg) {
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (escapeHeld)
+            return true;
+        if (!settingsVisible.load() || (data & (1L << 30)))
+            return false;
+        escapeHeld = true;
+        return true;
+    case WM_CHAR:
+    case WM_SYSCHAR:
+        return escapeHeld;
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        if (!escapeHeld)
+            return false;
+        escapeHeld = false;
+        if (settingsVisible.load())
+            settingsCloseRequested.store(true);
+        return true;
+    default:
+        return false;
+    }
+}
+
 LRESULT CALLBACK menuMessages(int code, WPARAM action, LPARAM data) {
     if (code == HC_ACTION && action == PM_REMOVE) {
         auto msg = reinterpret_cast<MSG *>(data);
-        if (msg->hwnd == attached && msg->wParam == VK_RETURN && msg->message >= WM_KEYFIRST &&
+        if (msg->wParam == VK_ESCAPE && attached &&
+            (msg->hwnd == attached || IsChild(attached, msg->hwnd)) &&
+            consumeEscape(msg->message, msg->wParam, msg->lParam)) {
+            msg->message = WM_NULL;
+        } else if (msg->hwnd == attached && msg->wParam == VK_RETURN && msg->message >= WM_KEYFIRST &&
             msg->message <= WM_KEYLAST && handleEnter(msg->message, msg->wParam, msg->lParam)) {
             if (inputBase)
                 chat_event(1024);
@@ -514,6 +548,10 @@ ULONGLONG arrowDraft = 0;
 unsigned editClicks = 0;
 extern "C" bool onlineKeyboard(UINT, WPARAM);
 bool consumeChatMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM data) {
+    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY)
+        escapeHeld = false;
+    if (consumeEscape(msg, key, data))
+        return true;
     if (settingsVisible.load() && onlineKeyboard(msg, key))
         return true;
     if (msg == WM_NCDESTROY) {
@@ -613,7 +651,7 @@ void updateWheel(bool visible) {
     auto f = current();
     const bool outgoingEnabled = inputBase && f && f->mode && !(f->flags & 16) && (f->flags & 768);
     listenEnter(outgoingEnabled && (enterHandled || active(f->flags).edit));
-    listenWheel(visible || outgoingEnabled);
+    listenWheel(visible || escapeHeld || outgoingEnabled);
 }
 void bindChatKeys(HWND hwnd) {
     if (!attached && hwnd) {
@@ -759,6 +797,8 @@ extern "C" bool st_check_editor_encoding() {
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = "SAMPTranslatorEditorTest";
     wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+        if (w == VK_ESCAPE && m >= WM_KEYFIRST && m <= WM_KEYLAST)
+            return 1;
         if (m != WM_CHAR)
             return DefWindowProcA(h, m, w, l);
         if (IsWindowUnicode(h))
@@ -781,6 +821,21 @@ extern "C" bool st_check_editor_encoding() {
              SendMessageA(ansi, WM_CHAR, 'Z', 0) == 'Z' &&
              SendMessageA(ansi, WM_CHAR, 0xe2, 0) == L'в' &&
              SendMessageA(ansi, WM_CHAR, 0xff, 0) == L'я';
+        const bool previous = settingsVisible.exchange(true);
+        listenWheel(true);
+        MSG event{};
+        ok = ok && wheelQueue && PostMessageA(ansi, WM_KEYDOWN, VK_ESCAPE, 1) &&
+             PeekMessageA(&event, ansi, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE) &&
+             event.message == WM_NULL && !settingsCloseRequested.load() &&
+             !SendMessageA(ansi, WM_KEYDOWN, VK_ESCAPE, 1L << 30) &&
+             !SendMessageA(ansi, WM_CHAR, VK_ESCAPE, 0) &&
+             !settingsCloseRequested.load() &&
+             !SendMessageA(ansi, WM_KEYUP, VK_ESCAPE, 0) &&
+             settingsCloseRequested.exchange(false);
+        settingsVisible.store(false);
+        ok = ok && SendMessageA(ansi, WM_KEYDOWN, VK_ESCAPE, 0) == 1 &&
+             SendMessageA(ansi, WM_KEYUP, VK_ESCAPE, 0) == 1;
+        settingsVisible.store(previous);
         DestroyWindow(ansi);
     }
     UnregisterClassA(wc.lpszClassName, wc.hInstance);

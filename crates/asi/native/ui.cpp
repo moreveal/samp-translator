@@ -1290,6 +1290,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     pendingTip=nullptr;
     lateFrame=false;
     static unsigned menuProfile = 0;
+    if (settingsCloseRequested.exchange(false))
+        toggle = menu;
     if (toggle)
         menu = !menu;
     if (toggle || (menu && menuProfile != f.profile)) {

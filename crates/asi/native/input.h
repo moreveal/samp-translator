@@ -24,6 +24,7 @@ inline std::string testedTranslation;
 void bindChatKeys(HWND);
 
 inline std::atomic<bool> settingsVisible{false};
+inline std::atomic<bool> settingsCloseRequested{false};
 int takeListWheel();
 void testListWheel(HWND);
 

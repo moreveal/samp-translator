@@ -10,7 +10,7 @@
 
 <a href="#как-начать"><img src="docs/start.ru.svg" alt="Как начать"></a>&nbsp;&nbsp;<a href="https://godonate.ru/s/moreveal"><img src="docs/support.ru.svg" alt="Поддержать проект"></a>
 
-Открыть настройки &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd>
+Открыть настройки &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd> &nbsp; · &nbsp; Закрыть настройки &nbsp; <kbd>Esc</kbd>
 
 <img src="docs/chat.gif" alt="Перевод во время набора и оригинал сообщения при наведении" width="960">
 

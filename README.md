@@ -10,7 +10,7 @@ Translate chat and dialogs in place. Preview messages before sending.<br>Downloa
 
 <a href="#getting-started"><img src="docs/start.svg" alt="Getting started"></a>&nbsp;&nbsp;<a href="https://godonate.ru/s/moreveal"><img src="docs/support.svg" alt="Support the project"></a>
 
-Open settings &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd>
+Open settings &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd> &nbsp; · &nbsp; Close settings &nbsp; <kbd>Esc</kbd>
 
 <img src="docs/chat.gif" alt="Live chat translation and the original message on hover" width="960">
 
