@@ -13,14 +13,14 @@ bool executable(void *address) {
 
 // Packed DXUT arrays. Only inspect the element supplied by the renderer.
 // Edit controls (including IME), scroll bars and sliders are excluded.
-bool ownsElement(void *panel, void *element, void *list, bool *listCell = nullptr) {
+bool ownsElement(void *panel, void *element, void *list, bool *listCell = nullptr, void *edit = nullptr) {
     auto controls = field<void **>(panel, 0x15e);
     int count = field<int>(panel, 0x162);
     if (!controls || count <= 0 || count > 128)
         return false;
     for (int i = 0; i < count; ++i) {
         auto control = controls[i];
-        if (!control || field<void *>(control, 0x18) != panel || field<int>(control, 0x1c) != i)
+        if (!control || control == edit || field<void *>(control, 0x18) != panel || field<int>(control, 0x1c) != i)
             continue;
         int type = field<int>(control, 0x30);
         if (!((type >= 0 && type <= 4) || (type == 8 && control == list)))
@@ -46,7 +46,7 @@ bool captionOf(void *panel, void *element) {
         return false;
     auto owner = field<void *>(base, api.dialog);
     return owner && field<void *>(owner, 28) == panel && field<int>(owner, 40) &&
-           field<int>(owner, 44) != 3 && field<unsigned char>(panel, 0x14);
+           field<unsigned char>(panel, 0x14);
 }
 
 // DXUT advances the left edge for each cell but passes the right edge
@@ -78,8 +78,8 @@ void *panelFont(void *panel, void *element, bool caption, const RECT *rect, int 
         auto owner = field<void *>(base, api.dialog);
         bool listCell = false;
         if (!owner || field<void *>(owner, 28) != panel || !field<int>(owner, 40) ||
-            field<int>(owner, 44) == 3 ||
-            (!caption && !ownsElement(panel, element, field<void *>(owner, 32), &listCell)))
+            (!caption && !ownsElement(panel, element, field<void *>(owner, 32), &listCell,
+                                      field<void *>(owner, 36))))
             return nullptr;
         if (listCell && (!rect || (width = cellWidth(field<void *>(owner, 32), *rect)) < 0))
             return nullptr;
@@ -179,6 +179,8 @@ bool observeRows(void *font) {
 
 HRESULT __fastcall panelText(void *panel, void *, const char *text, void *element, RECT *rect,
                              int shadow, int count) {
+    // Nested font calls must never bypass the DXUT control ownership check.
+    Scope guard(0);
     Row scope{nullptr, text, count, 0};
     auto previous = row;
     row = nullptr;
@@ -255,7 +257,8 @@ static bool testPanelRow(void *font, void *batch) {
             return false;
     }
     put(control, 0x30, 1);
-    if (!ownsElement(panel, element, nullptr))
+    if (!ownsElement(panel, element, nullptr) ||
+        ownsElement(panel, element, nullptr, nullptr, control))
         return false;
     put(control, 0x18, control);
     if (ownsElement(panel, element, nullptr))

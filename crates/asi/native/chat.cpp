@@ -500,9 +500,10 @@ static void __fastcall drawBubbles(void *self, void *) {
     beforeChat();
 }
 static void __fastcall drawDialog(void *self, void *) {
-    Scope guard(field<int>(self, 44) == 3 ? 0 : 2);
+    // The small font draws the server prompt even in password dialogs.
+    Scope guard(2);
     auto previous = activePanel;
-    activePanel = surface && base && field<void *>(base, api.dialog) == self && field<int>(self, 40)
+    activePanel = base && field<void *>(base, api.dialog) == self && field<int>(self, 40)
                       ? field<void *>(self, 28) : nullptr;
     dialog(self);
     activePanel = previous;

@@ -45,6 +45,7 @@ Run the x86 release tests with the embedded worker and installed test models as 
 ## Translation decisions
 
 - SAMP-1, 2, 3 and 4 require measured glyph positions and verified source-to-target relationships. Check all six dialog styles, adjacent empty cells, Korean grapheme clusters, one timestamp and a single history entry. Password fields must never enter the translator.
+- On the private server, open `/d3` with English as the server language and Russian as your language. Leave the password field empty. Toggle **Dialog text** and compare the title, prompt and buttons. Only these should switch languages. Enabling **Dialog replies** must never show a draft in this dialog.
 - SAMP-5, 6, 9, 13, 14, 16 and 17 use a shared per-route cache. The Firefox fixture changes time, price and score, then reuses a roleplay message across surfaces. Check that the model revision stays unchanged. Never infer identity from a prefix alone.
 - The surface queue prioritizes dialogs over bubbles and labels. Draw-only entries unseen for 750 ms expire. R3-1 pool subscriptions last until removal, replacement or reset. Test low frame rates and rapid ID reuse. Cache limits are 256 surface results and 1024 fragments per service. Check p95, frame cost and session invalidation separately.
 - SAMP-7, 8, 10 and 12 require server and author isolation. Test two ports on the same host, an unknown endpoint, malformed storage and a read-only directory. An incoming message must never trigger a model download. Test mixed scripts and short replies without changing the configured direction.
