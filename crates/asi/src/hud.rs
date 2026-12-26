@@ -3,7 +3,7 @@
 use crate::{
     client::copy,
     gta::{calls, replacement},
-    surfaces::translation_epoch,
+    surfaces::display_epoch,
 };
 use minhook::MinHook;
 use crate::native::DisplayEvent::*;
@@ -110,7 +110,7 @@ fn capture(style: usize, duration: i32, source_slot: usize, before: u32) -> Opti
     let len = terminated(&bytes)?;
     Some(Ticket {
         message,
-        epoch: translation_epoch(),
+        epoch: display_epoch(),
         bytes,
         len,
     })
@@ -160,7 +160,7 @@ fn draw(style: usize, x: f32, out: &mut [u8; LINE]) -> Option<()> {
         let slot = &mut slots[style];
         let ticket = slot.ticket.as_ref()?;
         let clock = u32::from_le_bytes(copy(CLOCK)?);
-        if ticket.epoch != translation_epoch()
+        if ticket.epoch != display_epoch()
             || !ticket.message.active(Message::read(style)?, clock)
         {
             slot.ticket = None;

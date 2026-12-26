@@ -4,7 +4,7 @@ use crate::{
     language::{Route, Router},
     pipeline::{Output, render},
     service::Service,
-    surfaces::translation_epoch,
+    surfaces::display_epoch,
     view::MODES,
 };
 use samp_text::{
@@ -168,7 +168,7 @@ impl Draws {
 
 pub fn configure(enabled: bool) {
     if let Ok(mut draws) = DRAWS.lock() {
-        let epoch = translation_epoch();
+        let epoch = display_epoch();
         if draws.epoch != epoch || draws.enabled != enabled {
             *draws = Draws {
                 epoch,
@@ -224,7 +224,7 @@ pub(crate) fn replacement(
     let Ok(mut draws) = DRAWS.try_lock() else {
         return false;
     };
-    if !draws.enabled || draws.epoch != translation_epoch() {
+    if !draws.enabled || draws.epoch != display_epoch() {
         return false;
     }
     let Some(value) = draws.observe(field, surface, bytes, revision, Instant::now(), until) else {
@@ -264,7 +264,7 @@ impl Worker {
             return;
         }
         let Some(source) = DRAWS.lock().ok().and_then(|mut q| {
-            if q.enabled && q.epoch == translation_epoch() {
+            if q.enabled && q.epoch == display_epoch() {
                 q.next(Instant::now())
             } else {
                 None

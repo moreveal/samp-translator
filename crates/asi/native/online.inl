@@ -66,7 +66,7 @@ const char *netStatus(unsigned i) {
         return tr("Не проверен", "Unchecked", "Не перевірено");
     }
 }
-extern "C" size_t online_models(unsigned, char *, size_t);
+extern "C" size_t online_models(unsigned, char *, size_t, unsigned *);
 extern unsigned modelData[7];
 bool hubPanel = true;
 struct Hub {
@@ -118,10 +118,19 @@ void chevron(ImVec2 p, bool right = false) {
 int pathPreview = 0;
 ImVec2 gearPoint{}, servicePoint{}, backupPoint{};
 bool pathOpen = false;
+void centeredIcon(ImDrawList *draw, ImVec2 center, ImWchar code, ImU32 color) {
+    auto font = ImGui::GetFont();
+    const ImWchar icon = font->FindGlyphNoFallback(code) ? code : 0x2026;
+    const auto glyph = font->FindGlyph(icon);
+    // Center visible glyph bounds instead of the font baseline.
+    const float scale = ImGui::GetFontSize() / font->FontSize;
+    const float x = std::round(center.x - (glyph->X0 + glyph->X1) * scale * .5f);
+    const float y = std::round(center.y - (glyph->Y0 + glyph->Y1) * scale * .5f);
+    font->RenderChar(draw, ImGui::GetFontSize(), {x, y}, color, icon);
+}
 void pathSettings(const char *title, unsigned index) {
     using namespace ImGui;
     PushID(int(index));
-    const bool custom = hub.path[index] != ~0u || hub.backup[index];
     const auto pos = GetCursorScreenPos();
     if (pathPreview && index == 0)
         gearPoint = {pos.x + 12, pos.y + 12};
@@ -129,16 +138,8 @@ void pathSettings(const char *title, unsigned index) {
         OpenPopup("##translatorChoice");
     const bool hover = IsItemHovered();
     auto draw = GetWindowDrawList();
-    const auto color = hover ? IM_COL32_WHITE : custom || IsPopupOpen("##translatorChoice")
-                         ? IM_COL32(187, 142, 255, 255) : IM_COL32(164, 151, 185, 255);
-    auto font = GetFont();
-    const ImWchar icon = font->FindGlyphNoFallback(0xe713) ? 0xe713 : 0x2026;
-    const auto glyph = font->FindGlyph(icon);
-    // Align the glyph bounds with the switch center independently of the font baseline.
-    const float scale = GetFontSize() / font->FontSize;
-    const float x = std::round(pos.x + 12 - (glyph->X0 + glyph->X1) * scale * .5f);
-    const float y = std::round(pos.y + 12 - (glyph->Y0 + glyph->Y1) * scale * .5f);
-    font->RenderChar(draw, GetFontSize(), {x, y}, color, icon);
+    centeredIcon(draw, {pos.x + 12, pos.y + 12}, 0xe713,
+                 hover ? IM_COL32_WHITE : IM_COL32(164, 151, 185, 255));
     if (!IsPopupOpen("##translatorChoice")) {
         if (hover) {
             entryCount = online_entries(entries, 49);
@@ -166,45 +167,51 @@ void pathSettings(const char *title, unsigned index) {
         const unsigned inherited = index < 6 ? hub.incoming : hub.outgoing;
         TextColored(accent, "%s", title);
         const float width = GetContentRegionAvail().x;
-        auto option = [&](unsigned slot, const char *text) {
-            PushID(int(slot));
-            bool chosen = value == slot;
-            auto p = GetCursorScreenPos();
-            if (pathPreview && slot == 16)
-                servicePoint = {p.x + 30, p.y + 12};
-            const float rowWidth = GetContentRegionAvail().x;
-            if (Selectable("##option", chosen, ImGuiSelectableFlags_DontClosePopups, {rowWidth, 24}))
-                value = slot;
-            auto list = GetWindowDrawList();
-            list->PushClipRect(p, {p.x + rowWidth - 25, p.y + 24}, true);
-            list->AddText({p.x + 6, p.y + 3}, IM_COL32_WHITE, text);
-            list->PopClipRect();
-            if (chosen)
-                modelMark(list, {p.x + rowWidth - 12, p.y + 12}, 0, true);
-            if (IsItemHovered() && CalcTextSize(text).x > rowWidth - 31)
-                SetTooltip("%s", text);
-            PopID();
-        };
+        constexpr float row = 32, gap = 3;
+        const float visible = float(std::min<size_t>(entryCount + 2, 5));
+        BeginChild("##translators", {width, visible * (row + gap) - gap}, false, ImGuiWindowFlags_NoBackground);
+        PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, gap});
         char inheritedName[768];
         snprintf(inheritedName, sizeof inheritedName, "%s · %s",
                  tr("По умолчанию", "Default", "Типово"), connectionName(inherited));
-        option(~0u, inheritedName);
-        option(0, connectionName(0));
-        if (entryCount) {
-            BeginChild("##saved", {width, float(std::min<size_t>(entryCount, 4)) * 32 - 4}, false,
-                       ImGuiWindowFlags_NoBackground);
-            for (size_t j = 0; j < entryCount; ++j)
-                option(entries[j].slot, connectionName(entries[j].slot));
-            EndChild();
+        for (size_t i = 0; i < entryCount + 2; ++i) {
+            const unsigned slot = i == 0 ? ~0u : i == 1 ? 0 : entries[i - 2].slot;
+            const char *text = i == 0 ? inheritedName : connectionName(slot);
+            PushID(int(slot));
+            if (InvisibleButton("##option", {GetContentRegionAvail().x, row}))
+                value = slot;
+            const auto p = GetItemRectMin(), end = GetItemRectMax();
+            const float center = (p.y + end.y) * .5f;
+            if (pathPreview && slot == 16)
+                servicePoint = {p.x + 30, center};
+            auto list = GetWindowDrawList();
+            const bool chosen = value == slot;
+            if (chosen || IsItemHovered())
+                list->AddRectFilled(p, end,
+                    chosen ? IM_COL32(70, 47, 107, 255) : IM_COL32(49, 39, 68, 255), 7);
+            list->PushClipRect(p, {end.x - 30, end.y}, true);
+            list->AddText({p.x + 10, std::floor(center - GetTextLineHeight() * .5f)}, IM_COL32_WHITE, text);
+            list->PopClipRect();
+            if (chosen)
+                modelMark(list, {end.x - 17, center}, 0, true);
+            if (IsItemHovered() && CalcTextSize(text).x > end.x - p.x - 40)
+                SetTooltip("%s", text);
+            PopID();
         }
-        if (!entryCount || (value == ~0u ? inherited : value) != 0)
-            Separator();
+        PopStyleVar();
+        EndChild();
+        if (!entryCount || (value == ~0u ? inherited : value) != 0) {
+            auto line = GetCursorScreenPos();
+            GetWindowDrawList()->AddLine(line, {line.x + width, line.y}, GetColorU32(ImGuiCol_Separator));
+            Dummy({width, 1});
+        }
         if ((value == ~0u ? inherited : value) != 0) {
             if (pathPreview) {
                 auto p = GetCursorScreenPos();
                 backupPoint = {p.x + width - 16, p.y + 12};
             }
-            toggleRow(tr("Локальный резерв", "Local fallback", "Локальний резерв"), 128, width, &backup);
+            SetCursorPosX(GetCursorPosX() + 10);
+            toggleRow(tr("Локальный резерв", "Local fallback", "Локальний резерв"), 128, width - 11, &backup);
             if (IsItemHovered())
                 SetTooltip("%s", tr("При сбое сервиса переводит компьютер", "Use this PC if the service fails",
                                     "Якщо сервіс недоступний, перекладає комп’ютер"));
@@ -528,9 +535,7 @@ void onlineSettings(float w) {
         const unsigned kind = online_kind(provider);
         label(48, tr("Сервис", "Service", "Сервіс"));
         const char *status = net[6] ? tr("Не сохранено", "Not saved", "Не збережено") : netStatus(net[0]);
-        const char *refresh = GetFont()->FindGlyphNoFallback(0xe72c) ? "\uE72C" : tr("Пинг", "Ping", "Пінг");
-        float refreshWidth = std::max(32.f, CalcTextSize(refresh).x + 14);
-        float sx = w - refreshWidth - 10 - CalcTextSize(status).x;
+        float sx = w - 34 - CalcTextSize(status).x;
         auto color = net[0] == 1 || net[0] == 2 ? IM_COL32(148, 224, 175, 255)
                      : net[0] && net[0] != 14   ? IM_COL32(251, 175, 117, 255)
                                                 : soft;
@@ -542,8 +547,10 @@ void onlineSettings(float w) {
             SetTooltip("%s: %u ms\n%s: %u ms\n%u s  ·  %u tokens%s", tr("Сеть", "Network", "Мережа"), net[1],
                        tr("Перевод", "Translation", "Переклад"), net[2], net[4], net[3],
                        net[5] ? "  ·  fallback" : "");
-        if (button(w - refreshWidth, 43, refreshWidth, 27, refresh))
+        at(w - 26, 44);
+        if (InvisibleButton("##ping", {26, 26}))
             online_form(provider, &form, 8);
+        centeredIcon(d, pt(w - 13, 57), 0xe72c, IsItemHovered() ? IM_COL32_WHITE : violet);
         if (IsItemHovered())
             SetTooltip("%s", tr("Проверить связь без ключа и перевода", "Ping without a key or translation",
                                 "Перевірити зв’язок без ключа та перекладу"));
@@ -557,11 +564,27 @@ void onlineSettings(float w) {
                          bool secret = false, bool models = false) {
             label(y, title);
             at(0, y + 22);
-            SetNextItemWidth(models ? w - 36 : w);
+            bool clearable = secret && buf[0];
+            if (clearable)
+                d->AddRectFilled(pt(0, y + 22), pt(w, y + 22 + GetFrameHeight()), GetColorU32(ImGuiCol_FrameBg), 7);
+            SetNextItemWidth(models ? w - 36 : clearable ? w - 28 : w);
             bool edited = InputTextWithHint(id, hint, buf, len,
                                             (secret ? ImGuiInputTextFlags_Password : 0));
             if (secret)
                 keyPoint = pt(15, y + 35);
+            if (clearable) {
+                at(w - 28, y + 22);
+                if (InvisibleButton("##clearKey", {28, GetFrameHeight()})) {
+                    SecureZeroMemory(buf, len);
+                    edited = true;
+                }
+                const float cy = y + 22 + GetFrameHeight() * .5f;
+                for (float dx : {-4.f, 4.f})
+                    d->AddLine(pt(w - 15 + dx, cy - 4), pt(w - 15 - dx, cy + 4),
+                               IsItemHovered() ? IM_COL32_WHITE : soft, 1.6f);
+                if (IsItemHovered())
+                    SetTooltip("%s", tr("Очистить ключ", "Clear API key", "Очистити ключ"));
+            }
             if (models) {
                 d->AddRectFilled(pt(w - 30, y + 22), pt(w, y + 52), GetColorU32(ImGuiCol_FrameBg), 7);
                 at(w - 30, y + 22);
@@ -573,18 +596,22 @@ void onlineSettings(float w) {
                 SetNextWindowPos(pt(0, y + 54), ImGuiCond_Appearing);
                 SetNextWindowSizeConstraints({w, 0}, {w, 190});
                 if (BeginPopup("##catalog")) {
-                    static char ids[512][256];
-                    size_t count = online_models(provider, &ids[0][0], sizeof ids);
-                    if (!count && net[0] >= 3 && net[0] != 14)
-                        TextDisabled("%s", netStatus(net[0]));
+                    static char ids[2048][256];
+                    unsigned catalog = 0;
+                    size_t count = online_models(provider, &ids[0][0], sizeof ids, &catalog);
+                    if (!count && catalog >= 3 && catalog != 14)
+                        TextDisabled("%s", netStatus(catalog));
                     if (!count)
-                        TextWrapped("%s", net[0] == 14
+                        TextWrapped("%s", catalog == 14
                                               ? netStatus(14)
                                               : tr("Введите ID модели вручную", "Type the model ID manually",
                                                    "Введіть ID моделі вручну"));
-                    for (size_t i = 0; i < count; ++i)
-                        if (Selectable(ids[i]))
-                            strcpy_s(form.model, ids[i]);
+                    ImGuiListClipper clipper;
+                    clipper.Begin(int(count));
+                    while (clipper.Step())
+                        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+                            if (Selectable(ids[i], !strcmp(ids[i], form.model)))
+                                strcpy_s(form.model, ids[i]);
                     EndPopup();
                 }
             }
@@ -594,12 +621,6 @@ void onlineSettings(float w) {
         if (customServer(kind)) {
             if (field("##endpoint", "URL", "https://…", form.url, sizeof form.url))
                 SecureZeroMemory(form.key, sizeof form.key);
-        }
-        if (form.key[0]) {
-            auto clear = tr("Очистить", "Clear", "Стерти");
-            if (compactButton(y - 1, clear)) {
-                SecureZeroMemory(form.key, sizeof form.key);
-            }
         }
         if (kind != 16)
             field("##key", tr("Ключ API", "API key", "Ключ API"),
@@ -619,20 +640,13 @@ void onlineSettings(float w) {
             y += 34;
         }
         if (languageModel(kind)) {
-            float half = (w - 12) * .5f;
-            label(y, tr("Формат ответа", "Response format", "Формат відповіді"));
-            d->AddText(pt(half + 12, y), soft, tr("Лимит токенов", "Output token limit", "Ліміт токенів"));
-            const char *formats[] = {"JSON Schema", "JSON Object", "Text"};
-            int fmt = int(form.format);
-            at(0, y + 22);
-            if (pick("##format", fmt, formats, 3, half))
-                form.format = fmt;
+            label(y, tr("Лимит токенов", "Output token limit", "Ліміт токенів"));
             const char *limits[] = {"32", "64", "128", "256", "512", "1024", "2048", "4096"};
             int index = 0;
             while (index < 7 && (32u << index) < form.tokens)
                 ++index;
-            at(half + 12, y + 22);
-            if (pick("##limit", index, limits, 8, half))
+            at(0, y + 22);
+            if (pick("##limit", index, limits, 8, w))
                 form.tokens = 32u << index;
             at(0, y + 62);
             toggleRow(tr("Новый параметр лимита OpenAI", "Use the newer OpenAI token limit",

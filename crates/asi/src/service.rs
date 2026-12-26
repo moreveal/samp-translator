@@ -656,6 +656,23 @@ impl Service {
             1 + self.progress.load(Ordering::Relaxed) as i32
         }
     }
+    // A worker and its pending request belong to one source. Preserve siblings.
+    pub fn invalidate_paths(&mut self, mask: u8) {
+        self.paths.retain(|source, _| source & mask == 0);
+        self.path_errors.retain(|source, _| source & mask == 0);
+        if mask & 1 != 0 {
+            self.history = Default::default();
+        }
+    }
+
+    pub fn take_paths(&mut self, previous: &mut Self, keep_chat: bool) {
+        self.paths = std::mem::take(&mut previous.paths);
+        self.path_errors = std::mem::take(&mut previous.path_errors);
+        if keep_chat {
+            self.history = std::mem::take(&mut previous.history);
+        }
+    }
+
     // Keep an installed model loaded across an encoding change. A pending
     // request still occupies the worker until its one final response arrives.
     pub fn reset_decoder(&mut self) {

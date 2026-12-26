@@ -26,10 +26,13 @@ struct Settings {
     saved: Vec<usize>,
     #[serde(default = "inherit_paths")]
     paths: [usize; 8],
-    #[serde(default)]
+    #[serde(default = "default_backup")]
     local_backup: [bool; 8],
     #[serde(default)]
     local_gpu: bool,
+}
+fn default_backup() -> [bool; 8] {
+    [true; 8]
 }
 fn inherit_paths() -> [usize; 8] {
     [usize::MAX; 8]
@@ -39,7 +42,7 @@ impl Default for Settings {
         Self {
             saved: vec![],
             paths: inherit_paths(),
-            local_backup: [false; 8],
+            local_backup: default_backup(),
             local_gpu: false,
             version: 1,
             input: 0,
@@ -51,26 +54,28 @@ impl Default for Settings {
     }
 }
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
-pub struct Changes {
-    pub incoming: bool,
-    pub outgoing: bool,
+pub struct Changes(pub u8);
+impl Changes {
+    pub fn incoming(self) -> bool { self.0 & 63 != 0 }
+    pub fn outgoing(self) -> bool { self.0 & 192 != 0 }
 }
 
 impl Settings {
     // Compare the routes prepare_path actually uses. An explicit selection
     // overrides the default, and local paths have no secondary fallback.
     fn changes(&self, next: &Self) -> Changes {
-        let changed = |i: usize| {
+        let mut mask = 0;
+        for i in 0..8 {
             let id = self.selected(i);
-            id != next.selected(i)
+            // A fallback is consulted on failure. It never invalidates a successful answer.
+            if id != next.selected(i)
                 || (id != 0 && self.profiles[id] != next.profiles[id])
-                || (id != 0 && self.local_backup[i] != next.local_backup[i])
-                || ((id == 0 || self.local_backup[i]) && self.local_gpu != next.local_gpu)
-        };
-        Changes {
-            incoming: (0..6).any(changed),
-            outgoing: (6..8).any(changed),
+                || (id == 0 && self.local_gpu != next.local_gpu)
+            {
+                mask |= 1 << i;
+            }
         }
+        Changes(mask)
     }
 
     fn selected(&self, path: usize) -> usize {
@@ -175,6 +180,7 @@ fn protect(bytes: &[u8], encrypt: bool) -> Option<Vec<u8>> {
 }
 #[derive(Default)]
 struct Stat {
+    catalog_status: u32,
     models: Vec<String>,
     status: u32,
     when: Option<Instant>,
@@ -215,6 +221,7 @@ pub fn preview_path(render: impl FnOnce() -> i32) -> i32 {
         let mut state = STATE.lock().unwrap();
         let old = std::mem::take(&mut *state);
         state.settings.saved.push(16);
+        state.settings.local_backup[0] = false;
         old
     };
     let result = render();
@@ -240,9 +247,6 @@ pub fn observe(id: usize, r: &Reply) {
     let s = &mut state.stats[id];
     s.when = Some(Instant::now());
     s.status = r.status;
-    if !r.models.is_empty() {
-        s.models.clone_from(&r.models);
-    }
     s.backup = r.backup;
     s.tokens = s.tokens.saturating_add(r.tokens);
     if r.status == 2 {
@@ -334,11 +338,16 @@ unsafe extern "C" fn online_form(id: u32, data: *mut Form, action: u32) -> bool 
         }
         // Preview the edited profile without changing active translation routes.
         if action != 1 {
-            if st.stats[id].status == 14 {
+            if action == 6 {
+                // A manual catalog refresh supersedes a queued catalog, even during a ping.
+                st.check.retain(|(slot, _, _, catalog)| *slot != id || !catalog);
+                st.stats[id].catalog_status = 14;
+                st.stats[id].models.clear();
+                next.profiles[id].model.clear();
+            } else if st.stats[id].status == 14 {
                 return false;
             }
             st.stats[id].status = 14;
-            st.stats[id].models.clear();
             st.check.push((
                 id,
                 action == 7,
@@ -400,22 +409,30 @@ unsafe extern "C" fn online_stats(id: u32, out: *mut u32) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn online_models(id: u32, out: *mut u8, cap: usize) -> usize {
+unsafe extern "C" fn online_models(id: u32, out: *mut u8, cap: usize, status: *mut u32) -> usize {
     let st = STATE.lock().unwrap();
     let Some(s) = st.stats.get(id as usize) else {
         return 0;
     };
-    if out.is_null() || cap != 512 * 256 {
+    if out.is_null() || status.is_null() || cap != 2048 * 256 {
         return 0;
     }
-    for (i, model) in s.models.iter().take(512).enumerate() {
+    unsafe { *status = s.catalog_status; }
+    for (i, model) in s.models.iter().take(2048).enumerate() {
         unsafe { fill(std::slice::from_raw_parts_mut(out.add(i * 256), 256), model) }
     }
-    s.models.len().min(512)
+    s.models.len().min(2048)
 }
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum Owner {
+    Network,
+    Cpu,
+    Installed,
+}
+
 pub struct Session {
     cfg: Settings,
-    checks: Vec<(usize, Service, Instant)>,
+    checks: Vec<(usize, Service, Instant, bool)>,
     mode: usize,
     initialized: bool,
 }
@@ -478,27 +495,36 @@ impl Session {
         let end = if out { 8 } else { 6 };
         (start..end).all(|i| self.cfg.selected(i) != 0 && !self.cfg.local_backup[i])
     }
-    pub fn launch(&self, root: &Path, pair: &'static str, out: bool) -> Option<Service> {
-        let id = self.cfg.selected(if out { 6 } else { 0 });
-        let service = if !self.enabled(out) {
-            if self.cfg.local_gpu {
-                Service::network(root.into(), pair, self.cfg.route(0, pair, false))
-            } else {
-                let range = if out { 6..8 } else { 0..6 };
-                if range.into_iter().any(|i| self.cfg.selected(i) == 0) {
-                    Service::launch(root.into(), pair, false)
-                } else {
-                    Service::installed(root.into(), pair)
-                }
-            }
+    pub fn local_paths(&self) -> Changes {
+        Changes((0..8).fold(0, |mask, i| {
+            if self.cfg.selected(i) == 0 { mask | (1 << i) } else { mask }
+        }))
+    }
+
+    pub fn owner(&self, out: bool) -> Owner {
+        if self.cfg.local_gpu || self.enabled(out) {
+            Owner::Network
+        } else if self.local_paths().0 & (if out { 192 } else { 63 }) != 0 {
+            Owner::Cpu
         } else {
-            Service::network(root.into(), pair, self.cfg.route(id, pair, false))
+            Owner::Installed
+        }
+    }
+
+    pub fn launch(&self, root: &Path, pair: &'static str, out: bool) -> Option<Service> {
+        let owner = self.owner(out);
+        let service = match owner {
+            Owner::Network => Service::network(root.into(), pair, self.cfg.route(0, pair, false)),
+            Owner::Cpu => Service::launch(root.into(), pair, false),
+            Owner::Installed => Service::installed(root.into(), pair),
         };
         service.map(|mut s| {
             s.hub_owner = true;
+            s.local_unavailable = owner == Owner::Network;
             s
         })
     }
+
     pub fn tick(&mut self, root: &Path, mode: usize) -> Changes {
         let mut st = STATE.lock().unwrap();
         st.root = root.into();
@@ -523,7 +549,7 @@ impl Session {
                 mode != self.mode || self.cfg.profiles.get(id) != st.settings.profiles.get(id)
             };
             let reset: [bool; 49] = std::array::from_fn(reset);
-            self.checks.retain(|(id, _, _)| !reset[*id]);
+            self.checks.retain(|(id, _, _, _)| !reset[*id]);
             self.mode = mode;
             let mut pending = [false; 49];
             for (id, _, _, _) in &st.check {
@@ -551,6 +577,9 @@ impl Session {
             st.failed = saved.is_none();
         }
         let pair = crate::view::MODES[mode].0;
+        self.checks.retain(|(id, _, _, catalog)| {
+            !*catalog || !st.check.iter().any(|(slot, _, _, refresh)| *refresh && slot == id)
+        });
         while self.checks.len() < 3 {
             let Some((id, test, edited, catalog)) = st.check.pop() else {
                 break;
@@ -563,15 +592,18 @@ impl Session {
             route.catalog = catalog;
             route.fallback = None;
             route.cpu = false;
-            if let Some(worker) = Service::network(root.into(), pair, route) {
-                self.checks.push((id, worker, Instant::now()))
+            if let Some(mut worker) = Service::network(root.into(), pair, route) {
+                worker.remote = Some(id);
+                self.checks.push((id, worker, Instant::now(), catalog))
             } else {
+                if catalog { st.stats[id].catalog_status = 13; }
                 st.stats[id].status = 13
             }
         }
         drop(st);
-        self.checks.retain_mut(|(id, s, start)| {
+        self.checks.retain_mut(|(id, s, start, catalog)| {
             if !s.poll() || start.elapsed().as_secs() > 14 {
+                if *catalog { STATE.lock().unwrap().stats[*id].catalog_status = 13; }
                 observe(
                     *id,
                     &Reply {
@@ -581,7 +613,14 @@ impl Session {
                 );
                 return false;
             }
-            if s.report.is_some() {
+            if let Some(report) = s.report.take() {
+                if *catalog {
+                    let mut state = STATE.lock().unwrap();
+                    if !state.check.iter().any(|(slot, _, _, refresh)| *refresh && slot == id) {
+                        state.stats[*id].catalog_status = report.status;
+                        state.stats[*id].models = report.models;
+                    }
+                }
                 return false;
             }
             if s.available() {
@@ -738,6 +777,8 @@ pub fn prepare_path(service: &mut Service, source: u8) {
         if let Some(mut worker) = Service::network(root.clone(), pair, route) {
             worker.remote = Some(id);
             service.paths.insert(source, Box::new(worker));
+        } else {
+            service.path_errors.insert(source, Instant::now());
         }
     }
     if let Some(worker) = service.paths.get_mut(&source) {

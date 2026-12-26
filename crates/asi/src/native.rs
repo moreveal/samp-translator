@@ -516,7 +516,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
     });
     let mut gpu_active = false;
     let mut svc: Option<Service> = None;
-    let mut reverse = None;
+    let mut reverse: Option<crate::surfaces::Reverse> = None;
     let mut start = true;
     let mut last = None;
     let mut previous = Vec::new();
@@ -644,8 +644,9 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             start = true;
         }
         let action = take_settings();
+        let mut toggled = 0;
         if action > 0 {
-            let (old_mode, old_page) = (mode, page);
+            let (old_mode, old_page, old_flags) = (mode, page, flags);
 
             (page, mode, flags) = unpack_action(action);
             if page != old_page {
@@ -667,44 +668,67 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             } else if let Some(dir) = prefs.as_deref() {
                 preferences::store(dir, connection.map(|x| x.1), page, mode, flags);
             }
-            start = true;
+            toggled = flags ^ old_flags;
+            start |= mode != old_mode || page != old_page || toggled & 16 != 0 || toggled == 0;
         }
+        let owners = [online.owner(false), online.owner(true)];
+        let was_gpu = [gpu_active && !online.enabled(false), gpu_active && !online.enabled(true)];
         let routes = online.tick(&root, mode);
-        if routes.incoming {
-            svc = None;
-            if let Some((worker, _)) = &mut gpu.pair {
-                worker.reset_decoder();
-            }
-        }
-        if routes.outgoing {
-            reverse = None;
-            if let Some((_, Some(back))) = &mut gpu.pair {
-                back.inner().reset_decoder();
-            }
-        }
         let effective = flags & (available | 0xd0 | SCREEN_TEXT_OFF);
         let active = mode != 0 && flags & 16 == 0;
+        let change_in = owners[0] != online.owner(false);
+        let change_out = owners[1] != online.owner(true);
         if start {
             crate::surfaces::configure(if active { effective } else { 0 }, page as u32);
-        } else if routes.incoming || routes.outgoing {
-            crate::surfaces::invalidate_routes(routes);
-        }
-        if start || routes.incoming {
             scheduler = crate::scheduler::Scheduler::default();
             gta.reset_translation();
             router = language::Router::default();
-            if !active {
-                svc = None;
-            } else if svc.is_none() {
-                svc = online.launch(&root, MODES[mode].0, false);
-            }
             last = None;
+        } else {
+            if toggled != 0 {
+                crate::surfaces::update_flags(if active { effective } else { 0 });
+            }
+            crate::surfaces::invalidate_routes(routes);
+            if routes.0 & 16 != 0 { gta.reset_translation(); }
+            if routes.0 & 1 != 0 || toggled & 1 != 0 { last = None; }
         }
-        if start || routes.outgoing {
-            if !active || effective & 768 == 0 {
-                reverse = None;
-            } else if reverse.is_none() {
-                reverse = online.launch(&root, MODES[mode].1, true).map(crate::surfaces::Reverse::shared);
+        if routes.incoming() {
+            router.invalidate_paths(routes.0);
+            if let Some(worker) = &mut svc { worker.invalidate_paths(routes.0); }
+            if let Some((worker, _)) = &mut gpu.pair { worker.invalidate_paths(routes.0); }
+        }
+        if routes.outgoing() {
+            if let Some(back) = &mut reverse { back.inner().invalidate_paths(routes.0); }
+            if let Some((_, Some(back))) = &mut gpu.pair { back.inner().invalidate_paths(routes.0); }
+        }
+        if !active {
+            svc = None;
+        } else if change_in || (svc.is_none() && (start || routes.incoming())) {
+            let mut next = online.launch(&root, MODES[mode].0, false);
+            if let (Some(next), Some(old)) = (&mut next, &mut svc) {
+                next.take_paths(old, routes.0 & 1 == 0);
+            }
+            svc = next;
+        }
+        if !active || effective & 768 == 0 {
+            reverse = None;
+        } else if change_out || (reverse.is_none() && (start || routes.outgoing() || toggled & 768 != 0)) {
+            let mut next = online.launch(&root, MODES[mode].1, true);
+            if let (Some(next), Some(old)) = (&mut next, &mut reverse) {
+                next.take_paths(old.inner(), false);
+            }
+            reverse = next.map(crate::surfaces::Reverse::shared);
+        }
+        // Move remote requests before the old GPU owner can be released.
+        let gpu_dirs = [!online.enabled(false), !online.enabled(true)];
+        if let Some((forward, back)) = &mut gpu.pair {
+            if was_gpu[0] && (!gpu_dirs[0] || change_in)
+                && let Some(next) = &mut svc {
+                next.take_paths(forward, routes.0 & 1 == 0);
+            }
+            if was_gpu[1] && (!gpu_dirs[1] || change_out)
+                && let (Some(next), Some(old)) = (&mut reverse, back) {
+                next.inner().take_paths(old.inner(), false);
             }
         }
         start = false;
@@ -720,20 +744,23 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                 "Model download or worker failure. Retry in settings.",
             );
         }
-        let use_gpu = gpu.tick(&root, mode, active && !(online.enabled(false) && online.enabled(true)), demo);
+        let use_gpu = gpu.tick(&root, mode, active && (gpu_dirs[0] || gpu_dirs[1]), demo);
+        if use_gpu && let Some((forward, back)) = &mut gpu.pair {
+            if gpu_dirs[0] && (!was_gpu[0] || change_in)
+                && let Some(previous) = &mut svc {
+                forward.take_paths(previous, online.local_paths().0 & 1 == 0);
+            }
+            if gpu_dirs[1] && (!was_gpu[1] || change_out)
+                && let (Some(previous), Some(next)) = (&mut reverse, back) {
+                next.inner().take_paths(previous.inner(), false);
+            }
+        }
         if use_gpu != gpu_active {
             gpu_active = use_gpu;
-            let switched = crate::online::Changes {
-                incoming: !online.enabled(false),
-                outgoing: !online.enabled(true),
-            };
+            let switched = online.local_paths();
             crate::surfaces::invalidate_routes(switched);
-            if switched.incoming {
-                last = None;
-                scheduler = crate::scheduler::Scheduler::default();
-                gta.reset_translation();
-                router = language::Router::default();
-            }
+            if switched.0 & 1 != 0 { last = None; }
+            if switched.0 & 16 != 0 { gta.reset_translation(); }
         }
         if !demo {
             crate::gta::configure(screen_text_enabled(active, flags, available));

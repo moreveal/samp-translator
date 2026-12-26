@@ -5,37 +5,38 @@ use std::net::{SocketAddr, TcpListener};
 fn server(code: u16, response: String) -> (SocketAddr, std::thread::JoinHandle<(String, Value)>) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = socket.local_addr().unwrap();
-    let handle = std::thread::spawn(move || {
-        let (mut stream, peer) = socket.accept().unwrap();
-        assert!(peer.ip().is_loopback());
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let mut reader = BufReader::new(&stream);
-        let mut head = String::new();
-        while !head.ends_with("\r\n\r\n") {
-            assert!(reader.read_line(&mut head).unwrap() > 0 && head.len() < 8192)
-        }
-        let length = head
-            .to_lowercase()
-            .lines()
-            .find_map(|l| {
-                l.strip_prefix("content-length: ")
-                    .and_then(|v| v.parse().ok())
-            })
-            .unwrap_or(0);
-        let mut bytes = vec![0; length];
-        reader.read_exact(&mut bytes).unwrap();
-        let body = serde_json::from_slice(&bytes).unwrap_or_default();
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {code} Test\r\nContent-Type: application/json\r\nLocation: http://127.0.0.1:1/leak\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
-            response.len(),
-            response
-        );
-        (head, body)
-    });
+    let handle = std::thread::spawn(move || serve(&socket, code, &response));
     (addr, handle)
+}
+fn serve(socket: &TcpListener, code: u16, response: &str) -> (String, Value) {
+    let (mut stream, peer) = socket.accept().unwrap();
+    assert!(peer.ip().is_loopback());
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = BufReader::new(&stream);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert!(reader.read_line(&mut head).unwrap() > 0 && head.len() < 8192)
+    }
+    let length = head
+        .to_lowercase()
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("content-length: ")
+                .and_then(|v| v.parse().ok())
+        })
+        .unwrap_or(0);
+    let mut bytes = vec![0; length];
+    reader.read_exact(&mut bytes).unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or_default();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {code} Test\r\nContent-Type: application/json\r\nLocation: http://127.0.0.1:1/leak\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+        response.len(),
+        response
+    );
+    (head, body)
 }
 fn fixture(id: usize) -> Profile {
     let mut p = Profile::preset(id);
@@ -127,9 +128,7 @@ fn contracts_both_directions() {
                         }],
                         256
                     );
-                    if id == 3 {
-                        assert_eq!(b["response_format"]["type"], "json_object")
-                    } else {
+                    {
                         let spec = &b["response_format"]["json_schema"];
                         assert_eq!(spec["strict"], true);
                         assert_eq!(spec["schema"]["additionalProperties"], false);
@@ -235,6 +234,10 @@ fn model_picker_validates_ids() {
     assert_eq!(r.models, ["large", "small"]);
     let (head, body) = task.join().unwrap();
     assert!(head.starts_with("GET /v1/models "));
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("cache-control: no-cache")
+    );
     assert!(body.is_null());
 }
 #[test]
@@ -323,5 +326,86 @@ fn availability_is_keyless_head_for_every_provider() {
         assert!(!head.to_lowercase().contains("authorization"));
         assert!(!head.contains("fixture-key"));
         assert!(body.is_null());
+    }
+}
+
+#[test]
+fn format_negotiation_is_persistent_and_scoped() {
+    let dir = std::env::temp_dir().join(format!("samp-format-{}", std::process::id()));
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = std::thread::spawn(move || {
+        let rejected = json!({"error":{"type":"invalid_request_error","param":"response_format","code":null,
+            "message":"Invalid parameter: response_format of type json_schema is not supported with this model."}});
+        let plain = chat("Hello");
+        let object = chat(r#"{"translation":"Hello"}"#);
+        for (code, response, expected) in [
+            (400, &rejected, "json_schema"),
+            (200, &object, "json_object"),
+            (200, &object, "json_object"),
+            (400, &rejected, "json_schema"),
+            (
+                422,
+                &json!({"error":{"param":"response_format", "code":"unsupported_parameter"}}),
+                "json_object",
+            ),
+            (200, &plain, ""),
+            (200, &plain, ""),
+            (200, &object, "json_schema"),
+            (200, &object, "json_schema"),
+        ] {
+            let (_, body) = serve(&socket, code, &response.to_string());
+            assert_eq!(
+                body["response_format"]["type"].as_str().unwrap_or(""),
+                expected
+            );
+        }
+    });
+    let mut p = fixture(10);
+    for change in ["", "", "model", "", "key", "url"] {
+        match change {
+            "model" => p.model.push('2'),
+            "key" => p.key.push('2'),
+            "url" => p.url.push_str("other"),
+            _ => {}
+        }
+        let mut client = Client::new(addr);
+        client.format_dir = Some(dir.clone());
+        assert_eq!(client.call(&p, "ru-en", "Привет", false).text, "Hello");
+    }
+    task.join().unwrap();
+    let entries = std::fs::read_dir(&dir)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(entries.len(), 4);
+    for entry in entries {
+        assert_eq!(entry.file_name().len(), 64);
+        assert_eq!(entry.metadata().unwrap().len(), 1);
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn format_retries_require_explicit_rejection() {
+    for (code, error) in [
+        (401, json!({"message":"unsupported response_format"})),
+        (429, json!({"message":"unsupported response_format"})),
+        (
+            400,
+            json!({"message":"invalid schema for response_format: unsupported keyword"}),
+        ),
+        (
+            400,
+            json!({"param":"max_tokens","code":"unsupported_parameter"}),
+        ),
+        (400, json!({"message":"missing model"})),
+        (
+            422,
+            json!({"param":"response_format","message":"malformed request"}),
+        ),
+    ] {
+        assert!(!unsupported_format(code, &json!({"error":error})));
     }
 }

@@ -48,7 +48,7 @@ pub(crate) fn start() {
     }
 }
 pub(crate) fn configure(enabled: bool) {
-    let epoch = crate::surfaces::translation_epoch();
+    let epoch = crate::surfaces::cef_epoch();
     if let Ok(mut hub) = HUB.lock() {
         if hub.enabled != enabled || hub.epoch != epoch {
             hub.enabled = enabled;

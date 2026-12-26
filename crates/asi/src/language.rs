@@ -64,6 +64,12 @@ pub struct Router {
     rev: u64,
 }
 impl Router {
+    pub fn invalidate_paths(&mut self, mask: u8) {
+        if let Some(service) = &mut self.service {
+            service.invalidate_paths(mask);
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.service.as_ref().is_some_and(|s| s.busy())
     }

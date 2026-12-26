@@ -1,5 +1,6 @@
 #include "input.h"
 #include <cmath>
+#include <chrono>
 #include "imgui.h"
 #include "imgui_impl_dx9.h"
 
@@ -122,7 +123,7 @@ void fonts(ImGuiIO &io, bool chinese) {
         io.Fonts->AddFontDefault();
     auto titleFile = file;
     // Use Windows Settings and Refresh glyphs without bundling a font.
-    static const ImWchar refresh[] = {0xe713, 0xe713, 0xe72c, 0xe72c, 0};
+    static const ImWchar refresh[] = {0xe713, 0xe713, 0xe72c, 0xe72c, 0xe890, 0xe890, 0xed1a, 0xed1a, 0};
     for (auto icons : {"SegoeIcons.ttf", "segmdl2.ttf"}) {
         file = dir + icons;
         ImFontConfig icon;
@@ -206,7 +207,7 @@ float ease(ImGuiID id, bool active) {
 }
 void toggleRow(const char *label, unsigned mask, float width, unsigned *setting = nullptr) {
     using namespace ImGui;
-    bool power = mask == 16;
+    bool power = !label || mask == 16;
     PushID(int(mask));
     auto pos = GetCursorScreenPos();
     if (InvisibleButton("switch", {width, 24})) {
@@ -419,7 +420,11 @@ extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
     if (!ctx || !menu || !panel || !onlinePanel || ImGui::GetCurrentContext() != ctx)
         return false;
     auto &io = ImGui::GetIO();
-    if(msg==WM_KILLFOCUS){io.ClearInputKeys();return false;}
+    if (msg == WM_KILLFOCUS) {
+        io.ClearInputKeys();
+        io.ClearEventsQueue();
+        return false;
+    }
     const bool typing=io.WantTextInput;
     if(!typing && msg!=WM_KEYUP)return false;
     if (msg == WM_CHAR) {
@@ -547,7 +552,7 @@ void settings(const Frame &f, bool demo) {
     d->AddText({x + 42, std::round(mid + 8 - (credit->Y0 + credit->Y1) * .5f)},
                IM_COL32(183, 162, 217, 255), "by moreveal");
     constexpr float localeWidth = 80;
-    const float headerControls = 32 + localeWidth + 26 + 3 * GetStyle().ItemSpacing.x;
+    const float headerControls = 26 + 32 + localeWidth + 26 + 4 * GetStyle().ItemSpacing.x;
     {
         constexpr char version[] = "2.0";
         // Center the visible digits, excluding the font's outer side bearings.
@@ -574,6 +579,22 @@ void settings(const Frame &f, bool demo) {
     InvisibleButton("##move-settings", {w - headerControls, bottom - top});
     menuDragging = IsItemActive() && GetIO().MouseDown[0];
     SameLine();
+    SetCursorPosY(mid - GetWindowPos().y - 12);
+    auto eye = GetCursorScreenPos();
+    BeginDisabled(!(f.flags >> 16 & 32));
+    if (InvisibleButton("##original", {26, 24}))
+        options ^= 32;
+    centeredIcon(d, {eye.x + 13, mid}, options & 32 ? 0xe890 : 0xed1a,
+                 IsItemHovered() ? IM_COL32_WHITE : GetColorU32(options & 32 ? accent : muted));
+    if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        SetTooltip("%s", options & 32
+            ? tr("Оригинал при наведении включён. Нажмите, чтобы выключить.",
+                 "Original on hover is on. Click to turn it off.",
+                 "Оригінал при наведенні увімкнено. Натисніть, щоб вимкнути.")
+            : tr("Показывать оригинал при наведении", "Show original on hover",
+                 "Показувати оригінал при наведенні"));
+    EndDisabled();
+    SameLine(0, 8);
     SetCursorPosY(mid - GetWindowPos().y - 12);
     if (enabled)
         options |= 16;
@@ -696,7 +717,13 @@ void settings(const Frame &f, bool demo) {
     online_hub(&hub, false);
     auto feature = [&](const char *label, unsigned bit, int path, const char *help) {
         BeginDisabled(!(f.flags >> 16 & bit));
-        toggleRow(label, bit, path < 0 ? w : cell - 30);
+        PushID(int(bit));
+        auto origin = GetCursorScreenPos();
+        if (InvisibleButton("##label", {cell - 62, 24}))
+            options ^= bit;
+        const bool on = ((options ^ (screenTextOff | cefTextOff)) & bit) != 0;
+        d->AddText({origin.x, origin.y + 3},
+                   GetColorU32(on || IsItemHovered() ? ImGuiCol_Text : ImGuiCol_TextDisabled), label);
         if (bit == screenTextOff && tipProbe.item == 3)
             hoverTip(3);
         if (IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
@@ -709,10 +736,13 @@ void settings(const Frame &f, bool demo) {
             EndTooltip();
         }
         EndDisabled();
-        if (path >= 0) {
-            SameLine(0, 6);
-            pathSettings(label, unsigned(path));
-        }
+        SameLine(0, 2);
+        pathSettings(label, unsigned(path));
+        SameLine(0, 4);
+        BeginDisabled(!(f.flags >> 16 & bit));
+        toggleRow(nullptr, bit, 32);
+        EndDisabled();
+        PopID();
     };
     section(tr("Входящие сообщения", "Incoming translation", "Переклад із сервера"), false);
     feature(tr("Сообщения в чате", "Chat messages", "Чат сервера"), 1, 0,
@@ -738,12 +768,6 @@ void settings(const Frame &f, bool demo) {
             tr("Переводить текст веб-интерфейсов в кастомных лаунчерах. Совместимость зависит от реализации CEF: работа поддерживается не во всех сборках.",
                "Translate text in web interfaces used by custom launchers. Compatibility depends on the CEF implementation. Support varies between game builds.",
                "Перекладати текст вебінтерфейсів у кастомних лаунчерах. Сумісність залежить від реалізації CEF: підтримуються не всі збірки."));
-    feature(tr("Показывать оригинал при наведении", "Show original when hovering over chat",
-               "Оригінал при наведенні на рядок чату"),
-            32, -1,
-            tr("Наведите курсор на перевод в чате, чтобы прочитать исходное сообщение.",
-               "Hover over translated chat text to see the original.",
-               "Наведіть курсор на переклад у чаті, щоб побачити оригінал."));
     section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням"), true);
     feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат"), 256, 6,
             tr("Enter — отправить перевод\nAlt+Enter — отправить без перевода",
@@ -1455,7 +1479,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     pathPreview = check == 46 ? pathPreview + 1 : 0;
     if (pathPreview) {
-        io.MousePos = pathPreview < 7 ? gearPoint : pathPreview < 13 ? servicePoint : backupPoint;
+        io.MousePos = pathPreview < 7 ? gearPoint : pathPreview < 13 ? servicePoint
+                    : pathPreview < 18 ? backupPoint : ImVec2(2, 2);
         io.MouseDown[0] = pathPreview == 4 || pathPreview == 9 || pathPreview == 15;
     }
     listWheel = takeListWheel();
@@ -1463,8 +1488,14 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.AddMouseWheelEvent(0, float(listWheel) / 120.f);
     pathOpen = false;
     ImGui_ImplDX9_NewFrame();
-    if (screenTip)
-        io.DeltaTime = 0.1f;
+    // The DX9 renderer has no platform backend to supply frame timing.
+    using Clock = std::chrono::steady_clock;
+    static auto previousFrame = Clock::now();
+    const auto now = Clock::now();
+    io.DeltaTime = std::clamp(std::chrono::duration<float>(now - previousFrame).count(), .00001f, .1f);
+    previousFrame = now;
+    if (check)
+        io.DeltaTime = screenTip ? .1f : 1.f / 60.f;
     NewFrame();
     if (check == 4 || check == 5) {
         menu = false;

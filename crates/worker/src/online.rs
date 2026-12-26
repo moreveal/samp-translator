@@ -180,7 +180,71 @@ fn status(code: u16, v: &Value) -> u32 {
         _ => 12,
     }
 }
+// A rejected format is the only error that permits another completion request.
+fn unsupported_format(code: u16, v: &Value) -> bool {
+    if !matches!(code, 400 | 422) {
+        return false;
+    }
+    let error = &v["error"];
+    let reason = error["code"].as_str().unwrap_or_default();
+    let param = error["param"].as_str().unwrap_or_default();
+    let message = error["message"]
+        .as_str()
+        .or_else(|| error.as_str())
+        .or_else(|| v["message"].as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let format_param = matches!(param, "response_format" | "response_format.type");
+    if !param.is_empty() && !format_param {
+        return false;
+    }
+    if format_param && matches!(reason, "unsupported_value" | "unsupported_parameter") {
+        return true;
+    }
+    if message.contains("invalid schema") || message.contains("invalid json schema") {
+        return false;
+    }
+    let named = [
+        "response_format",
+        "response format",
+        "json_schema",
+        "json_object",
+        "structured outputs",
+    ]
+    .iter()
+    .any(|term| message.contains(term));
+    (format_param || named)
+        && [
+            "not supported",
+            "unsupported",
+            "does not support",
+            "isn't supported",
+            "not available for",
+            "unknown parameter",
+            "unrecognized request argument",
+        ]
+        .iter()
+        .any(|term| message.contains(term))
+}
+
+fn format_id(p: &Profile) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for field in [
+        p.id.to_string().as_str(),
+        p.url.trim_end_matches('/'),
+        &p.model,
+        &p.key,
+    ] {
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+
 struct Client {
+    format_dir: Option<std::path::PathBuf>,
+    learned: std::cell::RefCell<Option<(String, u8)>>,
     agent: ureq::Agent,
     #[cfg(test)]
     endpoint: std::net::SocketAddr,
@@ -190,6 +254,14 @@ struct Client {
 impl Client {
     fn new(#[cfg(test)] endpoint: std::net::SocketAddr) -> Self {
         Self {
+            learned: Default::default(),
+            #[cfg(test)]
+            format_dir: None,
+            #[cfg(not(test))]
+            format_dir: std::env::var_os("LOCALAPPDATA")
+                .map(std::path::PathBuf::from)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join("SAMPTranslator/v1/formats")),
             agent: ureq::AgentBuilder::new()
                 .try_proxy_from_env(false)
                 .redirects(0)
@@ -236,6 +308,47 @@ impl Client {
     }
     fn call(&self, p: &Profile, pair: &str, text: &str, probe: bool) -> Reply {
         let start = Instant::now();
+        if probe || !(2..=10).contains(&p.id) {
+            return self.attempt(p, pair, text, probe).0;
+        }
+        let key = format_id(p);
+        let path = self.format_dir.as_ref().map(|dir| dir.join(&key));
+        let known = self
+            .learned
+            .borrow()
+            .as_ref()
+            .filter(|(k, _)| k == &key)
+            .map(|(_, f)| *f)
+            .or_else(|| {
+                let mut file = std::fs::File::open(path.as_ref()?).ok()?;
+                let mut bytes = [0; 2];
+                (file.read(&mut bytes).ok()? == 1 && bytes[0] <= 2).then_some(bytes[0])
+            });
+        let mut profile = p.clone();
+        profile.format = known.unwrap_or(0);
+        loop {
+            let (mut reply, unsupported) = self.attempt(&profile, pair, text, false);
+            if unsupported && profile.format < 2 {
+                profile.format += 1;
+                continue;
+            }
+            if reply.status == 2 {
+                if known != Some(profile.format)
+                    && let (Some(dir), Some(path)) = (&self.format_dir, path)
+                    && std::fs::create_dir_all(dir).is_ok()
+                {
+                    let _ = std::fs::write(path, [profile.format]);
+                }
+                self.learned.replace(Some((key, profile.format)));
+            }
+            reply.ms = start.elapsed().as_millis() as u32;
+            return reply;
+        }
+    }
+
+    fn attempt(&self, p: &Profile, pair: &str, text: &str, probe: bool) -> (Reply, bool) {
+        let start = Instant::now();
+        let mut unsupported = false;
         let mut reply = Reply::default();
         let result = (|| -> Result<u32, u32> {
             let req = request(p, pair, text, probe)?;
@@ -266,7 +379,7 @@ impl Client {
                 r = r.set(header, value)
             }
             let res = if probe {
-                r.call()
+                r.set("Cache-Control", "no-cache").call()
             } else if p.id == 16 {
                 let body = url::form_urlencoded::Serializer::new(String::new())
                     .append_pair("text", text)
@@ -295,8 +408,12 @@ impl Client {
             }
             if probe && code == 200 && (2..=10).contains(&p.id) {
                 let mut buf = Vec::new();
-                if res.into_reader().take(524289).read_to_end(&mut buf).is_ok()
-                    && buf.len() <= 524288
+                if res
+                    .into_reader()
+                    .take(4 * 1024 * 1024 + 1)
+                    .read_to_end(&mut buf)
+                    .is_ok()
+                    && buf.len() <= 4 * 1024 * 1024
                     && let Ok(v) = serde_json::from_slice::<Value>(&buf)
                     && let Some(data) = v["data"].as_array()
                 {
@@ -308,7 +425,7 @@ impl Client {
                                 && s.len() < 256
                                 && s.bytes().all(|b| b.is_ascii_graphic() && b != b'#')
                         })
-                        .take(512)
+                        .take(2048)
                         .map(String::from)
                         .collect();
                     reply.models.sort();
@@ -329,6 +446,7 @@ impl Client {
             }
             let v: Value = serde_json::from_slice(&buf).unwrap_or_default();
             if code != 200 {
+                unsupported = !probe && unsupported_format(code, &v);
                 return Err(status(code, &v));
             }
             reply.tokens = v
@@ -348,7 +466,7 @@ impl Client {
         })();
         reply.status = result.unwrap_or_else(|s| s);
         reply.ms = start.elapsed().as_millis() as u32;
-        reply
+        (reply, unsupported)
     }
 }
 

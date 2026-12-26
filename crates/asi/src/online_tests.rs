@@ -138,9 +138,12 @@ fn only_effective_routes_invalidate_their_direction() {
         ..Default::default()
     };
     let check = |old: &Settings, new: &Settings, incoming, outgoing| {
-        let expected = Changes { incoming, outgoing };
-        assert_eq!(old.changes(new), expected);
-        assert_eq!(new.changes(old), expected);
+        let changed = old.changes(new);
+        assert_eq!(
+            (changed.incoming(), changed.outgoing()),
+            (incoming, outgoing)
+        );
+        assert_eq!(new.changes(old), changed);
     };
     let mut next = cfg.clone();
     next.preview = !cfg.preview;
@@ -161,11 +164,11 @@ fn only_effective_routes_invalidate_their_direction() {
     next.profiles[2].key = "rotated".into();
     check(&cfg, &next, true, true);
     next = cfg.clone();
-    next.local_backup[6] = true;
-    check(&cfg, &next, false, true);
+    next.local_backup[6] = false;
+    check(&cfg, &next, false, false);
     cfg = next.clone();
     next.local_gpu = true;
-    check(&cfg, &next, false, true);
+    check(&cfg, &next, false, false);
 
     cfg.paths[..6].fill(3);
     next = cfg.clone();
@@ -177,6 +180,80 @@ fn only_effective_routes_invalidate_their_direction() {
     cfg = next.clone();
     next.local_backup[4] = true;
     check(&cfg, &next, false, false);
+}
+
+#[test]
+#[ignore = "requires the embedded worker"]
+fn catalog_refresh_ignores_saved_model_and_busy_status() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut profile = Profile::preset(10);
+    profile.url = format!("http://{}/v1", socket.local_addr().unwrap());
+    profile.model = "already-selected".into();
+    let mut cfg = Settings::default();
+    cfg.profiles.push(profile);
+    cfg.saved.push(17);
+    let task = std::thread::spawn(move || {
+        for name in ["first", "replacement"] {
+            let (mut client, _) = socket.accept().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&client);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut request).unwrap() > 0);
+            }
+            assert!(request.starts_with("GET /v1/models HTTP/1.1"));
+            assert!(!request.contains("already-selected"));
+            let body = serde_json::json!({"data":[{"id":name}]}).to_string();
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        }
+    });
+    let old = std::mem::replace(
+        &mut *STATE.lock().unwrap(),
+        State {
+            settings: cfg.clone(),
+            ..Default::default()
+        },
+    );
+    let mut session = Session {
+        cfg,
+        checks: vec![],
+        mode: 1,
+        initialized: true,
+    };
+    let mut form: Form = unsafe { std::mem::zeroed() };
+    assert!(unsafe { online_form(17, &mut form, 0) });
+    for expected in ["first", "replacement"] {
+        STATE.lock().unwrap().stats[17].status = 14;
+        assert!(unsafe { online_form(17, &mut form, 6) });
+        assert!(STATE.lock().unwrap().stats[17].models.is_empty());
+        let start = Instant::now();
+        loop {
+            session.tick(&root, 1);
+            if session.checks.is_empty() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(16));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let state = STATE.lock().unwrap();
+        assert_eq!(state.stats[17].models, [expected]);
+        assert_eq!(state.stats[17].catalog_status, 1);
+        assert!(state.stats[10].models.is_empty());
+        assert_eq!(read(&form.model), "already-selected");
+    }
+    task.join().unwrap();
+    *STATE.lock().unwrap() = old;
+    PATH_CONTEXT.with(|c| *c.borrow_mut() = None);
 }
 
 #[test]
@@ -245,6 +322,8 @@ fn paths_inherit_types_and_keep_one_local_family() {
     cfg.saved = vec![2, 17];
     cfg.paths[7] = 17;
     assert!(cfg.valid());
+    assert_eq!(cfg.local_backup, [true; 8]);
+    cfg.local_backup.fill(false);
     cfg.local_gpu = true;
     let session = Session {
         cfg: cfg.clone(),
@@ -300,11 +379,26 @@ fn per_path_api_and_local_fallback() {
     }
     assert_eq!(task.join().unwrap(), "Hello");
     assert_eq!(local.paths.len(), 1);
+    // The test server has already stopped. Replaying a sibling change or
+    // switching fallback must still return the previous answer immediately.
+    let mut next = cfg.clone();
+    next.local_backup[0] = false;
+    next.paths[1] = 16;
+    let mask = cfg.changes(&next).0;
+    assert_eq!(mask, 2);
+    local.invalidate_paths(mask);
+    PATH_CONTEXT.with(|c| *c.borrow_mut() = Some((std::rc::Rc::new(next), root.clone(), 1)));
+    assert_eq!(
+        render(&doc, &mut local, 1, false)
+            .tagged(0xffffff)
+            .as_deref(),
+        Some("Привет")
+    );
     let (profile, task) = endpoint("ignored", 500);
     cfg.profiles[10] = profile;
     cfg.local_backup[0] = true;
     PATH_CONTEXT.with(|c| *c.borrow_mut() = Some((std::rc::Rc::new(cfg), root.clone(), 1)));
-    local.paths.clear();
+    local.invalidate_paths(1);
     let result = translate(&mut local, "Where is the airport?", false).unwrap();
     assert!(result.contains("аэропорт"));
     assert_eq!(task.join().unwrap(), "Where is the airport?");

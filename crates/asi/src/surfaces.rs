@@ -74,6 +74,10 @@ extern "C" fn cancel_draft() {
     DRAFT.fetch_add(1, Ordering::AcqRel);
 }
 
+static DISPLAY_EPOCH: AtomicU32 = AtomicU32::new(1);
+static CEF_EPOCH: AtomicU32 = AtomicU32::new(1);
+pub(crate) fn display_epoch() -> u32 { DISPLAY_EPOCH.load(Ordering::Acquire) }
+pub(crate) fn cef_epoch() -> u32 { CEF_EPOCH.load(Ordering::Acquire) }
 static EPOCH: AtomicU32 = AtomicU32::new(1);
 pub(crate) fn translation_epoch() -> u32 {
     EPOCH.load(Ordering::Acquire)
@@ -356,6 +360,8 @@ extern "C" fn sample_labels(pool: usize) {
 pub fn configure(flags: u32, page: u32) {
     if let Ok(mut q) = QUEUE.lock() {
         EPOCH.fetch_add(1, Ordering::AcqRel);
+        DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel);
+        CEF_EPOCH.fetch_add(1, Ordering::AcqRel);
         OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
         labels::clear_replay();
         *q = Queue {
@@ -553,29 +559,44 @@ pub struct Reverse {
 }
 #[cfg(test)]
 pub fn invalidate_translations() {
-    invalidate_routes(crate::online::Changes { incoming: true, outgoing: true });
+    invalidate_routes(crate::online::Changes(255));
 }
-pub fn invalidate_routes(routes: crate::online::Changes) {
+
+pub fn update_flags(flags: u32) {
     if let Ok(mut q) = QUEUE.lock() {
-        if routes.outgoing {
+        let disabled = q.flags & !flags;
+        q.flags = flags;
+        q.pending.retain(|job| disabled & u32::from(job.kind.settings_bit()) == 0);
+        if disabled & (u32::from(q.outgoing_path) << 2) != 0 {
             OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
             q.outgoing = None;
             q.reply = None;
             q.preview = None;
         }
-        if routes.incoming {
+    }
+}
+
+pub fn invalidate_routes(routes: crate::online::Changes) {
+    let mask = routes.0;
+    if mask == 0 { return; }
+    if let Ok(mut q) = QUEUE.lock() {
+        if routes.outgoing() && (q.outgoing_path == 0 || q.outgoing_path & mask != 0) {
+            OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
+            q.outgoing = None;
+            q.reply = None;
+            q.preview = None;
+        }
+        if mask & 8 != 0 {
             EPOCH.fetch_add(1, Ordering::AcqRel);
             labels::clear_replay();
-            *q = Queue {
-                flags: q.flags,
-                page: q.page,
-                revision: q.revision,
-                outgoing: q.outgoing.take(),
-                outgoing_path: q.outgoing_path,
-                reply: q.reply.take(),
-                preview: q.preview.take(),
-                ..Default::default()
-            };
+            q.labels = Default::default();
+        }
+        if mask & 16 != 0 { DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel); }
+        if mask & 32 != 0 { CEF_EPOCH.fetch_add(1, Ordering::AcqRel); }
+        if mask & 15 != 0 {
+            q.ready.retain(|kind, _| kind.settings_bit() & mask == 0);
+            q.ready_order.retain(|(kind, _)| kind.settings_bit() & mask == 0);
+            q.pending.retain(|job| job.kind.settings_bit() & mask == 0);
         }
     }
 }
@@ -2139,6 +2160,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn single_path_changes_preserve_sibling_work_and_drafts() {
+        let _lock = FIXTURE.lock().unwrap();
+        configure(15 | 512, 3);
+        assert!(unsafe { outgoing_route(b"Reply".as_ptr(), 5, true) });
+        let outgoing = outgoing_epoch();
+        let display = display_epoch();
+        let cef = cef_epoch();
+        {
+            let mut q = QUEUE.lock().unwrap();
+            q.observe(Surface::Dialog, b"First", Instant::now());
+            q.observe(Surface::Bubble, b"Second", Instant::now());
+        }
+        invalidate_routes(crate::online::Changes(2 | 64));
+        let q = QUEUE.lock().unwrap();
+        assert_eq!(q.pending.len(), 1);
+        assert_eq!(q.pending[0].kind, Surface::Bubble);
+        assert_eq!(q.outgoing.as_deref(), Some("Reply"));
+        assert_eq!(outgoing_epoch(), outgoing);
+        assert_eq!(display_epoch(), display);
+        assert_eq!(cef_epoch(), cef);
+        drop(q);
+        configure(0, 0);
+    }
+
+    #[test]
     fn route_change_preserves_the_other_direction() {
         use crate::online::Changes;
         let _lock = FIXTURE.lock().unwrap();
@@ -2152,7 +2198,7 @@ pub(crate) mod tests {
             q.observe(Surface::Dialog, b"First", Instant::now());
             q.preview = Some("partial".into());
         }
-        invalidate_routes(Changes { incoming: true, outgoing: false });
+        invalidate_routes(Changes(63));
         assert_ne!(translation_epoch(), incoming);
         assert_eq!(outgoing_epoch(), outgoing);
         assert_eq!(draft_revision(), revision);
@@ -2167,7 +2213,7 @@ pub(crate) mod tests {
             q.reply = Some("final".into());
             q.observe(Surface::Dialog, b"Second", Instant::now());
         }
-        invalidate_routes(Changes { incoming: false, outgoing: true });
+        invalidate_routes(Changes(192));
         assert_eq!(translation_epoch(), incoming);
         assert_ne!(outgoing_epoch(), outgoing);
         let q = QUEUE.lock().unwrap();
