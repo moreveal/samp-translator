@@ -4,15 +4,13 @@
 
 # SAMP Translator 2.0
 
-<img src="docs/features.ru.svg" alt="Офлайн, На CPU, GPU по желанию">
-
 Переводи чат и диалоги прямо в игре. Проверяй перевод перед отправкой.<br>Скачай модель один раз и переводи без интернета и API-ключа.
 
-<a href="#как-начать"><img src="docs/start.ru.svg" alt="Как начать"></a>&nbsp;&nbsp;<a href="https://godonate.ru/s/moreveal"><img src="docs/support.ru.svg" alt="Поддержать проект"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.0.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.0-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.0"></a>&nbsp; <a href="#как-начать"><img src="https://img.shields.io/badge/%D0%9A%D0%B0%D0%BA%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Как начать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
 
 Открыть настройки &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd> &nbsp; · &nbsp; Закрыть настройки &nbsp; <kbd>Esc</kbd>
 
-<img src="docs/chat.gif" alt="Перевод во время набора и оригинал сообщения при наведении" width="960">
+<img src="docs/chat.webp" alt="Перевод во время набора и оригинал сообщения при наведении" width="960">
 
 </div>
 

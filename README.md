@@ -4,15 +4,13 @@
 
 # SAMP Translator 2.0
 
-<img src="docs/features.svg" alt="Offline, Runs on CPU, Optional GPU">
-
 Translate chat and dialogs in place. Preview messages before sending.<br>Download a model once, then translate offline without an API key.
 
-<a href="#getting-started"><img src="docs/start.svg" alt="Getting started"></a>&nbsp;&nbsp;<a href="https://godonate.ru/s/moreveal"><img src="docs/support.svg" alt="Support the project"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.0.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.0-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.0"></a>&nbsp; <a href="#getting-started"><img src="https://img.shields.io/badge/Quick%20start-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Quick start"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
 
 Open settings &nbsp; <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd> &nbsp; · &nbsp; Close settings &nbsp; <kbd>Esc</kbd>
 
-<img src="docs/chat.gif" alt="Live chat translation and the original message on hover" width="960">
+<img src="docs/chat.webp" alt="Live chat translation and the original message on hover" width="960">
 
 </div>
 
