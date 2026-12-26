@@ -445,8 +445,7 @@ void onlineSettings(float w) {
             at(0, y + 22);
             SetNextItemWidth(models ? w - 36 : w);
             bool edited = InputTextWithHint(id, hint, buf, len,
-                                            ImGuiInputTextFlags_NoUndoRedo |
-                                                (secret ? ImGuiInputTextFlags_Password : 0));
+                                            (secret ? ImGuiInputTextFlags_Password : 0));
             if (secret)
                 keyPoint = pt(15, y + 35);
             if (models) {

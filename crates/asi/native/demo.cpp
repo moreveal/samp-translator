@@ -152,7 +152,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     bindChatKeys(window);
     bool result = false;
     const bool tip = check >= 18 && check <= 35;
-    for (int pass = 0; pass < (tip ? 9 : (check == 7 || check == 11 || check == 13 || check == 16 || check == 36 || check == 40) ? 14 : check ? 3 : 1); ++pass) {
+    for (int pass = 0; pass < (check==40 ? 40 : tip ? 9 : (check == 7 || check == 11 || check == 13 || check == 16 || check == 36 || check == 40) ? 14 : check ? 3 : 1); ++pass) {
         if (check == 2 && pass > 0) {
             const HRESULT reset = resetPreview(d, window);
             if (FAILED(reset))

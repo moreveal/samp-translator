@@ -406,10 +406,12 @@ bool pick(const char *id, int &index, const char **items, int count, float width
 }
 #include "models.inl"
 extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
-    if (!ctx || !menu || !panel || !onlinePanel || ImGui::GetCurrentContext() != ctx ||
-        !ImGui::GetIO().WantTextInput)
+    if (!ctx || !menu || !panel || !onlinePanel || ImGui::GetCurrentContext() != ctx)
         return false;
     auto &io = ImGui::GetIO();
+    if(msg==WM_KILLFOCUS){io.ClearInputKeys();return false;}
+    const bool typing=io.WantTextInput;
+    if(!typing && msg!=WM_KEYUP)return false;
     if (msg == WM_CHAR) {
         if (key >= 32 && key < 127)
             io.AddInputCharacter(unsigned(key));
@@ -443,18 +445,32 @@ extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
     case VK_ESCAPE:
         k = ImGuiKey_Escape;
         break;
+    case VK_LCONTROL:
+    case VK_RCONTROL:
     case VK_CONTROL:
         k = ImGuiMod_Ctrl;
         break;
     case 'A':
         k = ImGuiKey_A;
         break;
+    case 'C': k=ImGuiKey_C; break;
+    case 'V': k=ImGuiKey_V; break;
+    case 'X': k=ImGuiKey_X; break;
+    case 'Z': k=ImGuiKey_Z; break;
+    case 'Y': k=ImGuiKey_Y; break;
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+    case VK_SHIFT: k=ImGuiMod_Shift; break;
+    case VK_MENU: k=ImGuiMod_Alt; break;
+    case VK_TAB: k=ImGuiKey_Tab; break;
+    case VK_INSERT: k=ImGuiKey_Insert; break;
+
     default:
         break;
     }
     if (k != ImGuiKey_None)
         io.AddKeyEvent(k, msg == WM_KEYDOWN);
-    return true;
+    return typing;
 }
 void settings(const Frame &f, bool demo) {
     using namespace ImGui;
@@ -1386,11 +1402,36 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         tipProbe = {};
     }
     static int onlineTest = 0;
+    static int pasteReads=0;
+    static bool pasteVerified=false,undoVerified=false;
+    static const char *(*previousClipboard)(void*)=nullptr;
+    if(check==40 && onlineTest==0){
+        pasteReads=0;pasteVerified=undoVerified=false;
+        previousClipboard=io.GetClipboardTextFn;
+        io.GetClipboardTextFn=[](void*)->const char*{++pasteReads;return "fixture-key";};
+    }
+
     if (check >= 37 && check <= 41) {
         io.MousePos = check == 40 && onlineTest >= 2 ? keyPoint : ImVec2(2, 2);
         io.MouseDown[0] = check == 40 && onlineTest == 3;
         if (check == 40 && onlineTest == 6)
             SendMessageW(cp.hFocusWindow, WM_CHAR, 'X', 0);
+        if(check==40){
+            auto keyEvent=[&](UINT msg,WPARAM key){SendMessageW(cp.hFocusWindow,msg,key,0);};
+            switch(onlineTest){
+            case 8: case 16: case 24:case 32:keyEvent(WM_KEYDOWN,VK_CONTROL);break;
+            case 9: case 17:keyEvent(WM_KEYDOWN,'A');break;
+            case 10:case 18:keyEvent(WM_KEYUP,'A');break;
+            case 11:keyEvent(WM_KEYDOWN,'V');break;
+            case 12:keyEvent(WM_KEYUP,'V');break;
+            case 13:case 19:case 27:case 35:keyEvent(WM_KEYUP,VK_CONTROL);break;
+            case 21:keyEvent(WM_CHAR,'Z');break;
+            case 25:keyEvent(WM_KEYDOWN,'Z');break;
+            case 26:keyEvent(WM_KEYUP,'Z');break;
+            case 33:keyEvent(WM_KEYDOWN,'Y');break;
+            case 34:keyEvent(WM_KEYUP,'Y');break;
+            }
+        }
     }
     listWheel = takeListWheel();
     if (menu && panel && onlinePanel && listWheel)
@@ -1521,7 +1562,13 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
                 return true;
         return false;
     }
-    if(check==40)return !strcmp(form.key,"X");
+    if(check==40){
+        if(onlineTest==15)pasteVerified=pasteReads==1&&!strcmp(form.key,"fixture-key");
+        if(onlineTest==30)undoVerified=!form.key[0];
+        bool passed=pasteVerified && undoVerified && !strcmp(form.key,"Z");
+        if(onlineTest>=39)io.GetClipboardTextFn=previousClipboard;
+        return passed;
+    }
     if (check == 36)
         return moveTest >= 4 && menuOffset.x - moveStart.x > 20 && menuOffset.y - moveStart.y > 10;
     if (check == 14)
