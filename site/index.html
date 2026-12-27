@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0e0c15">
+  <title>SAMP Translator 2.0</title>
+  <meta name="description" content="A real-time localization engine for SA-MP. Translate chat and the game interface as you play.">
+  <meta property="og:title" content="SAMP Translator 2.0">
+  <meta property="og:type" content="website">
+  <meta property="og:description" content="Real-time localization for SA-MP. Try the translation engine right in your browser.">
+  <link rel="icon" href="assets/logo.svg">
+  <link rel="preload" href="assets/rubik.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/manrope.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/mark.webp" as="image">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="pickers.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body id="top">
+  {{icons}}
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#top"><img src="assets/logo.svg" alt="" width="36" height="31"><span><b>SAMP</b> Translator</span></a>
+      <nav id="nav" data-label="navigation">
+        <a href="#demo">{{demo}}</a>
+        <a href="#features">{{features}}</a>
+        <a href="#install">{{install}}</a>
+        <a href="#support">{{icon:heart}}{{support}}</a>
+        <a class="mobile-source" href="https://github.com/moreveal/samp-translator">{{icon:github}}{{source}}</a>
+      </nav>
+      <div class="actions">
+        <label class="locale">{{icon:globe}}<span id="lang">EN</span>{{icon:chevron}}
+          <select id="locale" data-label="language">
+            <option value="en" lang="en">English</option>
+            <option value="ru" lang="ru">Русский</option>
+            <option value="es" lang="es">Español</option>
+            <option value="de" lang="de">Deutsch</option>
+            <option value="fr" lang="fr">Français</option>
+          </select>
+        </label>
+        <a class="button star" href="https://github.com/moreveal/samp-translator" target="_blank" rel="noopener">{{icon:github}}{{star}}{{icon:star}}</a>
+        <button class="menu" id="menu" aria-controls="nav" aria-expanded="false" data-label="navigation">{{icon:menu}}{{icon:close}}</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="name">
+      <div class="wrap">
+        <div class="mural" aria-hidden="true">
+          <img width="1024" height="1024" alt="" src="assets/mark.webp" draggable="false">
+        </div>
+        <h1 id="name" aria-label="SAMP Translator 2.0">
+          <span class="line">SAMP <em>2.0</em></span>
+          <span class="line">Translator</span>
+        </h1>
+        <p>{{lead}}</p>
+        <div class="buttons">
+          <a class="button primary" href="https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip">{{icon:download}}{{download}}</a>
+          <a class="button secondary" href="#demo">{{icon:play}}{{tryIt}}</a>
+        </div>
+        <div class="metadata">{{icon:windows}} Windows <i></i>{{file}}<i></i>{{size}}</div>
+      </div>
+    </section>
+
+    <section class="wrap demo" id="demo" aria-labelledby="demo-heading">
+      <div class="console">
+        <div class="toolbar">
+          <h2 id="demo-heading">{{icon:chat}}{{chat}}</h2>
+          <div class="pair">
+            <label class="picker">{{from}}<span class="flag"></span><span class="lang-name"></span>{{icon:chevron}}<select id="from" data-label="from"></select></label>
+            <button type="button" class="swap" id="swap" data-label="swap">{{icon:swap}}</button>
+            <label class="picker">{{to}}<span class="flag"></span><span class="lang-name"></span>{{icon:chevron}}<select id="to" data-label="to"></select></label>
+          </div>
+          <button id="switch" role="switch" aria-checked="true" data-label="switch">{{translation}}<span class="lever"></span></button>
+        </div>
+        <div class="scene">
+          <div class="chat">
+            <div class="messages" id="messages" role="log"></div>
+            <div class="original" id="original" role="tooltip" hidden>{{original}}<b></b></div>
+            <form id="composer" autocomplete="off">
+              <div class="field">
+                <input type="text" id="message" maxlength="160" placeholder="Type a message…" aria-label="Type a message" enterkeyhint="send" spellcheck="false">
+                <button id="send" type="submit" data-label="send" disabled>{{icon:send}}</button>
+              </div>
+              <div class="draft" id="draft">
+                <div class="translation">
+                  <output id="result" for="message" aria-live="polite"></output>
+                  <button type="button" id="edit" data-label="edit" hidden>{{icon:up}}</button>
+                  <button type="button" id="cancel" data-label="cancel" hidden>{{icon:close}}</button>
+                  <button type="button" id="retry" hidden>{{retry}}</button>
+                </div>
+                <div id="shortcuts"><span><kbd>Enter</kbd> {{enter}}</span><span><kbd>Alt + Enter</kbd> {{alt}}</span></div>
+                <div class="progress" hidden></div>
+              </div>
+            </form>
+            <button id="sample" type="button">{{icon:dice}}{{sample}}</button>
+          </div>
+        </div>
+        <div class="console-footer">
+          <span>{{icon:lock}}{{privacy}}</span>
+          <span id="engine">Bergamot WASM <i></i><span id="size"></span><button type="button" id="retry-chat" hidden>{{retry}}</button></span>
+        </div>
+      </div>
+    </section>
+
+    <div class="wrap advantages" id="features">
+      <div>{{icon:download}}<div><h3>{{simple}}</h3><p>{{simpleBody}}</p></div></div>
+      <div>{{icon:cpu}}<div><h3>{{offline}}</h3><p>{{offlineBody}}</p></div></div>
+      <div>{{icon:gamepad}}<div><h3>SA-MP 0.3.7 · 0.3.DL</h3><p>{{versions}}<br><a href="#compatibility">{{testStatus}}{{icon:chevron}}</a></p></div></div>
+    </div>
+    <section class="wrap stories" id="menus" aria-labelledby="story-title">
+      <div>
+        <h2 id="story-title">{{story}}</h2>
+        <p>{{automatic}}</p>
+        <ul class="surfaces">
+          <li>{{icon:chat}}{{incoming}}</li>
+          <li>{{icon:send}}{{outgoing}}</li>
+          <li>{{icon:window}}{{dialogs}}</li>
+          <li>{{icon:list}}{{menus}}</li>
+          <li>{{icon:cube}}{{labels}}</li>
+          <li>{{icon:bubble}}{{bubbles}}</li>
+          <li>{{icon:text}}TextDraw</li>
+          <li>{{icon:screen}}GameText</li>
+        </ul>
+      </div>
+      <figure>
+        <div class="chapters">
+          <button data-chapter="elevator" aria-pressed="true">{{icon:lift}}{{hospital}}</button>
+          <button data-chapter="player" aria-pressed="false">{{icon:list}}{{gameMenu}}</button>
+          <button data-chapter="gps" aria-pressed="false">{{icon:pin}}{{navigator}}</button>
+        </div>
+        <div class="compare" data-scene="elevator">
+          <div class="layers">
+            <div><img id="after" src="assets/arizona/elevator-en.webp" alt=""></div>
+            <div><img id="before" src="assets/arizona/elevator-ru.webp" alt=""></div>
+          </div>
+          <div class="divider"><div>{{icon:chevron}}{{icon:chevron}}</div></div>
+          <input id="compare" type="range" min="0" max="100" value="50" step="any" aria-orientation="vertical" data-label="drag">
+        </div>
+        <figcaption>{{drag}}</figcaption>
+        <p role="alert" id="scenario" hidden>{{unavailable}}</p>
+      </figure>
+    </section>
+
+    <section class="wrap features" aria-labelledby="feature-title">
+      <div class="feature-text">
+        <h2 id="feature-title">{{featureTitle}}</h2>
+        <div class="choices">
+          <div><button aria-expanded="true" aria-controls="chatBody" data-preview="chat">{{icon:chat}}{{chatTitle}}{{icon:chevron}}</button>
+            <p id="chatBody">{{chatBody}}</p></div>
+          <div><button aria-expanded="false" aria-controls="modelBody" data-preview="models">{{icon:cpu}}{{modelTitle}}{{icon:chevron}}</button>
+            <p id="modelBody" hidden>{{modelBody}}</p></div>
+          <div><button aria-expanded="false" aria-controls="apiBody" data-preview="connection">{{icon:link}}{{apiTitle}}{{icon:chevron}}</button>
+            <p id="apiBody" hidden>{{apiBody}}</p></div>
+        </div>
+      </div>
+      <figure>
+        <div class="screen" id="preview">
+          <video id="chat" muted loop playsinline preload="none" poster="assets/chat.webp" src="assets/chat.webm" data-label="chatTitle"></video>
+          <img id="models" hidden src="models.png" loading="lazy" alt="SAMP Translator — Firefox Translations / MADLAD">
+          <img id="connection" hidden src="connection.png" loading="lazy" alt="SAMP Translator — OpenAI Compatible">
+          <button class="expand" data-label="expand">{{icon:expand}}</button>
+        </div>
+        <dialog id="zoom">
+          <button class="close" data-label="close">{{icon:close}}</button>
+        </dialog>
+      </figure>
+    </section>
+
+    <section class="install" id="install" aria-labelledby="install-title">
+      <div class="wrap columns">
+        <div>
+          <h2 id="install-title">{{setupTitle}}</h2>
+          <a class="button primary" href="https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip">{{icon:download}}{{download}}</a>
+          <a class="guide" href="https://github.com/moreveal/samp-translator/blob/main/INSTALL.md">{{guide}}{{icon:external}}</a>
+        </div>
+        <div>
+          <ol>
+            <li>{{icon:archive}}{{step1}}</li>
+            <li>{{icon:folder}}{{step2}}</li>
+            <li>{{icon:keyboard}}<div><div class="hotkey"><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>T</kbd></div>{{step3}}</div></li>
+          </ol>
+          <p>{{separate}}</p>
+          <details id="compatibility">
+            <summary>{{compat}}{{icon:chevron}}</summary>
+            <p>{{targets}}</p>
+            <a href="https://github.com/moreveal/samp-translator/blob/main/docs/VALIDATION.md">{{checks}}{{icon:external}}</a>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="support" id="support" aria-labelledby="support-title">
+      <div class="wrap">
+        <h2 id="support-title">{{community}}</h2>
+        <div class="buttons">
+          <a class="button star" href="https://github.com/moreveal/samp-translator" target="_blank" rel="noopener">{{icon:star}}{{star}}</a>
+          <a class="button donate" href="https://godonate.ru/s/moreveal" target="_blank" rel="noopener">{{icon:heart}}{{donation}}</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="#top"><img src="assets/logo.svg" alt="" width="32" height="28"><span><b>SAMP</b> Translator 2.0</span></a>
+      <a href="https://github.com/moreveal/samp-translator">{{icon:github}}{{source}}</a>
+      <a href="https://github.com/moreveal/samp-translator/issues">{{issues}}</a>
+      <a href="engine/NOTICE.txt">{{credits}}</a>
+      <a class="to-top" data-label="top" href="#top">{{icon:up}}</a>
+    </div>
+  </footer>
+</body>
+</html>

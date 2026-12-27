@@ -1,0 +1,37 @@
+:is(.locale,.picker)[role=combobox] { cursor: pointer; user-select: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
+:is(.locale,.picker) .icon:last-of-type { transition: transform .18s var(--ease), color .18s }
+:is(.locale,.picker)[aria-expanded=true] .icon:last-of-type { transform: rotate(180deg); color: var(--violet) }
+.locale[aria-expanded=true] { color: #d3baff; background: #2a213c; box-shadow: inset 0 0 0 1px #b690ff66 }
+.picker[aria-expanded=true] { background: #352b48; border-color: #b690ff9e }
+
+/* A shared list outside the clipped game window, sized to the visible viewport. */
+.language-options {
+  position: fixed; z-index: 20; padding: 5px; overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid #735599a8; border-radius: 12px; background: #1d1829;
+  box-shadow: inset 0 1px #ffffff08, 0 12px 32px #08061075, 0 3px 8px #08061055;
+  scrollbar-width: thin; scrollbar-color: #755e9a transparent;
+  font-size: 14px; font-weight: 500; user-select: none;
+}
+.language-options [role=option] {
+  display: flex; align-items: center; gap: 10px; padding: 9px 10px; min-height: 41px;
+  cursor: pointer; border-radius: 7px; color: #e2dced; transition: background-color .12s;
+}
+.language-options[data-kind=site] { font-family: Manrope,sans-serif; font-weight: 580; background: #181420; border-color: #514363 }
+.language-code { width: 23px; font-size: 12px; color: #b6a8cc; font-weight: 720; letter-spacing: .02em }
+.language-options [aria-selected=true] .language-code { color: #c9abff }
+.language-options [aria-selected=true] { color: white; background: #3a2a57 }
+.language-options [aria-selected=true]::after {
+  content: ''; width: 10px; height: 5px; margin: -3px 1px 0 auto; transform: rotate(-45deg);
+  border: solid #c6a9ff; border-width: 0 0 2px 2px;
+}
+.language-options .focused[aria-selected=false] { outline: 2px solid var(--violet); outline-offset: -2px }
+@media (hover:hover) {
+  .language-options [role=option]:hover { color: white; background: #443361 }
+}
+@media (pointer:coarse) {
+  .language-options [role=option] { min-height: 44px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .language-options { animation: reveal-options .16s var(--ease) }
+  @keyframes reveal-options { from { opacity: 0; transform: scale(.97) } }
+}
