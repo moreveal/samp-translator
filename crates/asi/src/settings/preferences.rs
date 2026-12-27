@@ -177,18 +177,19 @@ mod tests {
         let first = route("ru", "en").unwrap();
         let swapped = route("en", "ru").unwrap();
         let legacy = (1, first, 47);
+        let chinese_menu = 33 | (3 << 6);
         store(&alice, a, 2, route("ko", "en").unwrap(), 33);
         store(&alice, b, 3, first, 33);
-        store(&alice, b, 3, swapped, 97);
+        store(&alice, b, 3, swapped, chinese_menu);
         store(&bob, a, 0, first, 47);
         let cache = root.join("cache");
         save(&cache.join("observation"), "sample").unwrap();
         fs::remove_dir_all(cache).unwrap();
         assert_eq!(
             load(Some(&alice), a, legacy),
-            (2, route("ko", "ru").unwrap(), 97)
+            (2, route("ko", "ru").unwrap(), chinese_menu)
         );
-        assert_eq!(load(Some(&alice), b, legacy), (3, swapped, 97));
+        assert_eq!(load(Some(&alice), b, legacy), (3, swapped, chinese_menu));
         assert_eq!(load(Some(&bob), a, legacy), (0, first, 47));
         // Deny replacement, as another Windows process may do while reading.
         use std::os::windows::fs::OpenOptionsExt;
@@ -206,7 +207,7 @@ mod tests {
                 .exists()
         );
         drop(held);
-        assert_eq!(load(Some(&alice), b, legacy), (3, swapped, 97));
+        assert_eq!(load(Some(&alice), b, legacy), (3, swapped, chinese_menu));
         fs::remove_dir_all(root).unwrap();
     }
 

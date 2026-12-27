@@ -12,6 +12,16 @@ if ($demo.ExitCode -ne 0) {
     $status = Get-Content "$root/status.txt" -ErrorAction SilentlyContinue
     throw "DX9 check failed ($($demo.ExitCode)) $status. Previous player files are unchanged."
 }
+$settings = Get-Item -LiteralPath (Join-Path $root 'test-zh-settings.txt')
+if ($settings.LastWriteTimeUtc -lt $started) { throw 'Saved Chinese menu settings are stale' }
+$restart = Start-Process -FilePath $binary -WorkingDirectory $stage -ArgumentList '--check-zh-restart' -WindowStyle Hidden -PassThru
+if (!$restart.WaitForExit(30000)) {
+    throw "Preview restart PID $($restart.Id) exceeded 30 seconds. Check $root/status.txt"
+}
+if ($restart.ExitCode -ne 0) {
+    $status = Get-Content "$root/status.txt" -ErrorAction SilentlyContinue
+    throw "DX9 Chinese menu restart failed ($($restart.ExitCode)) $status"
+}
 $watch = [Diagnostics.Stopwatch]::StartNew()
 do {
     $workers = @(Get-Process -Name 'runtime-*' -ErrorAction SilentlyContinue |

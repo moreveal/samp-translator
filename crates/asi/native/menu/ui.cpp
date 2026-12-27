@@ -14,6 +14,8 @@ int codecTest = -1;
 int localeTest = -1;
 ImVec2 localePoint{};
 bool localeOpened = false;
+int chineseMenuTest = -1;
+ImVec2 chineseMenuPoint{};
 // Preview frames use the real item rectangles and ImGui hover state.
 struct TipProbe {
     int item = -1;
@@ -48,6 +50,9 @@ bool menuDragging = false;
 int moveTest = -1;
 ImVec2 movePoint{}, moveStart{};
 int choice = 0, codec = 0, src = 0, dst = 1, locale = 0;
+constexpr int englishLocale = 1, chineseLocale = 3;
+int textLocale = 0;
+bool menuHanAvailable = false;
 unsigned options = 47;
 constexpr unsigned screenTextOff = 1024;
 constexpr unsigned cefTextOff = 2048;
@@ -56,7 +61,7 @@ constexpr unsigned optionMask = 815 | screenTextOff | cefTextOff;
 auto accent = ImVec4(.80f, .70f, 1.f, 1);
 auto muted = ImVec4(.76f, .72f, .83f, 1);
 const char *tr(const char *ru, const char *en, const char *uk, const char *zh) {
-    return locale == 1 ? en : locale == 2 ? uk : locale == 3 ? zh : ru;
+    return textLocale == englishLocale ? en : textLocale == 2 ? uk : textLocale == chineseLocale ? zh : ru;
 }
 #include "routes.h"
 const char *languages[][languageCount] = {
@@ -72,6 +77,11 @@ const char *languages[][languageCount] = {
      "塞尔维亚语", "法语", "罗马尼亚语", "葡萄牙语", "韩语", "中文", "阿拉伯语", "希伯来语"}};
 const char *pages[] = {"Windows-1251", "Windows-1252", "Windows-949", "UTF-8", "Windows-1250"};
 const char *locales[] = {"RU", "EN", "UA", "ZH"};
+const char *localeHelp() {
+    if (locale == chineseLocale && !menuHanAvailable)
+        return "Install Simplified Chinese fonts in Windows, then restart SAMP Translator.";
+    return tr("Язык меню", "Menu language", "Мова меню", "菜单语言");
+}
 void selectLanguage(int &selected, int &other, int next) {
     if (next == other)
         other = selected;
@@ -108,10 +118,12 @@ int route() {
     return 0;
 }
 ImFont *heading = nullptr;
-void fonts(ImGuiIO &io, bool chinese) {
-    char path[MAX_PATH] = {};
-    GetWindowsDirectoryA(path, MAX_PATH);
-    auto dir = std::string(path) + "\\Fonts\\";
+#include "menu_han.h"
+enum class HanAtlas { None, Menu, Full };
+
+bool buildFonts(ImGuiIO &io, const std::string &dir, const char *hanFile, HanAtlas han) {
+    io.Fonts->Clear();
+    io.Fonts->TexDesiredWidth = han == HanAtlas::Full ? 4096 : 0;
     static const ImWchar latin[] = {0x20, 0x24f, 0x400, 0x52f, 0x2000, 0x206f, 0x2190, 0x2193, 0};
     static const ImWchar hangul[] = {0x1100, 0x11ff, 0x3130, 0x318f, 0xac00, 0xd7a3, 0};
     ImFontConfig cfg;
@@ -147,21 +159,42 @@ void fonts(ImGuiIO &io, bool chinese) {
     file = dir + "arial.ttf";
     if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES)
         io.Fonts->AddFontFromFileTTF(file.c_str(), 17, &cfg, rtl);
-    if (chinese) {
-        io.Fonts->TexDesiredWidth = 4096;
-        for (auto name : {"msyh.ttc", "simsun.ttc", "malgun.ttf"}) {
-            file = dir + name;
-            if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES &&
-                io.Fonts->AddFontFromFileTTF(file.c_str(), 16, &cfg, io.Fonts->GetGlyphRangesChineseFull()))
-                break;
-        }
-    }
+    if (hanFile && !io.Fonts->AddFontFromFileTTF(
+                       hanFile, 16, &cfg, han == HanAtlas::Full ? io.Fonts->GetGlyphRangesChineseFull() : menuHanRanges))
+        return false;
     cfg.MergeMode = false;
     cfg.OversampleH = 3;
     cfg.OversampleV = 2;
     heading = io.Fonts->AddFontFromFileTTF(titleFile.c_str(), 21, &cfg, latin);
     if (!heading)
         heading = io.Fonts->Fonts[0];
+    return !hanFile || io.Fonts->Build();
+}
+
+bool coversMenuHan(const ImFont &font) {
+    // The generator emits one range per codepoint.
+    for (auto range = menuHanRanges; *range; range += 2)
+        if (!font.FindGlyphNoFallback(*range))
+            return false;
+    return true;
+}
+
+bool fonts(ImGuiIO &io, HanAtlas han, bool allowHanFonts) {
+    char path[MAX_PATH] = {};
+    GetWindowsDirectoryA(path, MAX_PATH);
+    auto dir = std::string(path) + "\\Fonts\\";
+    if (han != HanAtlas::None && allowHanFonts) {
+        for (auto name : {"msyh.ttc", "simsun.ttc", "malgun.ttf"}) {
+            const auto file = dir + name;
+            if (GetFileAttributesA(file.c_str()) == INVALID_FILE_ATTRIBUTES || !buildFonts(io, dir, file.c_str(), han))
+                continue;
+            const bool covered = coversMenuHan(*io.Fonts->Fonts[0]);
+            if (covered || han == HanAtlas::Full)
+                return covered;
+        }
+    }
+    buildFonts(io, dir, nullptr, HanAtlas::None);
+    return false;
 }
 void style() {
     using namespace ImGui;
@@ -271,7 +304,7 @@ void localeFlag(ImDrawList *draw, float left, float center, int language) {
                 float a = -1.5708f + i * 0.6283f, rr = i % 2 ? r * .42f : r;
                 pts[i] = {cx + cosf(a) * rr, cy + sinf(a) * rr};
             }
-            draw->AddConvexPolyFilled(pts, 10, col);
+            draw->AddConcavePolyFilled(pts, 10, col);
         };
         star(x + 5, y + 4, 3.4f, IM_COL32(255, 222, 0, 255));
         for (float sx : {9.5f, 12.5f})
@@ -327,7 +360,7 @@ bool pick(const char *id, int &index, const char **items, int count, float width
     if (preview)
         SetNextWindowSizeConstraints({320, 0}, {320, 320});
     const bool flags = items == locales;
-    if (flags && localeTest >= 0)
+    if (flags && (localeTest >= 0 || chineseMenuTest >= 0))
         localePoint = {p.x + 14, p.y + GetFrameHeight() * .5f};
     bool open = BeginCombo(id, flags ? "" : items[index], ImGuiComboFlags_NoArrowButton);
     if (flags) {
@@ -370,6 +403,10 @@ bool pick(const char *id, int &index, const char **items, int count, float width
             if (Selectable(items[i], selected, 0, {0, preview ? GetTextLineHeight() * 2 + 3 : 0.f})) {
                 index = i;
                 changed = true;
+            }
+            if (flags && i == chineseLocale && chineseMenuTest >= 0) {
+                const auto a = GetItemRectMin(), b = GetItemRectMax();
+                chineseMenuPoint = {(a.x + b.x) * .5f, (a.y + b.y) * .5f};
             }
             if (flags)
                 localeFlag(GetWindowDrawList(), pos.x, pos.y + GetTextLineHeight() * .5f, i);
@@ -625,8 +662,12 @@ void settings(const Frame &f, bool demo) {
     SameLine();
     SetCursorPosY(mid - GetWindowPos().y - h * .5f);
     pick("##locale", locale, locales, IM_ARRAYSIZE(locales), localeWidth);
-    if (IsItemHovered())
-        SetTooltip("%s", tr("Язык меню", "Menu language", "Мова меню", "菜单语言"));
+    if (IsItemHovered() && BeginTooltip()) {
+        PushTextWrapPos(GetFontSize() * 19);
+        TextUnformatted(localeHelp());
+        PopTextWrapPos();
+        EndTooltip();
+    }
     SameLine();
     if (InvisibleButton("##close", {26, h}))
         menu = false;
@@ -641,7 +682,7 @@ void settings(const Frame &f, bool demo) {
     if (!testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
     int nextSource = src;
-    if (pick("##src", nextSource, languages[locale], languageCount, half)) {
+    if (pick("##src", nextSource, languages[textLocale], languageCount, half)) {
         selectLanguage(src, dst, nextSource);
         enabled = true;
     }
@@ -665,7 +706,7 @@ void settings(const Frame &f, bool demo) {
     if (testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
     int nextDestination = dst;
-    if (pick("##dst", nextDestination, languages[locale], languageCount, half)) {
+    if (pick("##dst", nextDestination, languages[textLocale], languageCount, half)) {
         selectLanguage(dst, src, nextDestination);
         enabled = true;
     }
@@ -760,7 +801,7 @@ void settings(const Frame &f, bool demo) {
         EndDisabled();
         PopID();
     };
-    section(tr("Входящие сообщения", "Incoming translation", "Переклад із сервера", "收到的翻译"), false);
+    section(tr("Входящие сообщения", "Incoming translation", "Переклад із сервера", "接收时翻译"), false);
     feature(tr("Сообщения в чате", "Chat messages", "Чат сервера", "聊天消息"), 1, 0,
             tr("Переводить сообщения игроков и сервера.", "Translate player and server messages.",
                "Перекладати повідомлення гравців і сервера.", "翻译玩家和服务器的消息。"));
@@ -784,7 +825,7 @@ void settings(const Frame &f, bool demo) {
             tr("Переводить текст веб-интерфейсов в кастомных лаунчерах. Совместимость зависит от реализации CEF: работа поддерживается не во всех сборках.",
                "Translate text in web interfaces used by custom launchers. Compatibility depends on the CEF implementation. Support varies between game builds.",
                "Перекладати текст вебінтерфейсів у кастомних лаунчерах. Сумісність залежить від реалізації CEF: підтримуються не всі збірки.", "翻译自定义启动器中的网页界面文字。兼容性取决于 CEF 实现，不同游戏版本支持程度不同。"));
-    section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням", "发送的翻译"), true);
+    section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням", "发送时翻译"), true);
     feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат", "我的聊天消息"), 256, 6,
             tr("Enter — отправить перевод\nAlt+Enter — отправить без перевода",
                "Enter — send translation\nAlt+Enter — send original",
@@ -1311,7 +1352,10 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         toggle = menu;
     if (toggle)
         menu = !menu;
-    if (toggle || (menu && menuProfile != f.profile)) {
+    const bool switchChinese = check == 47;
+    const bool restoreChinese = check == 48 || check == 49;
+    if (toggle || (menu && menuProfile != f.profile) || (switchChinese && chineseMenuTest < 0) ||
+        restoreChinese) {
         menuProfile = f.profile;
         onlinePanel=false;SecureZeroMemory(&form,sizeof form);
         panel = false;
@@ -1345,28 +1389,27 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menu = false;
         return false;
     }
-    // Avoid allocating the full Han atlas until a Chinese route is selected.
     const auto &active = routes[f.mode];
-    // The destination picker fixture also exercises rebuilding the live atlas.
-    const bool chinese = check == 13 || locale == 3 || !strcmp(codes[active.src], "ZH") ||
-                         !strcmp(codes[active.dst], "ZH");
-    static bool hanLoaded = false;
+    const bool fullHan = check == 13 || !strcmp(codes[active.src], "ZH") || !strcmp(codes[active.dst], "ZH");
+    const auto han = fullHan ? HanAtlas::Full : locale == chineseLocale ? HanAtlas::Menu : HanAtlas::None;
+    const bool allowHanFonts = check != 49;
+    static auto loadedAtlas = HanAtlas::None;
+    static bool loadedWithHanFonts = true;
+    const bool rebuild = !ctx || loadedAtlas != han || loadedWithHanFonts != allowHanFonts;
     if (!ctx) {
         ctx = CreateContext();
         auto &io = GetIO();
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
-        hanLoaded = chinese;
-        fonts(io, chinese);
         style();
     }
     SetCurrentContext(ctx);
-    if (chinese && !hanLoaded) {
+    if (rebuild) {
         if (device)
             ImGui_ImplDX9_InvalidateDeviceObjects();
-        GetIO().Fonts->Clear();
-        fonts(GetIO(), true);
-        hanLoaded = true;
+        menuHanAvailable = fonts(GetIO(), han, allowHanFonts);
+        loadedAtlas = han;
+        loadedWithHanFonts = allowHanFonts;
     }
     if (d != device) {
         if (device)
@@ -1407,6 +1450,20 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MouseDown[0] = localeTest == 1 || localeTest == 6;
     } else {
         localeTest = -1;
+    }
+    if (switchChinese || restoreChinese) {
+        menu = true;
+        panel = false;
+        hint = {};
+        menuOffset = {};
+        const int step = switchChinese ? chineseMenuTest + 1 : 0;
+        chineseMenuTest = step;
+        io.MousePos = check == 49 ? localePoint
+                    : step < 3 ? ImVec2(12, 12)
+                    : step < 9 ? localePoint : chineseMenuPoint;
+        io.MouseDown[0] = step == 1 || step == 5 || step == 10;
+    } else {
+        chineseMenuTest = -1;
     }
     if (check == 11) {
         ++codecTest;
@@ -1572,6 +1629,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         modelData[4] = 103;
         modelData[5] = 3553000000u;
     }
+    textLocale = locale == chineseLocale && !menuHanAvailable ? englishLocale : locale;
     if (check == 14 || check == 15) {
         menu = true;
         panel = false;
@@ -1671,6 +1729,13 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         return menu && drewDraft && IsRectEmpty(&editButton);
     if (check == 16)
         return localeOpened;
+    if (switchChinese || restoreChinese) {
+        const bool compact = han == HanAtlas::Menu && io.Fonts->TexDesiredWidth == 0;
+        const bool readable = allowHanFonts
+            ? menuHanAvailable && textLocale == chineseLocale && coversMenuHan(*io.Fonts->Fonts[0])
+            : !menuHanAvailable && textLocale == englishLocale && strstr(localeHelp(), "Windows");
+        return locale == chineseLocale && compact && io.Fonts->TexID && readable;
+    }
     if (check == 11)
         return codecOpened;
     if (check == 13) {

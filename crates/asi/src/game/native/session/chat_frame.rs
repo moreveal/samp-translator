@@ -2,7 +2,6 @@ use super::*;
 
 pub(super) fn publish_chat(
     profile: u32,
-    flags: u32,
     view: ChatViewState,
     demo: bool,
     rows: &[client::Row],
@@ -40,7 +39,7 @@ pub(super) fn publish_chat(
             view.page as i32,
             view.mode as i32,
             view.status,
-            flags,
+            view.flags,
             view.replacement_history,
             wire.as_ptr(),
             wire.len() as u32,

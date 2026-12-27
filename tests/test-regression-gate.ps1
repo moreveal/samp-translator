@@ -60,7 +60,9 @@ try {
         [BitConverter]::GetBytes([int]$field[1]).CopyTo($bmp, $field[0])
     }
     $names = @('preview','menu','paused','draft','waiting','download','languages','models','setup','active',
-               'encoding','model-error','your-language','menu-original','menu-draft','locale')
+               'encoding','model-error','your-language','menu-original','menu-draft','locale',
+               'online','yandex-free','yandex-cloud','openai','connections','gpu-download','gpu-ready','gpu-unavailable','gpu-help','path-settings',
+               'menu-zh-selected','menu-zh-restored','menu-zh-font-fallback')
     foreach ($lang in 'uk','ru','en') {
         foreach ($tip in 'swap','screen','power','model','paused','fallback') { $names += "tip-$lang-$tip" }
     }

@@ -475,7 +475,7 @@ fn prepare(
 
 #[path = "native/session.rs"]
 mod session;
-pub use session::session;
+pub(crate) use session::{PreviewCheck, session};
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn room_attach(
