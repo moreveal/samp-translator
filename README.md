@@ -88,7 +88,7 @@ If the service is unavailable, local fallback tries an installed model. If trans
 ## Getting started
 
 1. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip), close GTA and remove older copies of the translator.
-2. Put one copy of `SAMPTranslator.asi` in your ASI loader’s folder, usually beside `gta_sa.exe` or in `scripts`.
+2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
 3. Launch the game and press **Ctrl + Alt + T**. Check the server language, your language and the server encoding. Choose a mode and enable translation.
 
 The game, ASI loader and models are separate downloads. Local translation runs without an API key, Python, MoonLoader or SAMPFUNCS. [Model setup and NVIDIA download help](INSTALL.md)

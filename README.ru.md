@@ -88,7 +88,7 @@
 ## Как начать
 
 1. [Скачай SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip), закрой GTA и убери старые копии переводчика.
-2. Положи один файл `SAMPTranslator.asi` в папку своего ASI-загрузчика, обычно рядом с `gta_sa.exe` или в `scripts`.
+2. Положи `SAMPTranslator.asi` рядом с `gta_sa.exe`.
 3. Запусти игру и нажми **Ctrl + Alt + T**. Проверь поля **Язык сервера**, **Ваш язык** и **Кодировка сервера**. Выбери режим и включи перевод.
 
 В архив не входят игра, ASI-загрузчик и модели. Для локального перевода не нужны API-ключ, Python, MoonLoader или SAMPFUNCS. [Установка моделей и помощь с загрузкой NVIDIA (EN)](INSTALL.md)

@@ -9,7 +9,7 @@ Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windo
 ## Install
 
 1. Close GTA. Make sure only one copy of the translator loads at startup.
-2. Copy **SAMPTranslator.asi** to the folder your ASI loader uses, usually beside gta_sa.exe or in scripts. Install just one copy.
+2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
 3. Launch SA-MP and press **Ctrl + Alt + T**. Turn on **Enable translation**. You can also use `/translate` when the command is available.
 4. Choose the server language and your language. Open the server encoding list to compare the same chat message in each encoding. Many Russian servers use Windows-1251. Changes apply immediately.
 
