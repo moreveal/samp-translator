@@ -11,7 +11,8 @@ Open [the local preview](http://127.0.0.1:4173/samp-translator/). The page uses 
 ## Static build
 
 - The only site source directory is `site/`. No package install, API key or application server is needed. The first build needs internet access to obtain the pinned browsermt worker and any missing Firefox files. Subsequent builds reuse hash-checked files in `target/site-engine/cache/`.
-- `node site/build.mjs` builds `target/pages/`. For a future GitHub Pages deployment, build on a clean checkout and use just that directory as the Pages artifact. All paths are relative. Serve `.wasm` as `application/wasm` over HTTPS. No deployment workflow is enabled here.
+- [Publish GitHub Pages](../.github/workflows/pages.yml) runs on pushes to `main` that change the site, the workflow, the model manifest, the two settings screenshots or the third-party notices. To rebuild manually, run the workflow on `main` in Actions.
+- The workflow caches verified translation assets on the runner and uploads only the generated `target/pages/` directory as a Pages artifact. The [public site](https://moreveal.github.io/samp-translator/) uses relative paths and loads WebAssembly over HTTPS. Keep build output and the model cache out of Git.
 - The site uses the same Firefox records as the plugin in `crates/worker/models.txt`. The build verifies SHA-256, decompresses Zstandard with Node and stores gzip streams in hash-named `.bin` files. Serve those files as ordinary binary data. The browser handles the inner gzip stream. Worker and model sources, notices and font licenses ship in `engine/NOTICE.txt`.
 
 ## Browser translation
