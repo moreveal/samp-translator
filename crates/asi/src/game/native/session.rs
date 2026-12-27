@@ -123,6 +123,7 @@ pub(crate) fn session(
     let mut start = true;
     let mut last = None;
     let mut previous = Vec::new();
+    let mut echoes = crate::surfaces::ChatRows::default();
     let mut router = language::Router::default();
     let mut gta = crate::gta::Worker::default();
     let mut scheduler = crate::scheduler::Scheduler::default();
@@ -220,6 +221,7 @@ pub(crate) fn session(
         let active = mode != 0 && flags & TRANSLATION_PAUSED == 0;
         if start {
             crate::surfaces::configure(if active { effective } else { 0 }, page as u32);
+            echoes = Default::default();
             scheduler = crate::scheduler::Scheduler::default();
             gta.reset_translation();
             router = language::Router::default();
@@ -294,6 +296,15 @@ pub(crate) fn session(
             chat_event(1 << 26);
         }
         let refresh = last != Some(state) || previous != rows;
+        if refresh && !demo && visible {
+            // Start a fresh observation when the history provider changes.
+            let old = if last.is_some_and(|s| !s.visible || s.replacement_history != external) {
+                &[][..]
+            } else {
+                &previous[..]
+            };
+            echoes.update(old, &rows, codec);
+        }
         let mut items: Vec<Prepared> = Vec::new();
         crate::scheduler::Cycle {
             page: codec,
@@ -308,19 +319,26 @@ pub(crate) fn session(
             if refresh {
                 items = rows
                     .iter()
+                    .enumerate()
                     .rev()
-                    .filter_map(|r| {
+                    .filter_map(|(i, r)| {
                         let doc = samp_text::Document::new(&r.body, codec, &[]).ok()?;
+                        let echo = if active && visible && effective & CHAT_TRANSLATION != 0 {
+                            echoes.get(i)
+                        } else {
+                            None
+                        };
                         prepare(
                             r.clone(),
                             &doc,
+                            echo,
                             if !visible {
                                 None
                             } else if effective & CHAT_TRANSLATION != 0
                                 && !demo
                                 && !r.prefix.is_empty()
                             {
-                                router.select(&root, mode, &doc, service.as_deref_mut())
+                                router.select(&root, mode, echo.unwrap_or(&doc), service.as_deref_mut())
                             } else if effective & CHAT_TRANSLATION != 0 {
                                 service.as_deref_mut()
                             } else {

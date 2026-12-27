@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <psapi.h>
 #pragma comment(lib, "psapi.lib")
-extern "C" unsigned chat_presentation(const char *, unsigned, char *, unsigned, unsigned);
+extern "C" unsigned chat_presentation(uintptr_t, const char *, unsigned, char *, unsigned, unsigned);
 
 extern "C" void room_original(const char *, unsigned, unsigned);
 extern "C" void room_span(const char *text, unsigned length, unsigned color) {
@@ -156,7 +156,7 @@ static bool translated(Item *row, float *position, MeasureItem size, Paint paint
         return false;
     chat_event(1u << 27);
     char buffer[8193];
-    unsigned count = chat_presentation(row->text.data(), row->text.length, buffer, sizeof buffer,
+    unsigned count = chat_presentation(reinterpret_cast<uintptr_t>(row), row->text.data(), row->text.length, buffer, sizeof buffer,
                                        row->color & 0xffffff);
     if (!count || (count == row->text.length && !memcmp(buffer, row->text.data(), count)))
         return false;

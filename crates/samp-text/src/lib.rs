@@ -21,6 +21,7 @@ pub enum Kind {
     Newline,
     Command,
     Literal,
+    Echo,
     Name,
     Number,
     Control,
@@ -82,6 +83,57 @@ impl Document {
         self.spans
             .iter()
             .map(|s| (s.kind, &self.text[s.range.clone()]))
+    }
+
+    /// Make a display document for one exact chat echo. The source document
+    /// remains available for hover and the transport bytes never change.
+    pub fn protect_echo(&self, range: Range<usize>, original: &str) -> Option<Self> {
+        let sent = self.text.get(range.clone())?;
+        if sent.is_empty() || original.is_empty() || original.chars().any(char::is_control) {
+            return None;
+        }
+        for edge in [range.start, range.end] {
+            if (edge != self.text.len() && !graphemes(&self.text).any(|g| g.start == edge))
+                || self.spans.iter().any(|s| {
+                    s.kind != Kind::Text && s.range.start < edge && edge < s.range.end
+                })
+            {
+                return None;
+            }
+        }
+        // Keep authored styles as real nodes. Never introduce a different
+        // color state into the suffix if the two versions disagree.
+        let mut inner = parse(original, &[]);
+        let is_color = |s: &&Span| matches!(s.kind, Kind::Color(_));
+        let colors = self.spans.iter().filter(is_color)
+            .filter(|s| range.contains(&s.range.start)).map(|s| s.kind);
+        let value = if colors.eq(inner.iter().filter(is_color).map(|s| s.kind)) {
+            original
+        } else {
+            inner = parse(sent, &[]);
+            sent
+        };
+        let mut text = self.text.clone();
+        text.replace_range(range.clone(), value);
+        let mut spans = Vec::new();
+        for s in self.spans.iter().take_while(|s| s.range.start < range.start) {
+            spans.push(Span { kind: s.kind, range: s.range.start..s.range.end.min(range.start) });
+        }
+        for s in inner {
+            let kind = match s.kind {
+                Kind::Color(_) => s.kind,
+                _ => Kind::Echo,
+            };
+            spans.push(Span { kind, range: range.start + s.range.start..range.start + s.range.end });
+        }
+        let shift = |i: usize| range.start + value.len() + (i - range.end);
+        for s in self.spans.iter().filter(|s| s.range.end > range.end) {
+            spans.push(Span {
+                kind: s.kind,
+                range: shift(s.range.start.max(range.end))..shift(s.range.end),
+            });
+        }
+        Some(Self { raw: self.raw.clone(), page: self.page, text, spans })
     }
     /// Rebuild from original bytes. A failed switch leaves the old view intact.
     pub fn change_page(&mut self, page: Page, names: &[&str]) -> Result<(), Error> {

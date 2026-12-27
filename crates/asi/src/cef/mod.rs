@@ -7,7 +7,7 @@ use samp_text::{Document, Page};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 #[derive(Clone)]
@@ -17,7 +17,8 @@ struct Job {
     epoch: u32,
     id: u32,
     revision: u32,
-    text: String,
+    text: Arc<str>,
+    view: Option<Arc<Document>>,
 }
 struct Browser {
     stage: usize,
@@ -233,6 +234,7 @@ fn receive_browser(browser: u32, payload: &str) -> bool {
             id,
             revision,
             text: text.into(),
+            view: crate::surfaces::incoming_utf8(text).map(Arc::new),
         });
     }
     true
@@ -251,15 +253,16 @@ pub(crate) fn tick(service: Option<&mut Service>) {
             }
         });
         let Some(job) = job else { break };
-        let text = match Document::new(job.text.as_bytes(), Page::Utf8, &[]) {
-            Ok(document) => match pipeline::render(&document, service, 32, false) {
+        let parsed = job.view.is_none().then(|| Document::new(job.text.as_bytes(), Page::Utf8, &[]).ok()).flatten();
+        let text = match job.view.as_deref().or(parsed.as_ref()) {
+            Some(document) => match pipeline::render(document, service, 32, false) {
                 pipeline::Output::Pending | pipeline::Output::Preview(_) => break,
                 pipeline::Output::Final(parts) => {
                     Some(parts.into_iter().map(|part| part.text).collect::<String>())
                 }
                 pipeline::Output::Failed => None,
             },
-            Err(_) => None,
+            None => None,
         };
         let Ok(mut hub) = HUB.lock() else { break };
         if !hub.enabled || hub.epoch != job.epoch {

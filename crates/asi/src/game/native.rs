@@ -408,7 +408,7 @@ pub(crate) fn check_gpu_chat(docs: &[samp_text::Document], service: &mut Service
                     prefix_color: 0xffffff,
                     stamp: 0,
                 };
-                let item = prepare(row, doc, enabled.then_some(&mut *service), false).unwrap();
+                let item = prepare(row, doc, None, enabled.then_some(&mut *service), false).unwrap();
                 assert_eq!(item.display != item.original, enabled);
                 item
             })
@@ -432,6 +432,7 @@ fn plain(line: &Line) -> String {
 fn prepare(
     mut row: client::Row,
     doc: &samp_text::Document,
+    echo: Option<&samp_text::Document>,
     svc: Option<&mut Service>,
     demo: bool,
 ) -> Option<Prepared> {
@@ -446,7 +447,7 @@ fn prepare(
         .chain([0, 0])
         .collect();
     let original = plain(&source);
-    let translated = decoded(&row, doc, svc);
+    let translated = decoded(&row, echo.unwrap_or(doc), svc);
     let display = plain(&translated);
     let text: Vec<Vec<_>> = translated
         .0

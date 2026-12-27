@@ -2,6 +2,9 @@
 //! No player objects, renderer pointers or dialog input buffers are retained.
 #[path = "surfaces/outgoing.rs"]
 mod outgoing;
+#[path = "surfaces/echo.rs"]
+mod echo;
+pub(crate) use echo::{ChatRows, incoming_utf8, incoming_view};
 #[cfg(test)]
 use outgoing::{outgoing, outgoing_result, outgoing_route};
 
@@ -105,6 +108,8 @@ enum Ready {
 #[derive(Default)]
 struct Queue {
     flags: u32,
+    receipts: echo::Receipts,
+    seen: VecDeque<echo::Seen>,
     labels: labels::Labels,
     page: u32,
     revision: u32,
@@ -120,6 +125,7 @@ struct Queue {
 }
 #[derive(Clone)]
 struct Job {
+    view: Option<Arc<Document>>,
     raw: Arc<[u8]>,
     kind: Surface,
     seen: Instant,
@@ -130,6 +136,7 @@ struct Job {
 // a later subscription after eviction, expiry or reuse of a label slot.
 #[derive(Clone)]
 struct Work {
+    view: Option<Arc<Document>>,
     raw: Arc<[u8]>,
     kind: Surface,
     epoch: u32,
@@ -138,8 +145,9 @@ struct Work {
 impl Queue {
     fn front_work(&self) -> Option<Work> {
         let job = self.pending.front()?;
-        let pool = (job.kind == Surface::Label).then(|| self.labels.ticket(&job.raw)).flatten();
+        let pool = (job.view.is_none() && job.kind == Surface::Label).then(|| self.labels.ticket(&job.raw)).flatten();
         Some(Work {
+            view: job.view.clone(),
             pooled: pool.is_some(),
             raw: pool.unwrap_or_else(|| job.raw.clone()),
             kind: job.kind,
@@ -151,7 +159,20 @@ impl Queue {
         if work.epoch != translation_epoch() {
             return false;
         }
-        let Work { kind, raw, pooled, .. } = work;
+        let Work { kind, raw, pooled, view, .. } = work;
+        if let Some(view) = view {
+            let Some(i) = self.pending.iter().position(|j| Arc::ptr_eq(&j.raw, &raw)) else {
+                return false;
+            };
+            if let Some(job) = self.pending.remove(i) && i == 0 {
+                self.foreground_due = job.promoted;
+            }
+            let Some(row) = self.seen.iter_mut().find(|row| {
+                row.view.as_ref().is_some_and(|v| Arc::ptr_eq(v, &view))
+            }) else { return false };
+            row.answer = Some(ready);
+            return true;
+        }
         if pooled {
             if self.labels.complete(&raw, Some(&raw), ready).is_ok() {
                 self.finish(kind, &raw);
@@ -173,10 +194,17 @@ impl Queue {
     }
 
     fn observe(&mut self, kind: Surface, raw: &[u8], now: Instant) {
+        self.enqueue(kind, raw, now, None);
+    }
+    fn enqueue(&mut self, kind: Surface, raw: &[u8], now: Instant, view: Option<Arc<Document>>) {
         if let Some(job) = self
             .pending
             .iter_mut()
-            .find(|j| j.kind == kind && j.raw.as_ref() == raw)
+            .find(|j| j.kind == kind && j.raw.as_ref() == raw && match (&j.view, &view) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            })
         {
             if now.saturating_duration_since(job.seen) < Duration::from_millis(750) {
                 job.seen = now;
@@ -216,6 +244,7 @@ impl Queue {
         self.pending.insert(
             i,
             Job {
+                view,
                 raw: Arc::from(raw),
                 kind,
                 seen: now,
@@ -250,9 +279,18 @@ impl Queue {
         Some(job.raw.clone())
     }
     fn sample(&mut self, id: usize, raw: Option<&[u8]>) {
+        // A protected result belongs to a draw, never the text-only pool.
+        // Leave matching subscriptions to the visible queue.
+        let raw = raw.filter(|bytes| {
+            let Some(&(page, _)) = crate::view::PAGES.get(self.page as usize) else { return true };
+            self.labels.ticket(bytes).is_some()
+                || self.receipts.protect_bytes(bytes, page, Instant::now(), || {
+                    Document::new(bytes, page, &[])
+                }).is_none()
+        });
         if let Some(old) = self.labels.update(id, raw) {
             self.pending
-                .retain(|j| j.kind != Surface::Label || j.raw.as_ref() != old.as_ref());
+                .retain(|j| j.view.is_some() || j.kind != Surface::Label || j.raw.as_ref() != old.as_ref());
         }
         // Visible text may have finished before the first incremental sweep.
         if let Some(key) = raw
@@ -275,9 +313,9 @@ impl Queue {
         self.ready.get(&kind)?.get(raw)
     }
     fn presentation(&mut self, kind: Surface, bytes: &[u8], base: u32) -> Option<String> {
-        if self.flags & u32::from(kind.settings_bit()) == 0 {
-            return None;
-        }
+        self.present_owned(kind, bytes.as_ptr() as usize, bytes, base, Instant::now())
+    }
+    fn cached_presentation(&mut self, kind: Surface, bytes: &[u8], base: u32) -> Option<String> {
         match self.result(kind, bytes) {
             Some(Ready::Text(value)) => return Some(value.clone()),
             Some(Ready::Styled(value)) => return value.tagged(base),
@@ -303,7 +341,7 @@ impl Queue {
         None
     }
     fn finish(&mut self, kind: Surface, raw: &[u8]) {
-        if let Some(i) = self.pending.iter().position(|j| j.kind == kind && j.raw.as_ref() == raw)
+        if let Some(i) = self.pending.iter().position(|j| j.view.is_none() && j.kind == kind && j.raw.as_ref() == raw)
             && let Some(job) = self.pending.remove(i)
             && i == 0
         {
@@ -474,6 +512,7 @@ unsafe fn write_display(data: &[u8], out: *mut u8, cap: u32) -> u32 {
 /// of cap bytes for this call only. Neither pointer is retained.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn chat_presentation(
+    owner: usize,
     raw: *const u8,
     len: u32,
     out: *mut u8,
@@ -490,7 +529,7 @@ pub unsafe extern "C" fn chat_presentation(
     let Some(value) = QUEUE
         .try_lock()
         .ok()
-        .and_then(|mut q| q.presentation(Surface::Chat, bytes, base))
+        .and_then(|mut q| q.present_owned(Surface::Chat, owner, bytes, base, Instant::now()))
     else {
         return 0;
     };
@@ -520,6 +559,9 @@ pub fn update_flags(flags: u32) {
     if let Ok(mut q) = QUEUE.lock() {
         let disabled = q.flags & !flags;
         q.flags = flags;
+        if flags == 0 {
+            q.receipts = Default::default();
+        }
         q.pending.retain(|job| disabled & u32::from(job.kind.settings_bit()) == 0);
         if disabled & (u32::from(q.outgoing_path) << 2) != 0 {
             OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
@@ -548,6 +590,11 @@ pub fn invalidate_routes(routes: crate::online::Changes) {
         if mask & 16 != 0 { DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel); }
         if mask & 32 != 0 { CEF_EPOCH.fetch_add(1, Ordering::AcqRel); }
         if mask & 15 != 0 {
+            for row in &mut q.seen {
+                if row.kind.settings_bit() & mask != 0 {
+                    row.answer = None;
+                }
+            }
             q.ready.retain(|kind, _| kind.settings_bit() & mask == 0);
             q.ready_order.retain(|(kind, _)| kind.settings_bit() & mask == 0);
             q.pending.retain(|job| job.kind.settings_bit() & mask == 0);
@@ -605,6 +652,7 @@ pub fn tick(
             return;
         };
         let now = Instant::now();
+        q.receipts.expire(now);
         if q.revision != DRAFT.load(Ordering::Acquire) {
             q.outgoing = None;
             q.reply = None;
@@ -635,11 +683,20 @@ pub fn tick(
     if let (Some(task), Some(svc)) = (task, svc) {
         let surface = task.kind;
         if matches!(surface, Surface::Chat | Surface::Bubble | Surface::Utf8Bubble)
-            && let Ok(doc) = surface.document(&task.raw, page)
         {
+            let parsed;
+            let doc = if let Some(view) = task.view.as_deref() {
+                view
+            } else if let Ok(value) = surface.document(&task.raw, page) {
+                parsed = value;
+                &parsed
+            } else {
+                publish(Output::Failed, task);
+                return;
+            };
             use crate::language::Route;
-            let output = match router.route_for(root, mode, &doc, svc) {
-                Route::Translate(worker) => render(&doc, worker, surface.settings_bit(), false),
+            let output = match router.route_for(root, mode, doc, svc) {
+                Route::Translate(worker) => render(doc, worker, surface.settings_bit(), false),
                 Route::Original => Output::Failed,
                 Route::RetryAt(deadline) => {
                     if let Ok(mut q) = QUEUE.lock()
@@ -679,6 +736,8 @@ pub fn labels_tick(page: Page, svc: Option<&mut Service>) {
         };
         if index == 0 {
             run_surface(page, svc, task);
+        } else if task.view.is_some() {
+            break;
         } else {
             let Ok(doc) = Document::new(&task.raw, page, &[]) else { break };
             if !render_label(&doc, &mut Cached(svc), task) {
@@ -720,9 +779,13 @@ fn background(page: Page, svc: &mut Service, reserved: bool) {
     }) else {
         return;
     };
-    run_surface(page, svc, Work { raw: key, kind: Surface::Label, epoch, pooled: true });
+    run_surface(page, svc, Work { raw: key, kind: Surface::Label, epoch, pooled: true, view: None });
 }
 fn run_surface(page: Page, svc: &mut Service, task: Work) {
+    if let Some(view) = task.view.as_deref() {
+        publish(render(view, svc, task.kind.settings_bit(), false), task);
+        return;
+    }
     let result = match task.kind.document(&task.raw, page) {
         Ok(doc) if task.kind == Surface::Label => {
             render_label(&doc, svc, task);

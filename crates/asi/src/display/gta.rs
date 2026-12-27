@@ -241,7 +241,7 @@ pub(crate) fn replacement(
 #[derive(Default)]
 pub struct Worker {
     fonts: FontSession,
-    active: Option<(Arc<Source>, samp_text::presentation::Request)>,
+    active: Option<(Arc<Source>, samp_text::presentation::Request, Option<samp_text::Document>)>,
     display: Display,
 }
 
@@ -282,7 +282,7 @@ impl Worker {
         if !self
             .active
             .as_ref()
-            .is_some_and(|(key, _)| Arc::ptr_eq(key, &source))
+            .is_some_and(|(key, ..)| Arc::ptr_eq(key, &source))
         {
             self.active = None;
             self.display.clear();
@@ -311,15 +311,16 @@ impl Worker {
             let Ok(Some(request)) = request else {
                 return finish(None);
             };
-            if russian && request.document().text().is_ascii() {
+            let view = crate::surfaces::incoming_view(request.document());
+            if view.is_none() && russian && request.document().text().is_ascii() {
                 return finish(None);
             }
-            self.active = Some((source.clone(), request));
+            self.active = Some((source.clone(), request, view));
         }
-        let Some((_, request)) = &self.active else {
+        let Some((_, request, view)) = &self.active else {
             return;
         };
-        let doc = request.document();
+        let doc = view.as_ref().unwrap_or_else(|| request.document());
         let result = match router.route_for(root, mode, doc, service) {
             Route::Translate(worker) => render(doc, worker, 16, false),
             Route::Original => return finish(None),
@@ -346,7 +347,7 @@ impl Worker {
         let bytes = self
             .display
             .replacement(source.field, now, |_| true)
-            .and_then(|s| encode_native(doc, s, output, 800).ok());
+            .and_then(|s| encode_native(request.document(), s, output, 800).ok());
         finish(bytes);
         self.active = None;
     }

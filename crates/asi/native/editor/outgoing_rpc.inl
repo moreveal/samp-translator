@@ -2,6 +2,33 @@
 // The client uses a packed 17-byte header followed by 256 inline bytes.
 extern "C" bool st_end_scene(void *, void *, void **);
 extern "C" unsigned decode_reply(unsigned, const char *, unsigned, char *);
+extern "C" void chat_sent(unsigned, const char *, unsigned, const char *, unsigned);
+
+// Keep the Unicode pair only for this synchronous submit. A changed packet
+// must never restore a draft that no longer corresponds to the wire text.
+struct ChatSend {
+    unsigned epoch;
+    std::string text, original;
+    bool observed = false;
+
+    void record(const std::string &sent) const {
+        chat_sent(epoch, sent.data(), unsigned(sent.size()), original.data(),
+                  sent == text ? unsigned(original.size()) : 0);
+    }
+};
+thread_local ChatSend *chatSend = nullptr;
+
+template<class Send>
+void submitChat(ChatSend receipt, bool fallback, Send send) {
+    auto previous = chatSend;
+    chatSend = &receipt;
+    send();
+    chatSend = previous;
+    // The editor and room callbacks return void on clients without an RPC
+    // signal. Never fall back after a rejected or malformed observed packet.
+    if (fallback && !receipt.observed && !receipt.text.empty())
+        receipt.record(receipt.text);
+}
 struct RpcStream {
     unsigned bits = 0, capacity = 2048, cursor = 0;
     char *data = storage;
@@ -166,10 +193,33 @@ bool pumpReply(const Frame &f, bool enabled) {
     return pending.client && advanceReply(f, enabled, get<void *>(inputBase, api.dialog),
                                           currentClient(pending.client), rpcOriginal);
 }
+template<class Send>
+bool forwardChat(const RpcStream &s, int page, Send send) {
+    auto receipt = chatSend;
+    if (receipt)
+        receipt->observed = true;
+    const unsigned epoch = translation_epoch();
+    char text[513]{};
+    unsigned n = page >= 0 && packetSize(s, 1)
+        ? decode_reply(page, s.data + 1, s.bits / 8 - 1, text) : 0;
+    bool accepted = send();
+    if (accepted && n) {
+        if (receipt)
+            receipt->record(std::string(text, n));
+        else
+            chat_sent(epoch, text, n, nullptr, 0);
+    }
+    return accepted;
+}
 bool __fastcall outgoingRpc(void *client, void *, int *id, RpcStream *stream,
                             int priority, int reliability, char channel, bool timestamp) {
     auto forward = [&](RpcStream *s) {
-        return rpcOriginal(client, id, s, priority, reliability, channel, timestamp);
+        auto send = [&] { return rpcOriginal(client, id, s, priority, reliability, channel, timestamp); };
+        if (!id || *id != 101 || !s)
+            return send();
+        auto f = current();
+        bool enabled = f && f->mode && !(f->flags & 16) && (chatSend || currentClient(client));
+        return forwardChat(*s, enabled ? f->page : -1, send);
     };
     if (!id || !stream || (*id != 101 && *id != 62))
         return forward(stream);

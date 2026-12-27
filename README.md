@@ -105,6 +105,8 @@ The game, ASI loader and models are separate downloads. Local translation runs w
 
 Chat, dialogs, speech bubbles and 3D labels translate in place. The original stays visible while you wait. You can enable dialog replies separately. Password fields are excluded and slash commands pass through unchanged.
 
+For four seconds after you send a message, the plugin shows what you typed wherever the sent text appears in incoming translations, including chat and speech bubbles. It still translates the surrounding text. For edited or split messages, it keeps the part you sent. This also applies if another player sends the same text during those four seconds.
+
 [Player guide](docs/USAGE.md) · [Models and benchmarks](docs/MODELS.md)
 
 ## Compatibility

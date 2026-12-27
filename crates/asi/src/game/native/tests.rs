@@ -1,5 +1,30 @@
 use super::*;
 #[test]
+fn echo_keeps_the_native_hover_and_raw_bytes() {
+    let text = "{00FF00}Мне нужна машина";
+    let page = Page::Cp1251;
+    let raw = page.encode_chat(text, 128).unwrap();
+    let doc = samp_text::Document::new(&raw, page, &[]).unwrap();
+    let echo = doc.protect_echo(8..text.len(), "I need a car").unwrap();
+    let row = client::Row {
+        slot: 99,
+        stamp: 1,
+        body: raw.clone(),
+        prefix: vec![],
+        color: 0xffffff,
+        prefix_color: 0,
+    };
+    let normal = prepare(row.clone(), &doc, None, None, false).unwrap();
+    let restored = prepare(row, &doc, Some(&echo), None, false).unwrap();
+    assert_eq!(normal.original, normal.display);
+    assert_eq!(restored.original, normal.original);
+    assert_eq!(restored.raw, raw);
+    assert_eq!(restored.spans, normal.spans);
+    assert_eq!(restored.display.to_str().unwrap(), "I need a car");
+    assert_eq!(restored.runs[0].color, 0x00ff00);
+}
+
+#[test]
 fn chat_redraw_tracks_content_and_owner() {
     unsafe extern "C" {
         fn st_check_chat_version() -> bool;

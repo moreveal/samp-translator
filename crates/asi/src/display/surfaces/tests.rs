@@ -3,6 +3,7 @@ pub(crate) static FIXTURE: Mutex<()> = Mutex::new(());
 fn host(input: &[u8], out: &mut [u8], base: u32) -> usize {
     unsafe {
         chat_presentation(
+            1,
             input.as_ptr(),
             input.len() as u32,
             out.as_mut_ptr(),
@@ -1036,7 +1037,7 @@ fn r3_label_draw_preserves_attachments_and_visibility_inputs() {
             let raw = q.labels.next(false).unwrap();
             assert_eq!(raw.as_ref(), cases[id].0.as_bytes());
             let work = Work {
-                kind: Surface::Label, raw, epoch: translation_epoch(), pooled: true,
+                kind: Surface::Label, raw, epoch: translation_epoch(), pooled: true, view: None,
             };
             assert!(q.deliver(work, Ready::Text(cases[id].1.to_owned())));
         }

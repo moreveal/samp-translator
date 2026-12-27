@@ -242,6 +242,12 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
     char rest[4096]{};
     char first[513]{};
     int n = encode_draft(f.page, text.data(), unsigned(text.size()), sub.bytes, rest, field.dialog, first);
+    ChatSend receipt{draft.epoch};
+    if (!field.dialog && n > 0) {
+        receipt.text = first;
+        if (!rest[0] && draft.state == DraftState::Ready)
+            receipt.original = value;
+    }
     if (field.hosted()) {
         if (!room::ready() || field.value() != value || !room::submit ||
             !room::assign || draft.epoch != translation_epoch())
@@ -265,7 +271,7 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
         }
         clear();
         room::forget();
-        room::submit(room::route);
+        submitChat(std::move(receipt), true, [] { room::submit(room::route); });
         chat_event(1u << 30);
         return;
     }
@@ -301,7 +307,7 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
     if (field.dialog)
         closeDialog(field.owner, 1);
     else
-        process(field.owner);
+        submitChat(std::move(receipt), !sub.packet, [&] { process(field.owner); });
     submitting = previous;
     if (sub.packet && sub.consumed)
         chat_event(512);
@@ -356,27 +362,34 @@ void dispatchRoom(const Frame *frame, const Field &field, unsigned char route, b
             return;
     }
     // Preserve the host route for commands, Alt+Enter and accepted edits.
+    ChatSend receipt{translation_epoch(), field.hosted() ? field.value() : std::string{}};
     clear();
     room::forget();
-    room::submit(route);
+    submitChat(std::move(receipt), true, [&] { room::submit(route); });
 }
 void __cdecl submitRoom(unsigned char route) {
     auto f = current();
-    dispatchRoom(f.get(), f && room::ready() ? active(f->flags) : Field{}, route,
+    dispatchRoom(f.get(), f && f->mode && !(f->flags & 16) && room::ready() ? active(f->flags | 256) : Field{}, route,
                  (GetKeyState(VK_MENU) & 0x8000) != 0);
 }
 void onEnter(void *owner, bool dialog, bool original = false) {
     auto f = current();
+    ChatSend receipt{translation_epoch()};
     if (f) {
         const auto field = active(f->flags);
         if (field.owner == owner && field.dialog == dialog && routeEnter(*f, field, original))
             return;
+        if (!dialog && !rpcOriginal && f->mode && !(f->flags & 16)) {
+            auto chat = active(f->flags | 256);
+            if (chat.owner == owner && chat.edit && !chat.dialog)
+                receipt.text = chat.value();
+        }
     }
     clear();
     if (dialog)
         closeDialog(owner, 1);
     else
-        process(owner);
+        submitChat(std::move(receipt), !rpcOriginal, [&] { process(owner); });
 }
 void __fastcall sendChat(void *owner, void *) { onEnter(owner, false, (GetKeyState(VK_MENU) & 0x8000) != 0); }
 void __fastcall confirm(void *owner, void *, char button) {
@@ -760,6 +773,22 @@ extern "C" bool st_check_delayed_reply(unsigned step) {
     if (step < 2)
         return waiting && receiver.calls == 0;
     return !waiting && !pending.client && receiver.calls == 1 && receiver.valid;
+}
+extern "C" bool st_check_echo() {
+    int calls = 0;
+    auto dispatch = [&](const char *wire, bool accepted) {
+        RpcStream packet;
+        composeRpc(packet, "", 1, wire);
+        submitChat({translation_epoch(), "sent", "original"}, true, [&] {
+            forwardChat(packet, 3, [&] { ++calls; return accepted; });
+        });
+    };
+    dispatch("sent", false);
+    dispatch("/command", true);
+    dispatch("sent", true);
+    dispatch("edited", true);
+    submitChat({translation_epoch(), "fallback", "source"}, true, [] {});
+    return !chatSend && calls == 4;
 }
 extern "C" bool st_check_rpc() {
     Submit sub{};

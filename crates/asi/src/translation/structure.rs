@@ -81,6 +81,9 @@ impl Observer {
         };
         for (kind, text) in doc.spans() {
             match kind {
+                // A restored draft is local display text, not an observation
+                // of a recurring server field or a stable template.
+                Kind::Echo => return None,
                 Kind::Text | Kind::Literal | Kind::Name => plain.push_str(text),
                 _ => {
                     flush(&mut shape, &mut fields, &mut plain);
