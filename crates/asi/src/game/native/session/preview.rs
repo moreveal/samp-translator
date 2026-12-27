@@ -1,5 +1,28 @@
 use super::*;
 
+pub(super) fn check_menu_locale(
+    root: &std::path::Path,
+    hwnd: HWND,
+    id: i32,
+    file: &str,
+) -> Option<()> {
+    let path: Vec<_> = root
+        .join(file)
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let result = unsafe { st_demo(hwnd, id, path.as_ptr()) };
+    if result <= 0 {
+        let _ = std::fs::write(
+            root.join("status.txt"),
+            format!("DX9 failure {id} {file} {result} ({result:#010x})"),
+        );
+        return None;
+    }
+    Some(())
+}
+
 pub(super) fn check_preview(
     root: &std::path::Path,
     hwnd: HWND,
@@ -124,5 +147,6 @@ pub(super) fn check_preview(
     );
     std::fs::write(root.join("frame-times.txt"), timing).ok()?;
     std::fs::write(root.join("frame-times-us.txt"), raw).ok()?;
-    std::fs::write(root.join("check.txt"), report).ok()
+    std::fs::write(root.join("check.txt"), report).ok()?;
+    check_menu_locale(root, hwnd, 47, "menu-zh-selected.bmp")
 }

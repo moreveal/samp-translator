@@ -44,19 +44,19 @@ bool compactPanel() { return ImGui::GetIO().DisplaySize.x < (onlinePanel ? 952 :
 const char *profileLabel() {
     online_stats(provider, net);
     if (net[7] || net[8])
-        return tr("Онлайн", "Online", "Онлайн");
+        return tr("Онлайн", "Online", "Онлайн", "在线");
     switch (modelData[0]) {
     case 1:
     case 3:
-        return tr("Проверка…", "Checking…", "Перевірка…");
+        return tr("Проверка…", "Checking…", "Перевірка…", "检查中…");
     case 2:
-        return tr("Загрузка…", "Downloading…", "Завантаження…");
+        return tr("Загрузка…", "Downloading…", "Завантаження…", "下载中…");
     case 4:
-        return tr("На видеокарте", "On GPU", "На відеокарті");
+        return tr("На видеокарте", "On GPU", "На відеокарті", "GPU");
     case 5:
-        return tr("На паузе", "Paused", "Призупинено");
+        return tr("На паузе", "Paused", "Призупинено", "已暂停");
     default:
-        return tr("На процессоре", "On CPU", "На процесорі");
+        return tr("На процессоре", "On CPU", "На процесорі", "CPU");
     }
 }
 // Vector status marks share the same scale as the card text.
@@ -113,9 +113,9 @@ void modelPanel() {
     };
     const auto soft = GetColorU32(muted), violet = IM_COL32(194, 164, 255, 255),
                green = IM_COL32(153, 219, 168, 255);
-    const char *title = !onlinePanel    ? tr("Модель перевода", "Translation model", "Модель перекладу")
-                        : hubPanel      ? tr("Подключения", "Connections", "Підключення")
-                                        : tr("Подключение", "Connection", "Підключення");
+    const char *title = !onlinePanel    ? tr("Модель перевода", "Translation model", "Модель перекладу", "翻译模型")
+                        : hubPanel      ? tr("Подключения", "Connections", "Підключення", "连接")
+                                        : tr("Подключение", "Connection", "Підключення", "连接");
     draw->AddText(heading, heading->FontSize, at(onlinePanel ? 42 : 16, 14), IM_COL32_WHITE, title);
     if (onlinePanel) {
         SetCursorPos({10, 10});
@@ -163,9 +163,9 @@ void modelPanel() {
     draw->AddCircle(globe, 11, violet, 24, 1.6f);
     draw->AddEllipse(globe, {5, 11}, violet, 0, 24, 1.4f);
     draw->AddLine(at(32, oy + 26), at(54, oy + 26), violet, 1.4f);
-    label(69, oy + 7, tr("Онлайн", "Online", "Онлайн"));
+    label(69, oy + 7, tr("Онлайн", "Online", "Онлайн", "在线"));
     label(69, oy + 27,
-          isOnline ? providerName(net[7] ? net[7] : net[8]) : tr("Через API", "Via API", "Через API"),
+          isOnline ? providerName(net[7] ? net[7] : net[8]) : tr("Через API", "Via API", "Через API", "通过 API"),
           violet);
     chevron(at(width - 34, oy + 26), true);
     auto local = []() {
@@ -187,10 +187,10 @@ void modelPanel() {
     // The cards show the active engine, not merely the last download request.
     box(49, 83, !running);
     hardwareIcon(draw, at(43, 78), false);
-    label(69, 58, tr("На процессоре", "On CPU", "На процесорі"));
+    label(69, 58, tr("На процессоре", "On CPU", "На процесорі", "CPU"));
     label(69, 80, "Firefox  ·  CPU", violet);
     label(27, 105,
-          tr("Мало памяти, без видеокарты", "Low memory, no GPU needed", "Мало пам’яті, без відеокарти"),
+          tr("Мало памяти, без видеокарты", "Low memory, no GPU needed", "Мало пам’яті, без відеокарти", "内存占用低，无需显卡"),
           soft);
     SetCursorPos({15, 49});
     if (InvisibleButton("##fast", {w, 83}) && (phase || net[7] || net[8])) {
@@ -199,10 +199,10 @@ void modelPanel() {
     }
     if (IsItemHovered())
         SetTooltip("Firefox Translations · fxtranslate 0.5.1\n%s",
-                   tr("Использует процессор", "Runs on CPU", "Працює на процесорі"));
+                   tr("Использует процессор", "Runs on CPU", "Працює на процесорі", "使用 CPU 运行"));
     box(142, 141, running);
     hardwareIcon(draw, at(43, 171), true);
-    label(69, 151, tr("На видеокарте", "On GPU", "На відеокарті"));
+    label(69, 151, tr("На видеокарте", "On GPU", "На відеокарті", "GPU"));
     label(69, 173, "MADLAD · NVIDIA", green);
     float right = width - 29;
     draw->AddRectFilled(at(right - 40, 171), at(right, 193), IM_COL32(57, 92, 65, 215), 6);
@@ -213,13 +213,13 @@ void modelPanel() {
     char temp[180];
     bool measured = running && modelData[4];
     if (measured)
-        snprintf(temp, sizeof temp, tr("%u мс", "%u ms", "%u мс"), modelData[4]);
+        snprintf(temp, sizeof temp, tr("%u мс", "%u ms", "%u мс", "%u ms"), modelData[4]);
     else
         strcpy_s(temp, "—");
     draw->AddText(heading, heading->FontSize, at(28, 214), IM_COL32_WHITE, temp);
-    draw->AddText(heading, heading->FontSize, at(col, 214), IM_COL32_WHITE, tr("~3 ГБ", "~3 GB", "~3 ГБ"));
-    label(28, 243, tr("На вашем ПК", "On your PC", "На вашому ПК"), soft);
-    label(col, 243, tr("Видеопамять", "VRAM", "Відеопам’ять"), soft);
+    draw->AddText(heading, heading->FontSize, at(col, 214), IM_COL32_WHITE, tr("~3 ГБ", "~3 GB", "~3 ГБ", "~3 GB"));
+    label(28, 243, tr("На вашем ПК", "On your PC", "На вашому ПК", "在你的电脑上"), soft);
+    label(col, 243, tr("Видеопамять", "VRAM", "Відеопам’ять", "显存"), soft);
     SetCursorPos({15, 142});
     bool selectable = enabled && !running && !busy;
     if (InvisibleButton("##gpu", {w, 141}) && (selectable || running)) {
@@ -236,7 +236,7 @@ void modelPanel() {
         TextUnformatted("MADLAD-400 3B · CTranslate2 4.9.5");
         TextUnformatted("INT8 / FP16 · CUDA 12.8");
         if (phase >= 6)
-            TextUnformatted(tr("Нажмите, чтобы повторить", "Click to retry", "Натисніть, щоб повторити"));
+            TextUnformatted(tr("Нажмите, чтобы повторить", "Click to retry", "Натисніть, щоб повторити", "点击重试"));
         EndTooltip();
     }
     if (running) {
@@ -248,11 +248,11 @@ void modelPanel() {
     PushTextWrapPos(width - 15);
     if (phase == 2) {
         float fraction = modelData[2] ? float(modelData[1]) / modelData[2] : 0;
-        Text("%.0f / %.0f %s  ·  %.0f%%", modelData[1] / 1e6, modelData[2] / 1e6, tr("МБ", "MB", "МБ"),
+        Text("%.0f / %.0f %s  ·  %.0f%%", modelData[1] / 1e6, modelData[2] / 1e6, tr("МБ", "MB", "МБ", "MB"),
              fraction * 100);
         ProgressBar(fraction, {w - 2, 5}, "");
         if (modelData[3])
-            TextColored(muted, tr("Осталось ~%u:%02u", "~%u:%02u left", "Залишилось ~%u:%02u"),
+            TextColored(muted, tr("Осталось ~%u:%02u", "~%u:%02u left", "Залишилось ~%u:%02u", "剩余 ~%u:%02u"),
                         modelData[3] / 60, modelData[3] % 60);
     } else {
         const char *message = nullptr;
@@ -260,54 +260,54 @@ void modelPanel() {
         case 1:
         case 3:
             message = tr("Проверяем файлы и запускаем модель…", "Checking files and starting the model…",
-                         "Перевіряємо файли й запускаємо модель…");
+                         "Перевіряємо файли й запускаємо модель…", "正在检查文件并启动模型…");
             break;
         case 5:
-            message = tr("Загрузка на паузе.", "Paused.", "Завантаження на паузі.");
+            message = tr("Загрузка на паузе.", "Paused.", "Завантаження на паузі.", "已暂停。");
             break;
         case 6:
             message = tr("Нужна совместимая NVIDIA с драйвером и 4 ГБ памяти.",
                          "Requires a compatible NVIDIA GPU with a driver and 4 GB of VRAM.",
-                         "Потрібна NVIDIA з драйвером і 4 ГБ пам’яті.");
+                         "Потрібна NVIDIA з драйвером і 4 ГБ пам’яті.", "需要兼容的 NVIDIA 显卡、驱动程序和 4 GB 显存。");
             break;
         case 7:
             message = tr("Загрузка прервалась. Проверьте соединение.",
-                         "Download interrupted. Check your connection.", "Перевірте з’єднання.");
+                         "Download interrupted. Check your connection.", "Перевірте з’єднання.", "下载中断，请检查网络连接。");
             break;
         case 8:
             message = tr("Недостаточно места на диске.", "Not enough free disk space.",
-                         "Недостатньо місця на диску.");
+                         "Недостатньо місця на диску.", "磁盘空间不足。");
             break;
         case 9:
         case 10:
             message = tr("Файлы модели нужно докачать.", "Some model files need downloading.",
-                         "Потрібно довантажити файли.");
+                         "Потрібно довантажити файли.", "部分模型文件需要下载。");
             break;
         case 11:
             message =
                 tr("Не удалось запустить MADLAD. Перевод работает на процессоре.",
-                   "MADLAD failed to start. Using CPU.", "Не вдалося запустити MADLAD. Працює процесор.");
+                   "MADLAD failed to start. Using CPU.", "Не вдалося запустити MADLAD. Працює процесор.", "MADLAD 启动失败，改用 CPU。");
             break;
         default:
             message = !enabled ? tr("Сначала включите перевод.", "Enable translation first.",
-                                    "Спочатку ввімкніть переклад.")
+                                    "Спочатку ввімкніть переклад.", "请先启用翻译。")
                       : modelData[5]
                           ? tr("Загрузка продолжится в фоне.", "Downloads in the background while you play.",
-                               "Завантаження триватиме у фоні.")
+                               "Завантаження триватиме у фоні.", "下载将在后台继续。")
                           : tr("Файлы на компьютере. Интернет не нужен.", "Installed. Works offline.",
-                               "Файли на комп’ютері. Інтернет не потрібен.");
+                               "Файли на комп’ютері. Інтернет не потрібен.", "已安装，可离线使用。");
         }
         TextColored(muted, "%s", message);
     }
     PopTextWrapPos();
     if (enabled && !phase && modelData[5]) {
         SetCursorPos({16, 343});
-        TextColored(muted, tr("Скачать %.2f ГБ", "Download %.2f GB", "Завантажити %.2f ГБ"),
+        TextColored(muted, tr("Скачать %.2f ГБ", "Download %.2f GB", "Завантажити %.2f ГБ", "下载 %.2f GB"),
                     modelData[5] / 1e9);
     }
     if (phase == 2 || phase == 5) {
         SetCursorPos({width - 100, 330});
-        if (Button(phase == 5 ? tr("Продолжить", "Resume", "Продовжити") : tr("Пауза", "Pause", "Пауза"),
+        if (Button(phase == 5 ? tr("Продолжить", "Resume", "Продовжити", "继续") : tr("Пауза", "Pause", "Пауза", "暂停"),
                    {87, 28}))
             model_action(phase == 5 ? 1 : 2);
     }

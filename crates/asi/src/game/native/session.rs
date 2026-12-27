@@ -1,7 +1,7 @@
 use super::*;
 use chat_frame::publish_chat;
 use diagnostics::Diagnostics;
-use preview::check_preview;
+use preview::{check_menu_locale, check_preview};
 use translators::{ActiveWorkers, Translators, WorkerSettings};
 
 const CHAT_TRANSLATION: u32 = 1;
@@ -10,6 +10,16 @@ const OUTGOING_CHAT: u32 = 256;
 const DIALOG_REPLIES: u32 = 512;
 const OUTGOING_INPUT: u32 = OUTGOING_CHAT | DIALOG_REPLIES;
 const SETTINGS_MASK: u32 = 4095;
+const MENU_LOCALE_MASK: u32 = 3 << 6;
+const CHINESE_MENU: u32 = 3 << 6;
+const PREVIEW_PAGE: usize = 3;
+const PREVIEW_MODE: usize = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviewCheck {
+    Full,
+    RestoreChineseMenu,
+}
 
 #[path = "session/chat_frame.rs"]
 mod chat_frame;
@@ -29,11 +39,20 @@ struct ChatViewState {
     routed_revision: u64,
     replacement_history: bool,
     visible: bool,
+    flags: u32,
 }
 
-pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) -> Option<()> {
+pub(crate) fn session(
+    source: impl ChatSource,
+    root: PathBuf,
+    hwnd: HWND,
+    preview_check: Option<PreviewCheck>,
+) -> Option<()> {
     let demo = !hwnd.is_null();
-    let config = root.join(if demo {
+    let check = preview_check == Some(PreviewCheck::Full);
+    let config = root.join(if preview_check.is_some() {
+        "test-zh-settings.txt"
+    } else if demo {
         "test-settings.txt"
     } else {
         "settings.txt"
@@ -56,12 +75,39 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
         page = 3;
     }
     if check {
-        page = 3;
-        mode = 1;
+        page = PREVIEW_PAGE;
+        mode = PREVIEW_MODE;
         flags = 47 | 64;
     }
     let available =
         AVAILABLE.load(Ordering::Acquire) | 2048 | if demo { SCREEN_TEXT_OFF } else { 0 };
+    if preview_check == Some(PreviewCheck::RestoreChineseMenu) {
+        if (page, mode, flags & MENU_LOCALE_MASK) != (PREVIEW_PAGE, PREVIEW_MODE, CHINESE_MENU) {
+            let _ = std::fs::write(
+                root.join("status.txt"),
+                "DX9 did not reload the saved Chinese menu",
+            );
+            return None;
+        }
+        publish_chat(
+            profile,
+            ChatViewState {
+                page,
+                mode,
+                status: 0,
+                answer_revision: 0,
+                routed_revision: 0,
+                replacement_history: false,
+                visible: true,
+                flags: (flags & (available | 0xd0 | SCREEN_TEXT_OFF)) | (available << 16),
+            },
+            demo,
+            &[],
+            &[],
+        );
+        check_menu_locale(&root, hwnd, 48, "menu-zh-restored.bmp")?;
+        return check_menu_locale(&root, hwnd, 49, "menu-zh-font-fallback.bmp");
+    }
     let mut diagnostics = Diagnostics::default();
     let mut translators = Translators::new(
         &root,
@@ -80,6 +126,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
     let mut router = language::Router::default();
     let mut gta = crate::gta::Worker::default();
     let mut scheduler = crate::scheduler::Scheduler::default();
+    let mut preview_checked = false;
 
     let _ = std::fs::write(
         root.join("status.txt"),
@@ -121,6 +168,18 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             start = true;
         }
         let action = take_settings();
+        if preview_checked
+            && (action == 0 || {
+                let (new_page, new_mode, new_flags) = unpack_action(action);
+                (new_page, new_mode, new_flags & MENU_LOCALE_MASK) != (page, mode, CHINESE_MENU)
+            })
+        {
+            let _ = std::fs::write(
+                root.join("status.txt"),
+                "DX9 Chinese menu did not submit the expected settings",
+            );
+            return None;
+        }
         let mut toggled = 0;
         if action > 0 {
             let (old_mode, old_page, old_flags) = (mode, page, flags);
@@ -135,7 +194,17 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                 translators.reset_decoder();
             }
             if demo {
-                let _ = preferences::save(&config, &format!("{page} {mode} {flags}"));
+                let saved = preferences::save(&config, &format!("{page} {mode} {flags}"));
+                if preview_checked {
+                    if let Err(error) = saved {
+                        let _ = std::fs::write(
+                            root.join("status.txt"),
+                            format!("DX9 could not save the Chinese menu: {error}"),
+                        );
+                        return None;
+                    }
+                    return Some(());
+                }
             } else if let Some(dir) = prefs.as_deref() {
                 preferences::store(dir, connection.map(|x| x.1), page, mode, flags);
             }
@@ -213,6 +282,7 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             routed_revision: router.poll(),
             replacement_history: external,
             visible,
+            flags: effective | (available << 16),
         };
         if !demo && !external && !rows.is_empty() {
             chat_event(1 << 21);
@@ -263,18 +333,11 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
             }
         });
         if refresh {
-            publish_chat(
-                profile,
-                effective | (available << 16),
-                state,
-                demo,
-                &rows,
-                &items,
-            );
+            publish_chat(profile, state, demo, &rows, &items);
             previous = rows;
             last = Some(state);
             if check && state.answer_revision >= 4 {
-                return check_preview(&root, hwnd, &items, since, || {
+                check_preview(&root, hwnd, &items, since, || {
                     crate::surfaces::tick(
                         codec,
                         mode,
@@ -283,7 +346,9 @@ pub fn session(source: impl ChatSource, root: PathBuf, hwnd: HWND, check: bool) 
                         reverse,
                         &mut router,
                     )
-                });
+                })?;
+                preview_checked = true;
+                continue;
             }
         }
         if check && (status < 0 || since.elapsed().as_secs() > 180) {

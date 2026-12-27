@@ -136,7 +136,7 @@ fn run() -> Option<()> {
                     return None;
                 }
                 cef::start();
-                return native::session(source, root, null_mut(), false);
+                return native::session(source, root, null_mut(), None);
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -227,7 +227,12 @@ extern "system" fn TranslatorPreview() -> i32 {
         }
         let Some(root) = cache_root() else { return 1 };
 
-        let check = std::env::args_os().nth(1).is_some_and(|s| s == "--check");
+        let arg = std::env::args_os().nth(1);
+        let check = match arg.as_deref().and_then(std::ffi::OsStr::to_str) {
+            Some("--check") => Some(native::PreviewCheck::Full),
+            Some("--check-zh-restart") => Some(native::PreviewCheck::RestoreChineseMenu),
+            _ => None,
+        };
         let hwnd = CreateWindowExW(
             0,
             w!("STATIC"),
@@ -236,7 +241,7 @@ extern "system" fn TranslatorPreview() -> i32 {
                 | WS_CAPTION
                 | WS_SYSMENU
                 | WS_MINIMIZEBOX
-                | if check { 0 } else { WS_VISIBLE },
+                | if check.is_some() { 0 } else { WS_VISIBLE },
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             760,

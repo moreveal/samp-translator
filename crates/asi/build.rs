@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf};
+use std::{collections::BTreeSet, env, fmt::Write, fs, path::PathBuf};
 fn routes(out: &std::path::Path) {
     println!("cargo:rerun-if-changed=../worker/models.txt");
     let codes = [
@@ -51,11 +51,32 @@ fn routes(out: &std::path::Path) {
     }
     fs::write(out.join("routes.h"), cpp + "};").unwrap();
 }
+
+fn menu_han_ranges(out: &std::path::Path) {
+    // Keep the menu atlas in sync with its authored text, including CJK punctuation.
+    let glyphs: BTreeSet<_> = [
+        include_str!("native/menu/ui.cpp"),
+        include_str!("native/menu/models.inl"),
+        include_str!("native/menu/online.inl"),
+    ]
+    .into_iter()
+    .flat_map(str::chars)
+    .filter(|ch| matches!(ch, '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}'))
+    .collect();
+    let mut ranges = String::from("constexpr ImWchar menuHanRanges[] = {\n");
+    for ch in glyphs {
+        let code = u32::from(ch);
+        writeln!(ranges, "    0x{code:04x}, 0x{code:04x},").unwrap();
+    }
+    fs::write(out.join("menu_han.h"), ranges + "    0};\n").unwrap();
+}
+
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     routes(&out);
     println!("cargo:rerun-if-changed=native");
     if env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "x86" {
+        menu_han_ranges(&out);
         let imgui = PathBuf::from("../../third_party/imgui");
         let backends = imgui.join("backends");
         assert!(

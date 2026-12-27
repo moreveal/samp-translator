@@ -5,6 +5,9 @@ use windows_sys::{
     core::w,
 };
 fn main() {
+    let check = std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--check" || s == "--check-zh-restart");
     let path = std::env::current_exe()
         .unwrap()
         .with_file_name("SAMPTranslator.asi");
@@ -16,14 +19,14 @@ fn main() {
         {
             let run: unsafe extern "system" fn() -> i32 = std::mem::transmute(proc);
             let result = run();
-            if std::env::args_os().nth(1).is_some_and(|s| s == "--check") {
+            if check {
                 std::process::exit(result);
             }
             if result == 0 {
                 return;
             }
         }
-        if std::env::args_os().nth(1).is_some_and(|s| s == "--check") {
+        if check {
             std::process::exit(2);
         }
         MessageBoxW(

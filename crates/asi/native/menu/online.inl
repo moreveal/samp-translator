@@ -35,35 +35,35 @@ const char *providerName(unsigned i) {
 const char *netStatus(unsigned i) {
     switch (i) {
     case 1:
-        return tr("Сервер отвечает", "Server reachable", "Сервер відповідає");
+        return tr("Сервер отвечает", "Server reachable", "Сервер відповідає", "服务器可达");
     case 2:
-        return tr("Перевод работает", "Translation OK", "Переклад працює");
+        return tr("Перевод работает", "Translation OK", "Переклад працює", "翻译正常");
     case 3:
-        return tr("Нужен ключ", "Key required", "Потрібен ключ");
+        return tr("Нужен ключ", "Key required", "Потрібен ключ", "需要 API 密钥");
     case 4:
-        return tr("Проверьте ключ", "Check key", "Перевірте ключ");
+        return tr("Проверьте ключ", "Check key", "Перевірте ключ", "请检查密钥");
     case 5:
-        return tr("Регион недоступен", "Region blocked", "Регіон недоступний");
+        return tr("Регион недоступен", "Region blocked", "Регіон недоступний", "区域不可用");
     case 6:
-        return tr("Доступ запрещён", "Access denied", "Доступ заборонено");
+        return tr("Доступ запрещён", "Access denied", "Доступ заборонено", "访问被拒绝");
     case 7:
-        return tr("Квота исчерпана", "Quota exhausted", "Квоту вичерпано");
+        return tr("Квота исчерпана", "Quota exhausted", "Квоту вичерпано", "额度已用完");
     case 8:
-        return tr("Проверьте модель", "Check model", "Перевірте модель");
+        return tr("Проверьте модель", "Check model", "Перевірте модель", "请检查模型");
     case 9:
-        return tr("Слишком часто", "Rate limited", "Забагато запитів");
+        return tr("Слишком часто", "Rate limited", "Забагато запитів", "请求过于频繁");
     case 10:
-        return tr("Проверьте настройки", "Check settings", "Перевірте параметри");
+        return tr("Проверьте настройки", "Check settings", "Перевірте параметри", "请检查设置");
     case 11:
-        return tr("Сбой сервиса", "Service error", "Збій сервісу");
+        return tr("Сбой сервиса", "Service error", "Збій сервісу", "服务错误");
     case 12:
-        return tr("Некорректный ответ", "Invalid response", "Хибна відповідь");
+        return tr("Некорректный ответ", "Invalid response", "Хибна відповідь", "响应无效");
     case 13:
-        return tr("Нет соединения", "Connection failed", "Немає зв’язку");
+        return tr("Нет соединения", "Connection failed", "Немає зв’язку", "连接失败");
     case 14:
-        return tr("Проверка…", "Checking…", "Перевірка…");
+        return tr("Проверка…", "Checking…", "Перевірка…", "检查中…");
     default:
-        return tr("Не проверен", "Unchecked", "Не перевірено");
+        return tr("Не проверен", "Unchecked", "Не перевірено", "未检查");
     }
 }
 extern "C" size_t online_models(unsigned, char *, size_t, unsigned *);
@@ -100,7 +100,7 @@ float onlineHeight() {
 const char *connectionName(unsigned slot) {
     static char labels[49][640];
     if (!slot)
-        return tr("На компьютере", "On this PC", "На комп’ютері");
+        return tr("На компьютере", "On this PC", "На комп’ютері", "在本机");
     for (size_t i = 0; i < entryCount; ++i)
         if (entries[i].slot == slot) {
             snprintf(labels[slot], sizeof labels[slot], "%s%s%s", providerName(slot),
@@ -144,7 +144,7 @@ void pathSettings(const char *title, unsigned index) {
         if (hover) {
             entryCount = online_entries(entries, 49);
             auto route = hub.path[index] == ~0u ? (index < 6 ? hub.incoming : hub.outgoing) : hub.path[index];
-            SetTooltip("%s · %s", tr("Переводчик", "Translator", "Перекладач"), connectionName(route));
+            SetTooltip("%s · %s", tr("Переводчик", "Translator", "Перекладач", "翻译器"), connectionName(route));
         }
         PopID();
         return;
@@ -173,7 +173,7 @@ void pathSettings(const char *title, unsigned index) {
         PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, gap});
         char inheritedName[768];
         snprintf(inheritedName, sizeof inheritedName, "%s · %s",
-                 tr("По умолчанию", "Default", "Типово"), connectionName(inherited));
+                 tr("По умолчанию", "Default", "Типово", "默认"), connectionName(inherited));
         for (size_t i = 0; i < entryCount + 2; ++i) {
             const unsigned slot = i == 0 ? ~0u : i == 1 ? 0 : entries[i - 2].slot;
             const char *text = i == 0 ? inheritedName : connectionName(slot);
@@ -211,12 +211,12 @@ void pathSettings(const char *title, unsigned index) {
                 backupPoint = {p.x + width - 16, p.y + 12};
             }
             SetCursorPosX(GetCursorPosX() + 10);
-            toggleRow(tr("Локальный резерв", "Local fallback", "Локальний резерв"), 128, width - 11, &backup);
+            toggleRow(tr("Локальный резерв", "Local fallback", "Локальний резерв", "本地备用"), 128, width - 11, &backup);
             if (IsItemHovered())
                 SetTooltip("%s", tr("При сбое сервиса переводит компьютер", "Use this PC if the service fails",
-                                    "Якщо сервіс недоступний, перекладає комп’ютер"));
+                                    "Якщо сервіс недоступний, перекладає комп’ютер", "服务失败时使用本机翻译"));
         }
-        if (!entryCount && Button(tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс"), {width, 30})) {
+        if (!entryCount && Button(tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс", "+ 添加服务"), {width, 30})) {
             panel = onlinePanel = true;
             hubPanel = false;
             provider = 16;
@@ -282,7 +282,7 @@ void onlineSettings(float w) {
                 }
                 if (i == 16 && IsItemHovered())
                     SetTooltip("%s", tr("Из версии 1.9, без API-ключа", "From version 1.9, no API key",
-                                        "З версії 1.9, без API-ключа"));
+                                        "З версії 1.9, без API-ключа", "1.9 版本起，无需 API 密钥"));
                 if (stat[0]) {
                     auto list = GetWindowDrawList();
                     bool ok = stat[0] <= 2;
@@ -299,7 +299,7 @@ void onlineSettings(float w) {
                         SetTooltip("%s", netStatus(stat[0]));
                 }
             }
-            if (Selectable(tr("Проверить все", "Check all", "Перевірити всі")))
+            if (Selectable(tr("Проверить все", "Check all", "Перевірити всі", "全部检查")))
                 for (unsigned j = 1; j <= 16; ++j)
                     if (j != 15)
                         online_form(j, &form, 2);
@@ -329,20 +329,20 @@ void onlineSettings(float w) {
         auto caption = [&](float x, const char *text) {
             d->AddText(pt(x + (half - CalcTextSize(text).x) * .5f, 134), violet, text);
         };
-        card(0, tr("На процессоре", "CPU translation", "На процесорі"), !hub.local);
-        d->AddText(pt(12, 82), soft, tr("Для большинства ПК", "Works on most PCs", "Для більшості ПК"));
-        d->AddText(pt(12, 100), soft, tr("Видеокарта не нужна", "No GPU needed", "Відеокарта не потрібна"));
+        card(0, tr("На процессоре", "CPU translation", "На процесорі", "CPU 翻译"), !hub.local);
+        d->AddText(pt(12, 82), soft, tr("Для большинства ПК", "Works on most PCs", "Для більшості ПК", "适用于大多数电脑"));
+        d->AddText(pt(12, 100), soft, tr("Видеокарта не нужна", "No GPU needed", "Відеокарта не потрібна", "无需显卡"));
         if (!hub.local)
-            caption(0, tr("Выбрано", "Selected", "Вибрано"));
-        else if (button(10, 127, half - 20, 31, tr("Выбрать процессор", "Use CPU", "Вибрати процесор")))
+            caption(0, tr("Выбрано", "Selected", "Вибрано", "已选择"));
+        else if (button(10, 127, half - 20, 31, tr("Выбрать процессор", "Use CPU", "Вибрати процесор", "使用 CPU")))
             hub.local = 0;
         if (IsMouseHoveringRect(pt(0, 47), pt(half, 123)) && IsWindowHovered())
             SetTooltip("Firefox Translations");
 
-        card(gpuX, tr("Видеокарта NVIDIA", "NVIDIA GPU", "Відеокарта NVIDIA"), hub.local);
+        card(gpuX, tr("Видеокарта NVIDIA", "NVIDIA GPU", "Відеокарта NVIDIA", "NVIDIA 显卡"), hub.local);
         char detail[160]{}, action[96]{};
-        const char *first = tr("Нужно 4 ГБ видеопамяти", "Requires 4 GB of VRAM", "Потрібно 4 ГБ відеопам’яті");
-        const char *second = tr("На диске нужно 5 ГБ", "5 GB free disk space", "На диску потрібно 5 ГБ");
+        const char *first = tr("Нужно 4 ГБ видеопамяти", "Requires 4 GB of VRAM", "Потрібно 4 ГБ відеопам’яті", "需要 4 GB 显存");
+        const char *second = tr("На диске нужно 5 ГБ", "5 GB free disk space", "На диску потрібно 5 ГБ", "需要 5 GB 可用磁盘空间");
         bool busy = phase == 1 || phase == 3;
         const unsigned status = gpuFixture ? (gpuFixture == 44 ? 3 : 2)
                                 : phase >= 1 && phase <= 4 ? 2 : gpu_status(false);
@@ -350,75 +350,75 @@ void onlineSettings(float w) {
         if (phase == 2) {
             float ratio = modelData[2] ? std::min(1.f, float(modelData[1]) / modelData[2]) : 0;
             snprintf(detail, sizeof detail, "%.2f / %.2f %s  ·  %.0f%%", modelData[1] / 1e9,
-                     modelData[2] / 1e9, tr("ГБ", "GB", "ГБ"), ratio * 100);
+                     modelData[2] / 1e9, tr("ГБ", "GB", "ГБ", "GB"), ratio * 100);
             first = detail;
             second = "";
             d->AddRectFilled(pt(gpuX + 12, 107), pt(w - 12, 112), IM_COL32(77, 57, 110, 255), 3);
             if (ratio > 0)
                 d->AddRectFilled(pt(gpuX + 12, 107), pt(gpuX + 12 + (half - 24) * ratio, 112), violet, 3);
         } else if (phase == 4) {
-            first = tr("Занимает ~3 ГБ видеопамяти", "Uses ~3 GB of VRAM", "Займає ~3 ГБ відеопам’яті");
+            first = tr("Занимает ~3 ГБ видеопамяти", "Uses ~3 GB of VRAM", "Займає ~3 ГБ відеопам’яті", "占用约 3 GB 显存");
             if (modelData[4]) {
-                snprintf(detail, sizeof detail, tr("Перевод за %u мс", "Translation in %u ms", "Переклад за %u мс"),
+                snprintf(detail, sizeof detail, tr("Перевод за %u мс", "Translation in %u ms", "Переклад за %u мс", "%u 毫秒完成翻译"),
                          modelData[4]);
                 second = detail;
             } else
-                second = tr("Время перевода —", "Translation time —", "Час перекладу —");
+                second = tr("Время перевода —", "Translation time —", "Час перекладу —", "翻译耗时 —");
         } else if (phase == 5)
-            second = tr("Загрузка на паузе", "Download paused", "Завантаження на паузі");
+            second = tr("Загрузка на паузе", "Download paused", "Завантаження на паузі", "下载已暂停");
         else if (phase == 6)
-            second = tr("Проверьте драйвер NVIDIA", "Check the NVIDIA driver", "Перевірте драйвер NVIDIA");
+            second = tr("Проверьте драйвер NVIDIA", "Check the NVIDIA driver", "Перевірте драйвер NVIDIA", "请检查 NVIDIA 驱动");
         else if (phase == 7)
-            second = tr("Проверьте соединение", "Check your connection", "Перевірте з’єднання");
+            second = tr("Проверьте соединение", "Check your connection", "Перевірте з’єднання", "请检查网络连接");
         else if (phase == 8)
-            second = tr("Освободите 5 ГБ на диске", "Free up 5 GB of disk space", "Звільніть 5 ГБ на диску");
+            second = tr("Освободите 5 ГБ на диске", "Free up 5 GB of disk space", "Звільніть 5 ГБ на диску", "请释放 5 GB 磁盘空间");
         else if (phase == 9 || phase == 10)
-            second = tr("Нужна докачка файлов", "Some files are missing", "Потрібно докачати файли");
+            second = tr("Нужна докачка файлов", "Some files are missing", "Потрібно докачати файли", "部分文件缺失");
         else if (phase >= 11)
-            second = tr("Не удалось запустить", "Could not start the model", "Не вдалося запустити");
+            second = tr("Не удалось запустить", "Could not start the model", "Не вдалося запустити", "无法启动模型");
         else if (!modelData[5])
-            second = tr("Модель установлена", "Model installed", "Модель встановлено");
+            second = tr("Модель установлена", "Model installed", "Модель встановлено", "模型已安装");
         if (failed) {
-            first = status == 3 ? tr("NVIDIA недоступна", "NVIDIA GPU unavailable", "NVIDIA недоступна")
-                                : tr("Сбой проверки", "GPU check failed", "Збій перевірки");
-            second = tr("Выберите процессор", "Use CPU translation", "Виберіть процесор");
+            first = status == 3 ? tr("NVIDIA недоступна", "NVIDIA GPU unavailable", "NVIDIA недоступна", "NVIDIA 显卡不可用")
+                                : tr("Сбой проверки", "GPU check failed", "Збій перевірки", "显卡检查失败");
+            second = tr("Выберите процессор", "Use CPU translation", "Виберіть процесор", "改用 CPU 翻译");
         }
         d->AddText(pt(gpuX + 12, 82), soft, first);
         d->AddText(pt(gpuX + 12, 100), failed || phase >= 6 ? IM_COL32(251, 175, 117, 255) : soft, second);
         if (IsMouseHoveringRect(pt(gpuX, 47), pt(w, 123)) && IsWindowHovered())
-            SetTooltip("MADLAD-400 3B · SM 7.0+ · 4 %s VRAM%s", tr("ГБ", "GB", "ГБ"),
+            SetTooltip("MADLAD-400 3B · SM 7.0+ · 4 %s VRAM%s", tr("ГБ", "GB", "ГБ", "GB"),
                        enabled ? "" : tr("\nСначала включите перевод", "\nEnable translation first",
-                                         "\nСпочатку увімкніть переклад"));
+                                         "\nСпочатку увімкніть переклад", "\n请先启用翻译"));
         if (status < 2)
-            caption(gpuX, tr("Проверка видеокарты…", "Checking GPU…", "Перевірка відеокарти…"));
+            caption(gpuX, tr("Проверка видеокарты…", "Checking GPU…", "Перевірка відеокарти…", "正在检查显卡…"));
         else if (failed) {
-            if (button(gpuX + 10, 127, half - 20, 31, tr("Проверить снова", "Check again", "Перевірити знову")))
+            if (button(gpuX + 10, 127, half - 20, 31, tr("Проверить снова", "Check again", "Перевірити знову", "重新检查")))
                 gpu_status(true);
         } else if (phase == 4 && hub.local)
-            caption(gpuX, tr("Работает", "Running", "Працює"));
+            caption(gpuX, tr("Работает", "Running", "Працює", "运行中"));
         else if (busy)
-            caption(gpuX, tr("Подготовка…", "Preparing…", "Підготовка…"));
+            caption(gpuX, tr("Подготовка…", "Preparing…", "Підготовка…", "准备中…"));
         else if (!enabled) {
             if (modelData[5]) {
-                snprintf(action, sizeof action, tr("Загрузка: %.2f ГБ", "%.2f GB download", "Завантаження: %.2f ГБ"),
+                snprintf(action, sizeof action, tr("Загрузка: %.2f ГБ", "%.2f GB download", "Завантаження: %.2f ГБ", "下载 %.2f GB"),
                          modelData[5] / 1e9);
                 caption(gpuX, action);
             } else
-                caption(gpuX, tr("Включите перевод", "Enable translation first", "Увімкніть переклад"));
+                caption(gpuX, tr("Включите перевод", "Enable translation first", "Увімкніть переклад", "请先启用翻译"));
         } else {
             if (phase == 2) {
-                auto pause = tr("Пауза", "Pause", "Пауза");
+                auto pause = tr("Пауза", "Pause", "Пауза", "暂停");
                 if (modelData[3])
                     snprintf(action, sizeof action, "%s  ·  ~%u:%02u", pause, modelData[3] / 60, modelData[3] % 60);
                 else
                     snprintf(action, sizeof action, "%s", pause);
             } else if (modelData[5])
                 snprintf(action, sizeof action, "%s %.2f %s",
-                         phase == 5 ? tr("Докачать", "Resume", "Докачати") : tr("Скачать", "Download", "Завантажити"),
-                         modelData[5] / 1e9, tr("ГБ", "GB", "ГБ"));
+                         phase == 5 ? tr("Докачать", "Resume", "Докачати", "继续") : tr("Скачать", "Download", "Завантажити", "下载"),
+                         modelData[5] / 1e9, tr("ГБ", "GB", "ГБ", "GB"));
             else
-                snprintf(action, sizeof action, "%s", phase >= 6 ? tr("Повторить", "Retry", "Повторити")
-                    : tr("Выбрать видеокарту", "Use GPU", "Вибрати відеокарту"));
+                snprintf(action, sizeof action, "%s", phase >= 6 ? tr("Повторить", "Retry", "Повторити", "重试")
+                    : tr("Выбрать видеокарту", "Use GPU", "Вибрати відеокарту", "使用显卡"));
             if (button(gpuX + 10, 127, half - 20, 31, action, phase != 2)) {
                 if (hub.local)
                     model_action(phase == 2 ? 2 : 1);
@@ -430,15 +430,15 @@ void onlineSettings(float w) {
             label(183, status == 3
                        ? tr("Нужна совместимая NVIDIA с драйвером и 4 ГБ видеопамяти.",
                             "Requires a compatible NVIDIA GPU, driver and 4 GB of VRAM.",
-                            "Потрібна сумісна NVIDIA з драйвером і 4 ГБ відеопам’яті.")
+                            "Потрібна сумісна NVIDIA з драйвером і 4 ГБ відеопам’яті.", "需要兼容的 NVIDIA 显卡、驱动程序和 4 GB 显存。")
                        : tr("Проверка не завершилась. Попробуйте ещё раз.",
-                            "The check did not finish. Try again.", "Перевірку не завершено. Спробуйте ще раз."));
+                            "The check did not finish. Try again.", "Перевірку не завершено. Спробуйте ще раз.", "检查未完成，请重试。"));
             gpuHelp = false;
         } else if (status == 2 && phase != 4) {
             static double copiedUntil = 0;
             static bool copyFailed = false;
             if (button(0, 177, w, 29, tr("Проблемы с автоматической установкой?",
-                                         "Trouble installing automatically?", "Проблеми з автоматичним встановленням?")))
+                                         "Trouble installing automatically?", "Проблеми з автоматичним встановленням?", "自动安装遇到问题？")))
                 gpuHelp = !gpuHelp;
             chevron(pt(w - 16, 191), !gpuHelp);
             if (gpuHelp) {
@@ -447,12 +447,12 @@ void onlineSettings(float w) {
                 TextColored(muted, "%s", tr(
                     "Скопируйте команду, закройте игру и вставьте её в PowerShell. Нажмите Enter. Файлы сохранятся в папку модели. Запустите игру и выберите NVIDIA.",
                     "Copy the command, close the game and paste it into PowerShell. Press Enter to download the files into the model folder. Restart the game and select NVIDIA.",
-                    "Скопіюйте команду, закрийте гру й вставте її в PowerShell. Натисніть Enter. Файли збережуться в папці моделі. Запустіть гру й виберіть NVIDIA."));
+                    "Скопіюйте команду, закрийте гру й вставте її в PowerShell. Натисніть Enter. Файли збережуться в папці моделі. Запустіть гру й виберіть NVIDIA.", "复制命令，关闭游戏并粘贴到 PowerShell 中，按 Enter 将文件下载到模型目录。重新启动游戏并选择 NVIDIA。"));
                 PopTextWrapPos();
                 auto copy = GetTime() < copiedUntil ?
-                    (copyFailed ? tr("Не удалось скопировать", "Copy failed", "Не вдалося скопіювати")
-                                : tr("Команда скопирована", "Command copied", "Команду скопійовано"))
-                    : tr("Скопировать команду PowerShell", "Copy PowerShell command", "Скопіювати команду PowerShell");
+                    (copyFailed ? tr("Не удалось скопировать", "Copy failed", "Не вдалося скопіювати", "复制失败")
+                                : tr("Команда скопирована", "Command copied", "Команду скопійовано", "命令已复制"))
+                    : tr("Скопировать команду PowerShell", "Copy PowerShell command", "Скопіювати команду PowerShell", "复制 PowerShell 命令");
                 if (button(0, 276, w, 31, copy, true)) {
                     static char command[8192];
                     copyFailed = !gpu_command(command, sizeof command);
@@ -464,10 +464,10 @@ void onlineSettings(float w) {
         } else
             gpuHelp = false;
         offsetY = helpHeight();
-        label(178, tr("Онлайн-сервисы", "Online services", "Онлайн-сервіси"));
-        auto add = tr("+ Добавить", "+ Add", "+ Додати");
+        label(178, tr("Онлайн-сервисы", "Online services", "Онлайн-сервіси", "在线服务"));
+        auto add = tr("+ Добавить", "+ Add", "+ Додати", "+ 添加");
         bool adding = entryCount ? compactButton(178, add)
-                                 : button(0, 205, w, 36, tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс"));
+                                 : button(0, 205, w, 36, tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс", "+ 添加服务"));
         if (adding) {
             hubPanel = false;
             provider = 16;
@@ -478,7 +478,7 @@ void onlineSettings(float w) {
             PushTextWrapPos(15 + w);
             TextColored(muted, "%s", tr("Выберите сервис для каждого пункта через шестерёнку.",
                                         "Use the gear beside each switch to choose a service for that item.",
-                                        "Виберіть сервіс для кожного пункту за допомогою шестерні."));
+                                        "Виберіть сервіс для кожного пункту за допомогою шестерні.", "点击每个开关旁的齿轮，为对应项目选择服务。"));
             PopTextWrapPos();
         } else {
             at(0, 202);
@@ -524,17 +524,17 @@ void onlineSettings(float w) {
             }
             chevron(pt(x + col - 15, 339));
         };
-        label(302, tr("Входящие · по умолчанию", "Incoming · default", "Вхідні · типово"));
+        label(302, tr("Входящие · по умолчанию", "Incoming · default", "Вхідні · типово", "接收 · 默认"));
         d->AddText(pt(col + 16, 302), soft,
-                   tr("Исходящие · по умолчанию", "Outgoing · default", "Вихідні · типово"));
+                   tr("Исходящие · по умолчанию", "Outgoing · default", "Вихідні · типово", "发送 · 默认"));
         select(0, "##incoming", hub.incoming);
         select(col + 16, "##outgoing", hub.outgoing);
         if (memcmp(&before, &hub, sizeof hub))
             online_hub(&hub, true);
     } else {
         const unsigned kind = online_kind(provider);
-        label(48, tr("Сервис", "Service", "Сервіс"));
-        const char *status = net[6] ? tr("Не сохранено", "Not saved", "Не збережено") : netStatus(net[0]);
+        label(48, tr("Сервис", "Service", "Сервіс", "服务"));
+        const char *status = net[6] ? tr("Не сохранено", "Not saved", "Не збережено", "未保存") : netStatus(net[0]);
         float sx = w - 34 - CalcTextSize(status).x;
         auto color = net[0] == 1 || net[0] == 2 ? IM_COL32(148, 224, 175, 255)
                      : net[0] && net[0] != 14   ? IM_COL32(251, 175, 117, 255)
@@ -544,8 +544,8 @@ void onlineSettings(float w) {
         at(sx - 14, 44);
         InvisibleButton("##latency", {CalcTextSize(status).x + 16, 24});
         if (IsItemHovered())
-            SetTooltip("%s: %u ms\n%s: %u ms\n%u s  ·  %u tokens%s", tr("Сеть", "Network", "Мережа"), net[1],
-                       tr("Перевод", "Translation", "Переклад"), net[2], net[4], net[3],
+            SetTooltip("%s: %u ms\n%s: %u ms\n%u s  ·  %u tokens%s", tr("Сеть", "Network", "Мережа", "网络"), net[1],
+                       tr("Перевод", "Translation", "Переклад", "翻译"), net[2], net[4], net[3],
                        net[5] ? "  ·  fallback" : "");
         at(w - 26, 44);
         if (InvisibleButton("##ping", {26, 26}))
@@ -553,7 +553,7 @@ void onlineSettings(float w) {
         centeredIcon(d, pt(w - 13, 57), 0xe72c, IsItemHovered() ? IM_COL32_WHITE : violet);
         if (IsItemHovered())
             SetTooltip("%s", tr("Проверить связь без ключа и перевода", "Ping without a key or translation",
-                                "Перевірити зв’язок без ключа та перекладу"));
+                                "Перевірити зв’язок без ключа та перекладу", "无需密钥或翻译即可检测连接"));
         chooseProvider(76, kind);
         if (kind != online_kind(provider)) {
             PopStyleVar(2);
@@ -583,7 +583,7 @@ void onlineSettings(float w) {
                     d->AddLine(pt(w - 15 + dx, cy - 4), pt(w - 15 - dx, cy + 4),
                                IsItemHovered() ? IM_COL32_WHITE : soft, 1.6f);
                 if (IsItemHovered())
-                    SetTooltip("%s", tr("Очистить ключ", "Clear API key", "Очистити ключ"));
+                    SetTooltip("%s", tr("Очистить ключ", "Clear API key", "Очистити ключ", "清除 API 密钥"));
             }
             if (models) {
                 d->AddRectFilled(pt(w - 30, y + 22), pt(w, y + 52), GetColorU32(ImGuiCol_FrameBg), 7);
@@ -605,7 +605,7 @@ void onlineSettings(float w) {
                         TextWrapped("%s", catalog == 14
                                               ? netStatus(14)
                                               : tr("Введите ID модели вручную", "Type the model ID manually",
-                                                   "Введіть ID моделі вручну"));
+                                                   "Введіть ID моделі вручну", "手动输入模型 ID"));
                     ImGuiListClipper clipper;
                     clipper.Begin(int(count));
                     while (clipper.Step())
@@ -623,24 +623,24 @@ void onlineSettings(float w) {
                 SecureZeroMemory(form.key, sizeof form.key);
         }
         if (kind != 16)
-            field("##key", tr("Ключ API", "API key", "Ключ API"),
+            field("##key", tr("Ключ API", "API key", "Ключ API", "API 密钥"),
                   online_kind(provider) >= 8 && online_kind(provider) <= 10 || online_kind(provider) == 14
-                      ? tr("Необязательно", "Optional", "Необов’язково")
+                      ? tr("Необязательно", "Optional", "Необов’язково", "可选")
                       : "",
                   form.key, sizeof form.key, true);
         if (online_kind(provider) == 1)
             field("##folder", "Folder ID", "", form.model, sizeof form.model);
         else if (online_kind(provider) <= 10)
-            field("##model", tr("Модель", "Model", "Модель"),
-                  tr("Выбрать или ввести ID", "Select or type an ID", "Обрати або ввести ID"), form.model,
+            field("##model", tr("Модель", "Model", "Модель", "模型"),
+                  tr("Выбрать или ввести ID", "Select or type an ID", "Обрати або ввести ID", "选择或输入 ID"), form.model,
                   sizeof form.model, false, true);
         if (kind == 16) {
             label(y + 7, tr("Можно переводить без ключа API.", "No API key needed.",
-                            "Можна перекладати без ключа API."));
+                            "Можна перекладати без ключа API.", "无需 API 密钥。"));
             y += 34;
         }
         if (languageModel(kind)) {
-            label(y, tr("Лимит токенов", "Output token limit", "Ліміт токенів"));
+            label(y, tr("Лимит токенов", "Output token limit", "Ліміт токенів", "输出 token 上限"));
             const char *limits[] = {"32", "64", "128", "256", "512", "1024", "2048", "4096"};
             int index = 0;
             while (index < 7 && (32u << index) < form.tokens)
@@ -650,21 +650,21 @@ void onlineSettings(float w) {
                 form.tokens = 32u << index;
             at(0, y + 62);
             toggleRow(tr("Новый параметр лимита OpenAI", "Use the newer OpenAI token limit",
-                         "Новий параметр ліміту OpenAI"), 64, w, &form.completion);
+                         "Новий параметр ліміту OpenAI", "使用新版 OpenAI token 上限参数"), 64, w, &form.completion);
             if (IsItemHovered())
                 SetTooltip("max_completion_tokens\n%s", tr("Если выключено, используется max_tokens", "Off uses max_tokens",
-                                    "Якщо вимкнено, використовується max_tokens"));
+                                    "Якщо вимкнено, використовується max_tokens", "关闭时使用 max_tokens"));
             y += 106;
         }
         d->AddLine(pt(0, y + 5), pt(w, y + 5), GetColorU32(ImGuiCol_Separator));
-        if (button(0, y + 23, 169, 36, tr("Проверить перевод", "Test translation", "Перевірити переклад")))
+        if (button(0, y + 23, 169, 36, tr("Проверить перевод", "Test translation", "Перевірити переклад", "测试翻译")))
             online_form(provider, &form, 7);
         at(182, y + 22);
         PushTextWrapPos(15 + w);
         TextColored(muted, "%s",
                     tr("Отправит тестовый запрос. Сервис может списать плату.",
                        "Sends a test request. The service may charge you for it.",
-                       "Надішле тестовий запит. Сервіс може стягнути за нього плату."));
+                       "Надішле тестовий запит. Сервіс може стягнути за нього плату.", "将发送测试请求，服务可能会计费。"));
         PopTextWrapPos();
         bool saved = false;
         for (size_t i = 0; i < entryCount; ++i)
@@ -672,7 +672,7 @@ void onlineSettings(float w) {
         float offset = 0;
         if (saved && languageModel(kind)) {
             offset = 181;
-            if (button(0, y + 81, offset - 12, 37, tr("Создать копию", "Duplicate", "Створити копію"))) {
+            if (button(0, y + 81, offset - 12, 37, tr("Создать копию", "Duplicate", "Створити копію", "创建副本"))) {
                 if (unsigned copy = online_clone(provider)) {
                     provider = copy;
                     online_form(provider, &form, 0);
@@ -680,7 +680,7 @@ void onlineSettings(float w) {
             }
         }
         if (button(offset, y + 81, w - offset, 37,
-                   tr("Сохранить подключение", "Save connection", "Зберегти підключення"), true)) {
+                   tr("Сохранить подключение", "Save connection", "Зберегти підключення", "保存连接"), true)) {
             bool needsKey = online_kind(provider) < 8 || online_kind(provider) == 11 ||
                             online_kind(provider) == 12 || online_kind(provider) == 13;
             if ((needsKey && !form.key[0]) || !form.url[0] ||

@@ -14,6 +14,8 @@ int codecTest = -1;
 int localeTest = -1;
 ImVec2 localePoint{};
 bool localeOpened = false;
+int chineseMenuTest = -1;
+ImVec2 chineseMenuPoint{};
 // Preview frames use the real item rectangles and ImGui hover state.
 struct TipProbe {
     int item = -1;
@@ -48,6 +50,9 @@ bool menuDragging = false;
 int moveTest = -1;
 ImVec2 movePoint{}, moveStart{};
 int choice = 0, codec = 0, src = 0, dst = 1, locale = 0;
+constexpr int englishLocale = 1, chineseLocale = 3;
+int textLocale = 0;
+bool menuHanAvailable = false;
 unsigned options = 47;
 constexpr unsigned screenTextOff = 1024;
 constexpr unsigned cefTextOff = 2048;
@@ -55,8 +60,8 @@ constexpr unsigned optionMask = 815 | screenTextOff | cefTextOff;
 
 auto accent = ImVec4(.80f, .70f, 1.f, 1);
 auto muted = ImVec4(.76f, .72f, .83f, 1);
-const char *tr(const char *ru, const char *en, const char *uk) {
-    return locale == 1 ? en : locale == 2 ? uk : ru;
+const char *tr(const char *ru, const char *en, const char *uk, const char *zh) {
+    return textLocale == englishLocale ? en : textLocale == 2 ? uk : textLocale == chineseLocale ? zh : ru;
 }
 #include "routes.h"
 const char *languages[][languageCount] = {
@@ -67,9 +72,16 @@ const char *languages[][languageCount] = {
      "Serbian", "French", "Romanian", "Portuguese", "Korean", "Chinese", "Arabic", "Hebrew"},
     {"Англійська", "Російська", "Українська", "Білоруська", "Італійська", "Болгарська", "Іспанська",
      "Німецька", "Польська", "Сербська", "Французька", "Румунська", "Португальська", "Корейська",
-     "Китайська", "Арабська", "Іврит"}};
+     "Китайська", "Арабська", "Іврит"},
+    {"英语", "俄语", "乌克兰语", "白俄罗斯语", "意大利语", "保加利亚语", "西班牙语", "德语", "波兰语",
+     "塞尔维亚语", "法语", "罗马尼亚语", "葡萄牙语", "韩语", "中文", "阿拉伯语", "希伯来语"}};
 const char *pages[] = {"Windows-1251", "Windows-1252", "Windows-949", "UTF-8", "Windows-1250"};
-const char *locales[] = {"RU", "EN", "UA"};
+const char *locales[] = {"RU", "EN", "UA", "ZH"};
+const char *localeHelp() {
+    if (locale == chineseLocale && !menuHanAvailable)
+        return "Install Simplified Chinese fonts in Windows, then restart SAMP Translator.";
+    return tr("Язык меню", "Menu language", "Мова меню", "菜单语言");
+}
 void selectLanguage(int &selected, int &other, int next) {
     if (next == other)
         other = selected;
@@ -106,10 +118,12 @@ int route() {
     return 0;
 }
 ImFont *heading = nullptr;
-void fonts(ImGuiIO &io, bool chinese) {
-    char path[MAX_PATH] = {};
-    GetWindowsDirectoryA(path, MAX_PATH);
-    auto dir = std::string(path) + "\\Fonts\\";
+#include "menu_han.h"
+enum class HanAtlas { None, Menu, Full };
+
+bool buildFonts(ImGuiIO &io, const std::string &dir, const char *hanFile, HanAtlas han) {
+    io.Fonts->Clear();
+    io.Fonts->TexDesiredWidth = han == HanAtlas::Full ? 4096 : 0;
     static const ImWchar latin[] = {0x20, 0x24f, 0x400, 0x52f, 0x2000, 0x206f, 0x2190, 0x2193, 0};
     static const ImWchar hangul[] = {0x1100, 0x11ff, 0x3130, 0x318f, 0xac00, 0xd7a3, 0};
     ImFontConfig cfg;
@@ -145,21 +159,42 @@ void fonts(ImGuiIO &io, bool chinese) {
     file = dir + "arial.ttf";
     if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES)
         io.Fonts->AddFontFromFileTTF(file.c_str(), 17, &cfg, rtl);
-    if (chinese) {
-        io.Fonts->TexDesiredWidth = 4096;
-        for (auto name : {"msyh.ttc", "simsun.ttc", "malgun.ttf"}) {
-            file = dir + name;
-            if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES &&
-                io.Fonts->AddFontFromFileTTF(file.c_str(), 16, &cfg, io.Fonts->GetGlyphRangesChineseFull()))
-                break;
-        }
-    }
+    if (hanFile && !io.Fonts->AddFontFromFileTTF(
+                       hanFile, 16, &cfg, han == HanAtlas::Full ? io.Fonts->GetGlyphRangesChineseFull() : menuHanRanges))
+        return false;
     cfg.MergeMode = false;
     cfg.OversampleH = 3;
     cfg.OversampleV = 2;
     heading = io.Fonts->AddFontFromFileTTF(titleFile.c_str(), 21, &cfg, latin);
     if (!heading)
         heading = io.Fonts->Fonts[0];
+    return !hanFile || io.Fonts->Build();
+}
+
+bool coversMenuHan(const ImFont &font) {
+    // The generator emits one range per codepoint.
+    for (auto range = menuHanRanges; *range; range += 2)
+        if (!font.FindGlyphNoFallback(*range))
+            return false;
+    return true;
+}
+
+bool fonts(ImGuiIO &io, HanAtlas han, bool allowHanFonts) {
+    char path[MAX_PATH] = {};
+    GetWindowsDirectoryA(path, MAX_PATH);
+    auto dir = std::string(path) + "\\Fonts\\";
+    if (han != HanAtlas::None && allowHanFonts) {
+        for (auto name : {"msyh.ttc", "simsun.ttc", "malgun.ttf"}) {
+            const auto file = dir + name;
+            if (GetFileAttributesA(file.c_str()) == INVALID_FILE_ATTRIBUTES || !buildFonts(io, dir, file.c_str(), han))
+                continue;
+            const bool covered = coversMenuHan(*io.Fonts->Fonts[0]);
+            if (covered || han == HanAtlas::Full)
+                return covered;
+        }
+    }
+    buildFonts(io, dir, nullptr, HanAtlas::None);
+    return false;
 }
 void style() {
     using namespace ImGui;
@@ -258,9 +293,23 @@ void localeFlag(ImDrawList *draw, float left, float center, int language) {
         band(5, 7, red);
         draw->AddRectFilled({x + 8, y}, {x + 10, y + 12}, red);
         draw->PopClipRect();
-    } else {
+    } else if (language == 2) {
         band(0, 6, IM_COL32(0, 87, 183, 255));
         band(6, 12, IM_COL32(255, 215, 0, 255));
+    } else {
+        band(0, 12, IM_COL32(222, 41, 28, 255));
+        auto star = [&](float cx, float cy, float r, ImU32 col) {
+            ImVec2 pts[10];
+            for (int i = 0; i < 10; i++) {
+                float a = -1.5708f + i * 0.6283f, rr = i % 2 ? r * .42f : r;
+                pts[i] = {cx + cosf(a) * rr, cy + sinf(a) * rr};
+            }
+            draw->AddConcavePolyFilled(pts, 10, col);
+        };
+        star(x + 5, y + 4, 3.4f, IM_COL32(255, 222, 0, 255));
+        for (float sx : {9.5f, 12.5f})
+            for (float sy : {2.5f, 5.5f})
+                star(x + sx, y + sy, 1.1f, IM_COL32(255, 222, 0, 255));
     }
 }
 // ImGui draws glyphs in buffer order. Only reorder the visible line, never
@@ -311,7 +360,7 @@ bool pick(const char *id, int &index, const char **items, int count, float width
     if (preview)
         SetNextWindowSizeConstraints({320, 0}, {320, 320});
     const bool flags = items == locales;
-    if (flags && localeTest >= 0)
+    if (flags && (localeTest >= 0 || chineseMenuTest >= 0))
         localePoint = {p.x + 14, p.y + GetFrameHeight() * .5f};
     bool open = BeginCombo(id, flags ? "" : items[index], ImGuiComboFlags_NoArrowButton);
     if (flags) {
@@ -339,7 +388,7 @@ bool pick(const char *id, int &index, const char **items, int count, float width
             codecOpened = true;
             TextColored(
                 muted, "%s",
-                tr("Пример в каждой кодировке", "Sample in each encoding", "Приклад у кожному кодуванні"));
+                tr("Пример в каждой кодировке", "Sample in each encoding", "Приклад у кожному кодуванні", "各编码下的示例"));
             Separator();
         }
         int fullRows = 0;
@@ -354,6 +403,10 @@ bool pick(const char *id, int &index, const char **items, int count, float width
             if (Selectable(items[i], selected, 0, {0, preview ? GetTextLineHeight() * 2 + 3 : 0.f})) {
                 index = i;
                 changed = true;
+            }
+            if (flags && i == chineseLocale && chineseMenuTest >= 0) {
+                const auto a = GetItemRectMin(), b = GetItemRectMax();
+                chineseMenuPoint = {(a.x + b.x) * .5f, (a.y + b.y) * .5f};
             }
             if (flags)
                 localeFlag(GetWindowDrawList(), pos.x, pos.y + GetTextLineHeight() * .5f, i);
@@ -370,7 +423,7 @@ bool pick(const char *id, int &index, const char **items, int count, float width
             if (preview) {
                 const auto &line = (*samples)[i];
                 const char *label = line.empty()
-                                        ? tr("Не удалось прочитать", "Cannot decode", "Не вдалося прочитати")
+                                        ? tr("Не удалось прочитать", "Cannot decode", "Не вдалося прочитати", "无法解码")
                                         : line.c_str();
                 auto visual = visualLine(label, int(strlen(label)));
                 if (!visual.empty())
@@ -590,9 +643,9 @@ void settings(const Frame &f, bool demo) {
         SetTooltip("%s", options & 32
             ? tr("Оригинал при наведении включён. Нажмите, чтобы выключить.",
                  "Original on hover is on. Click to turn it off.",
-                 "Оригінал при наведенні увімкнено. Натисніть, щоб вимкнути.")
+                 "Оригінал при наведенні увімкнено. Натисніть, щоб вимкнути.", "悬停显示原文已开启，点击关闭。")
             : tr("Показывать оригинал при наведении", "Show original on hover",
-                 "Показувати оригінал при наведенні"));
+                 "Показувати оригінал при наведенні", "悬停显示原文"));
     EndDisabled();
     SameLine(0, 8);
     SetCursorPosY(mid - GetWindowPos().y - 12);
@@ -602,15 +655,19 @@ void settings(const Frame &f, bool demo) {
         options &= ~16u;
     toggleRow("##power", 16, 32);
     if (hoverTip(0))
-        showTip(0, enabled ? tr("Выключить перевод", "Turn off translation", "Вимкнути переклад")
-                                 : tr("Включить перевод", "Enable translation", "Увімкнути переклад"));
+        showTip(0, enabled ? tr("Выключить перевод", "Turn off translation", "Вимкнути переклад", "关闭翻译")
+                                 : tr("Включить перевод", "Enable translation", "Увімкнути переклад", "启用翻译"));
     enabled = (options & 16) != 0;
     options &= ~16u;
     SameLine();
     SetCursorPosY(mid - GetWindowPos().y - h * .5f);
     pick("##locale", locale, locales, IM_ARRAYSIZE(locales), localeWidth);
-    if (IsItemHovered())
-        SetTooltip("%s", tr("Язык меню", "Menu language", "Мова меню"));
+    if (IsItemHovered() && BeginTooltip()) {
+        PushTextWrapPos(GetFontSize() * 19);
+        TextUnformatted(localeHelp());
+        PopTextWrapPos();
+        EndTooltip();
+    }
     SameLine();
     if (InvisibleButton("##close", {26, h}))
         menu = false;
@@ -619,13 +676,13 @@ void settings(const Frame &f, bool demo) {
         d->AddLine({x + w - 18, mid - k}, {x + w - 8, mid + k}, c, 1.7f);
     SetCursorPosY(bottom - GetWindowPos().y + (tight ? 8 : 14));
     float half = (w - 48) * .5f;
-    TextColored(muted, "%s", tr("Язык сервера", "Server language", "Мова сервера"));
+    TextColored(muted, "%s", tr("Язык сервера", "Server language", "Мова сервера", "服务器语言"));
     SameLine(pad + half + 48);
-    TextColored(muted, "%s", tr("Ваш язык", "Your language", "Ваша мова"));
+    TextColored(muted, "%s", tr("Ваш язык", "Your language", "Ваша мова", "你的语言"));
     if (!testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
     int nextSource = src;
-    if (pick("##src", nextSource, languages[locale], languageCount, half)) {
+    if (pick("##src", nextSource, languages[textLocale], languageCount, half)) {
         selectLanguage(src, dst, nextSource);
         enabled = true;
     }
@@ -638,7 +695,7 @@ void settings(const Frame &f, bool demo) {
     float glow = ease(GetID("swapGlow"), IsItemHovered());
     d->AddCircleFilled({a.x + 16, a.y + h * .5f}, h * .5f, IM_COL32(147, 92, 241, int(35 + 70 * glow)));
     if (hoverTip(1))
-        showTip(1, tr("Поменять языки местами", "Swap languages", "Поміняти мови місцями"));
+        showTip(1, tr("Поменять языки местами", "Swap languages", "Поміняти мови місцями", "交换语言"));
     auto col = IsItemHovered() ? IM_COL32_WHITE : lilac;
     for (float k : {1.f, -1.f}) {
         float r = a.x + 16 + (7 + glow * 2) * k, t = a.y + h * .5f - 4 * k;
@@ -649,15 +706,15 @@ void settings(const Frame &f, bool demo) {
     if (testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
     int nextDestination = dst;
-    if (pick("##dst", nextDestination, languages[locale], languageCount, half)) {
+    if (pick("##dst", nextDestination, languages[textLocale], languageCount, half)) {
         selectLanguage(dst, src, nextDestination);
         enabled = true;
     }
     if (!demo) {
-        TextColored(muted, "%s", tr("Кодировка сервера", "Server encoding", "Кодування сервера"));
+        TextColored(muted, "%s", tr("Кодировка сервера", "Server encoding", "Кодування сервера", "服务器编码"));
         SameLine(pad + half + 48);
     }
-    TextColored(muted, "%s", tr("Режим перевода", "Translation mode", "Режим перекладу"));
+    TextColored(muted, "%s", tr("Режим перевода", "Translation mode", "Режим перекладу", "翻译模式"));
     if (!demo) {
         pick("##codec", codec, pages, 5, half, &f.samples);
         SameLine(pad + half + 48);
@@ -688,8 +745,8 @@ void settings(const Frame &f, bool demo) {
             showTip(2, modelData[0] >= 6
                                  ? tr("Работает быстрый режим. Откройте список моделей для подробностей.",
                                       "Fast is active. Open the model list for details.",
-                                      "Працює швидкий режим. Відкрийте список моделей.")
-                                 : tr("Выбрать модель перевода", "Choose a model", "Вибрати модель"));
+                                      "Працює швидкий режим. Відкрийте список моделей.", "快速模式已启用，打开模型列表查看详情。")
+                                 : tr("Выбрать модель перевода", "Choose a model", "Вибрати модель", "选择模型"));
     }
     const float gap = tight ? 18 : 32, cell = (w - gap) * .5f;
     auto section = [&](const char *title, bool outgoing) {
@@ -744,40 +801,40 @@ void settings(const Frame &f, bool demo) {
         EndDisabled();
         PopID();
     };
-    section(tr("Входящие сообщения", "Incoming translation", "Переклад із сервера"), false);
-    feature(tr("Сообщения в чате", "Chat messages", "Чат сервера"), 1, 0,
+    section(tr("Входящие сообщения", "Incoming translation", "Переклад із сервера", "接收时翻译"), false);
+    feature(tr("Сообщения в чате", "Chat messages", "Чат сервера", "聊天消息"), 1, 0,
             tr("Переводить сообщения игроков и сервера.", "Translate player and server messages.",
-               "Перекладати повідомлення гравців і сервера."));
+               "Перекладати повідомлення гравців і сервера.", "翻译玩家和服务器的消息。"));
     SameLine(pad + cell + gap);
-    feature(tr("Текст диалогов", "Dialog text", "Текст діалогів"), 2, 1,
+    feature(tr("Текст диалогов", "Dialog text", "Текст діалогів", "对话文本"), 2, 1,
             tr("Переводить текст, который сервер показывает в диалоговых окнах.",
-               "Translate text in server dialogs.", "Перекладати текст у вікнах сервера."));
-    feature(tr("Над игроками", "Chat bubbles", "Над гравцями"), 4, 2,
+               "Translate text in server dialogs.", "Перекладати текст у вікнах сервера.", "翻译服务器对话框中的文字。"));
+    feature(tr("Над игроками", "Chat bubbles", "Над гравцями", "聊天气泡"), 4, 2,
             tr("Переводить фразы, которые появляются над головой игрока.", "Translate speech above players.",
-               "Перекладати репліки над головою гравця."));
+               "Перекладати репліки над головою гравця.", "翻译玩家头顶的气泡消息。"));
     SameLine(pad + cell + gap);
-    feature(tr("3D-надписи", "3D labels", "3D-написи"), 8, 3,
+    feature(tr("3D-надписи", "3D labels", "3D-написи", "3D 标识"), 8, 3,
             tr("Переводить надписи у зданий, машин и других объектов.",
-               "Translate labels near buildings and vehicles.", "Перекладати написи біля будівель і машин."));
-    feature(tr("Текст на экране", "On-screen text", "Текст на екрані"), screenTextOff, 4,
+               "Translate labels near buildings and vehicles.", "Перекладати написи біля будівель і машин.", "翻译建筑物和载具旁的标识文字。"));
+    feature(tr("Текст на экране", "On-screen text", "Текст на екрані", "屏幕文字"), screenTextOff, 4,
             tr("Переводить текст в TextDraw, GameText и классических меню SA-MP. Если в шрифте GTA нет нужных символов, останется исходный текст.",
                "Translate text in TextDraws, GameText and classic SA-MP menus. If the GTA font lacks the required characters, the original text stays visible.",
-               "Перекладати текст у TextDraw, GameText і класичних меню SA-MP. Якщо у шрифті GTA немає потрібних символів, залишиться оригінальний текст."));
+               "Перекладати текст у TextDraw, GameText і класичних меню SA-MP. Якщо у шрифті GTA немає потрібних символів, залишиться оригінальний текст.", "翻译 TextDraw、GameText 和经典 SA-MP 菜单中的文字。如果 GTA 字体不包含所需字符，将保留原文。"));
     SameLine(pad + cell + gap);
-    feature(tr("CEF-интерфейсы", "CEF interfaces", "CEF-інтерфейси"), cefTextOff, 5,
+    feature(tr("CEF-интерфейсы", "CEF interfaces", "CEF-інтерфейси", "CEF 界面"), cefTextOff, 5,
             tr("Переводить текст веб-интерфейсов в кастомных лаунчерах. Совместимость зависит от реализации CEF: работа поддерживается не во всех сборках.",
                "Translate text in web interfaces used by custom launchers. Compatibility depends on the CEF implementation. Support varies between game builds.",
-               "Перекладати текст вебінтерфейсів у кастомних лаунчерах. Сумісність залежить від реалізації CEF: підтримуються не всі збірки."));
-    section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням"), true);
-    feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат"), 256, 6,
+               "Перекладати текст вебінтерфейсів у кастомних лаунчерах. Сумісність залежить від реалізації CEF: підтримуються не всі збірки.", "翻译自定义启动器中的网页界面文字。兼容性取决于 CEF 实现，不同游戏版本支持程度不同。"));
+    section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням", "发送时翻译"), true);
+    feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат", "我的聊天消息"), 256, 6,
             tr("Enter — отправить перевод\nAlt+Enter — отправить без перевода",
                "Enter — send translation\nAlt+Enter — send original",
-               "Enter — надіслати переклад\nAlt+Enter — надіслати оригінал"));
+               "Enter — надіслати переклад\nAlt+Enter — надіслати оригінал", "Enter — 发送译文\nAlt+Enter — 发送原文"));
     SameLine(pad + cell + gap);
-    feature(tr("Ответы в диалоги", "Dialog replies", "Відповіді в діалогах"), 512, 7,
+    feature(tr("Ответы в диалоги", "Dialog replies", "Відповіді в діалогах", "对话回复"), 512, 7,
             tr("Переводить введённый ответ на язык сервера. Пароли не переводятся.",
                "Translate text you type in server dialogs. Password fields are skipped.",
-               "Перекладати текст, який ви вводите у вікнах сервера. Поля паролів пропускаються."));
+               "Перекладати текст, який ви вводите у вікнах сервера. Поля паролів пропускаються.", "翻译你在服务器对话框中输入的内容，密码字段会跳过。"));
     choice = route();
     if (oldSrc != src || oldDst != dst || oldEnabled != enabled || oldLocale != locale || oldCodec != codec ||
         oldOptions != options) {
@@ -787,15 +844,15 @@ void settings(const Frame &f, bool demo) {
         Separator();
         if (f.status < 0) {
             TextColored(muted, "%s",
-                        tr("Не удалось загрузить модель", "Download failed", "Помилка завантаження"));
+                        tr("Не удалось загрузить модель", "Download failed", "Помилка завантаження", "下载失败"));
             SameLine();
-            if (Button(tr("Повторить", "Retry", "Повторити")))
+            if (Button(tr("Повторить", "Retry", "Повторити", "重试")))
                 apply_settings(codec, choice, (options & optionMask) | (unsigned(locale) << 6), f.profile);
         } else {
             bool reverse = f.status > 128;
             int progress = f.status - (reverse ? 128 : 0) - 2;
-            auto label = reverse ? tr("Перевод на язык сервера", "Reply model", "Модель для відповідей")
-                                 : tr("Перевод на ваш язык", "Language model", "Мовна модель");
+            auto label = reverse ? tr("Перевод на язык сервера", "Reply model", "Модель для відповідей", "回复模型")
+                                 : tr("Перевод на ваш язык", "Language model", "Мовна модель", "语言模型");
             TextColored(muted, "%s", label);
             if (progress >= 0) {
                 SameLine(GetWindowWidth() - 54);
@@ -803,7 +860,7 @@ void settings(const Frame &f, bool demo) {
                 ProgressBar(progress / 100.f, {-1, 5}, "");
             } else {
                 SameLine();
-                TextColored(accent, "%s", tr("Подготовка…", "Preparing…", "Підготовка…"));
+                TextColored(accent, "%s", tr("Подготовка…", "Preparing…", "Підготовка…", "准备中…"));
             }
         }
     }
@@ -928,10 +985,10 @@ void draftBar(float scaleX, float scaleY, float scale) {
         width = std::min(width, room);
     auto msg =
         hint.state == -2
-            ? tr("Ответ слишком длинный для этого диалога", "Reply does not fit", "Відповідь не вміщується")
-        : hint.state < 0 ? tr("Не удалось перевести", "Translation unavailable", "Не вдалося перекласти")
-        : hint.state == 2 && hint.text.empty() ? tr("Enter — перевести и отправить", "Enter to translate and send", "Enter — перекласти й надіслати")
-        : hint.state == 3 && hint.text.empty() ? tr("Продолжение", "Next part", "Продовження")
+            ? tr("Ответ слишком длинный для этого диалога", "Reply does not fit", "Відповідь не вміщується", "回复超出长度限制")
+        : hint.state < 0 ? tr("Не удалось перевести", "Translation unavailable", "Не вдалося перекласти", "翻译不可用")
+        : hint.state == 2 && hint.text.empty() ? tr("Enter — перевести и отправить", "Enter to translate and send", "Enter — перекласти й надіслати", "按 Enter 翻译并发送")
+        : hint.state == 3 && hint.text.empty() ? tr("Продолжение", "Next part", "Продовження", "下一部分")
                                                : hint.text.c_str();
     bool animated = (hint.state == 1 || hint.state == 2) && !hint.text.empty();
     if (!animated)
@@ -960,12 +1017,12 @@ void draftBar(float scaleX, float scaleY, float scale) {
         std::max(32.f, (lineHeight ? lineHeight : CalcTextSize(msg, nullptr, false, textWidth).y) + 15);
     const char *keys = tr("Enter — отправить перевод     Alt+Enter — без перевода",
                           "Enter  —  translation     Alt+Enter  —  original",
-                          "Enter  —  переклад     Alt+Enter  —  без перекладу");
+                          "Enter  —  переклад     Alt+Enter  —  без перекладу", "Enter  —  发送译文     Alt+Enter  —  发送原文");
     if (hint.state < 0)
-        keys = tr("Alt+Enter  —  без перевода", "Alt+Enter  —  original", "Alt+Enter  —  без перекладу");
+        keys = tr("Alt+Enter  —  без перевода", "Alt+Enter  —  original", "Alt+Enter  —  без перекладу", "Alt+Enter  —  原文");
     if (hint.state == 3)
         keys = tr("Enter — отправить исправленный текст", "Enter — send edited text",
-                  "Enter — надіслати виправлений текст");
+                  "Enter — надіслати виправлений текст", "Enter — 发送编辑后的文本");
     bool showKeys = !hint.dialog && !menu && hint.canSubmit;
     float height = body + (showKeys ? CalcTextSize(keys, nullptr, false, width - 24).y + 5 : 0);
     auto position = draftPosition(hint, scale, screen, width, height, room);
@@ -1025,15 +1082,15 @@ void draftBar(float scaleX, float scaleY, float scale) {
             if (hovered) {
                 BeginTooltip();
                 TextUnformatted(tr("Перенести перевод в строку ввода", "Move translation to the input field",
-                                   "Перенести переклад у поле введення"));
+                                   "Перенести переклад у поле введення", "将译文移入输入框"));
                 TextColored(muted, "%s",
                             tr("Отредактируйте текст и нажмите Enter.", "Edit the text and press Enter.",
-                               "Відредагуйте текст і натисніть Enter."));
+                               "Відредагуйте текст і натисніть Enter.", "编辑文本后按 Enter。"));
                 if (!hint.dialog)
                     TextColored(muted, "%s",
                                 tr("Alt+Enter — отправить без перевода.",
                                    "Alt+Enter sends the text as typed.",
-                                   "Alt+Enter надішле текст без перекладу."));
+                                   "Alt+Enter надішле текст без перекладу.", "Alt+Enter 按原样发送。"));
                 EndTooltip();
             }
         }
@@ -1110,7 +1167,7 @@ void tooltip(const Hit &hit,const Item &item){
     PushStyleVar(ImGuiStyleVar_WindowPadding,{11,8});
     PushStyleVar(ImGuiStyleVar_ItemSpacing,{4,4});
     Begin("##original",nullptr,ImGuiWindowFlags_NoBringToFrontOnFocus|ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoSavedSettings);
-    TextColored(accent,"%s",tr("Оригинал","Original","Оригінал"));
+    TextColored(accent,"%s",tr("Оригинал","Original","Оригінал", "原文"));
     auto origin=GetCursorScreenPos();
     auto list=GetWindowDrawList();
     for(auto row:rows){
@@ -1295,7 +1352,10 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         toggle = menu;
     if (toggle)
         menu = !menu;
-    if (toggle || (menu && menuProfile != f.profile)) {
+    const bool switchChinese = check == 47;
+    const bool restoreChinese = check == 48 || check == 49;
+    if (toggle || (menu && menuProfile != f.profile) || (switchChinese && chineseMenuTest < 0) ||
+        restoreChinese) {
         menuProfile = f.profile;
         onlinePanel=false;SecureZeroMemory(&form,sizeof form);
         panel = false;
@@ -1303,13 +1363,13 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         codec = f.page;
 
         options = f.flags & optionMask;
-        locale = std::min(2u, (f.flags >> 6) & 3);
+        locale = (f.flags >> 6) & 3;
         enabled = choice != 0 && !(f.flags & 16);
         src = routes[choice].src;
         dst = routes[choice].dst;
     }
     if (!menu)
-        locale = std::min(2u, (f.flags >> 6) & 3);
+        locale = (f.flags >> 6) & 3;
     settingsVisible.store(menu);
     updateWheel(menu);
     if (!hint.state)
@@ -1329,27 +1389,27 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menu = false;
         return false;
     }
-    // Avoid allocating the full Han atlas until a Chinese route is selected.
     const auto &active = routes[f.mode];
-    // The destination picker fixture also exercises rebuilding the live atlas.
-    const bool chinese = check == 13 || !strcmp(codes[active.src], "ZH") || !strcmp(codes[active.dst], "ZH");
-    static bool hanLoaded = false;
+    const bool fullHan = check == 13 || !strcmp(codes[active.src], "ZH") || !strcmp(codes[active.dst], "ZH");
+    const auto han = fullHan ? HanAtlas::Full : locale == chineseLocale ? HanAtlas::Menu : HanAtlas::None;
+    const bool allowHanFonts = check != 49;
+    static auto loadedAtlas = HanAtlas::None;
+    static bool loadedWithHanFonts = true;
+    const bool rebuild = !ctx || loadedAtlas != han || loadedWithHanFonts != allowHanFonts;
     if (!ctx) {
         ctx = CreateContext();
         auto &io = GetIO();
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
-        hanLoaded = chinese;
-        fonts(io, chinese);
         style();
     }
     SetCurrentContext(ctx);
-    if (chinese && !hanLoaded) {
+    if (rebuild) {
         if (device)
             ImGui_ImplDX9_InvalidateDeviceObjects();
-        GetIO().Fonts->Clear();
-        fonts(GetIO(), true);
-        hanLoaded = true;
+        menuHanAvailable = fonts(GetIO(), han, allowHanFonts);
+        loadedAtlas = han;
+        loadedWithHanFonts = allowHanFonts;
     }
     if (d != device) {
         if (device)
@@ -1390,6 +1450,20 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MouseDown[0] = localeTest == 1 || localeTest == 6;
     } else {
         localeTest = -1;
+    }
+    if (switchChinese || restoreChinese) {
+        menu = true;
+        panel = false;
+        hint = {};
+        menuOffset = {};
+        const int step = switchChinese ? chineseMenuTest + 1 : 0;
+        chineseMenuTest = step;
+        io.MousePos = check == 49 ? localePoint
+                    : step < 3 ? ImVec2(12, 12)
+                    : step < 9 ? localePoint : chineseMenuPoint;
+        io.MouseDown[0] = step == 1 || step == 5 || step == 10;
+    } else {
+        chineseMenuTest = -1;
     }
     if (check == 11) {
         ++codecTest;
@@ -1555,6 +1629,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         modelData[4] = 103;
         modelData[5] = 3553000000u;
     }
+    textLocale = locale == chineseLocale && !menuHanAvailable ? englishLocale : locale;
     if (check == 14 || check == 15) {
         menu = true;
         panel = false;
@@ -1587,12 +1662,12 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     if (showReply) {
         const char *label = replyStatus == ReplyStatus::Translating
-            ? tr("Перевожу ответ…", "Translating reply…", "Перекладаю відповідь…")
+            ? tr("Перевожу ответ…", "Translating reply…", "Перекладаю відповідь…", "正在翻译回复…")
             : replyStatus == ReplyStatus::Sent
-            ? tr("Ответ отправлен", "Reply sent", "Відповідь надіслано")
+            ? tr("Ответ отправлен", "Reply sent", "Відповідь надіслано", "回复已发送")
             : replyStatus == ReplyStatus::Cancelled
-            ? tr("Отправка ответа отменена", "Reply cancelled", "Надсилання відповіді скасовано")
-            : tr("Ответ не отправлен. Повторите ввод.", "Reply failed. Enter it again.", "Відповідь не надіслано. Введіть ще раз.");
+            ? tr("Отправка ответа отменена", "Reply cancelled", "Надсилання відповіді скасовано", "回复已取消")
+            : tr("Ответ не отправлен. Повторите ввод.", "Reply failed. Enter it again.", "Відповідь не надіслано. Введіть ще раз.", "回复发送失败，请重新输入。");
         float wrap = io.DisplaySize.x - 48.f;
         auto size = CalcTextSize(label, nullptr, false, wrap);
         float left = (io.DisplaySize.x - size.x) * .5f;
@@ -1654,6 +1729,13 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         return menu && drewDraft && IsRectEmpty(&editButton);
     if (check == 16)
         return localeOpened;
+    if (switchChinese || restoreChinese) {
+        const bool compact = han == HanAtlas::Menu && io.Fonts->TexDesiredWidth == 0;
+        const bool readable = allowHanFonts
+            ? menuHanAvailable && textLocale == chineseLocale && coversMenuHan(*io.Fonts->Fonts[0])
+            : !menuHanAvailable && textLocale == englishLocale && strstr(localeHelp(), "Windows");
+        return locale == chineseLocale && compact && io.Fonts->TexID && readable;
+    }
     if (check == 11)
         return codecOpened;
     if (check == 13) {

@@ -45,6 +45,8 @@ If the hidden DX9 device cannot start, check `target/preview/SAMPTranslator/stat
 
 The hidden DX9 check times 100 chat and menu frames after the screenshot checks. `frame-times-us.txt` lists elapsed microseconds in submission order. `frame-times.txt` reports median, p95 and maximum. The interval includes Present and excludes screenshot readback, file writes and font preflight. Compare runs at the same resolution on the same adapter. Game frame times require a separate client run.
 
+The DX9 fixture selects ZH while using an English-to-Russian translation route. It saves the choice to `test-zh-settings.txt` and starts a fresh process to check that the menu restores it. The menu loads only the Chinese characters used by the interface. A Chinese translation route still loads the full atlas. The fixture also simulates unavailable Chinese fonts and checks that the English interface remains readable with the ZH preference selected. Use Windows with the standard Simplified Chinese fonts installed to run all three checks. Inspect the `menu-zh-*.bmp` captures for each state.
+
 ## Release gate
 
 Run the [regression checklist](REGRESSION.md) on every client using a private local server. Record cold and warm starts, resolution, Unicode and IME, F7, dialogs, tables, bubbles, 3D labels, single delivery, scrolling, device reset, Alt+Tab, model switches, network loss, reconnect, shutdown and frame times. Repeat with another plugin moving the chat and handling right clicks. Fixture checks alone do not establish client support.
