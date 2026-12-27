@@ -38,9 +38,9 @@ Keep only the latest verified player files in `dist/` under stable names `SAMPTr
 
 ## Native text and translation
 
-- Treat repairs to generated text as an architectural defect. No phrase dictionaries, server-specific rules, regex fixes, trimming invented punctuation, placeholder repair or inserting markup by position. Keep UI localization separate from translation. Only the chosen model translates natural language. Keep benchmark examples out of production logic. Require measured improvements on independent data.
+- Treat repairs to generated text as an architectural defect. No phrase dictionaries, server-specific rules, regex fixes, placeholder repair or inserting markup by position. Keep UI localization separate from translation. Only the chosen model translates natural language. Keep benchmark examples out of production logic. Require measured improvements on independent data.
 - Preserve original bytes, server encoding and document structure. Represent colors, tabs, line breaks, commands, names, numbers and navigation keys as typed elements. Transfer styles with model alignment. Keep the original accessible when a result cannot be represented safely.
-- Address unwanted tokens in the decoder. Test both authored and invented leading dashes. Never infer command arguments or read passwords. Respect server constraints and network behavior.
+- Carry authored case and terminal punctuation in the shared presentation layer. Address other unwanted tokens in the decoder. Test both authored and invented leading dashes. Never infer command arguments or read passwords. Respect server constraints and network behavior.
 - Check Pears Git UTF-8 bytes separately from CP1251 checkout bytes. Use crates/samp-text/tests/fixtures for regression cases. Validate each setting and surface with translation on and off.
 
 ## Structural analysis

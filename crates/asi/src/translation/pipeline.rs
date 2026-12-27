@@ -1,5 +1,8 @@
 //! A service owns one session, direction and model. The engine receives
 //! only decoded natural text or a structured alignment request.
+#[path = "pipeline/authoring_style.rs"]
+mod authoring_style;
+
 use crate::{service::Service, structure::Observer};
 use samp_text::{Document, Kind, conversation::Turn};
 
@@ -107,6 +110,12 @@ pub enum Output {
     Final(Vec<Part>),
 }
 impl Output {
+    fn with_authoring_style(mut self, doc: &Document) -> Self {
+        if let Self::Final(parts) = &mut self {
+            authoring_style::transfer(doc, parts);
+        }
+        self
+    }
     pub fn needs_base(&self) -> bool {
         matches!(self, Self::Final(parts) if parts.windows(2).any(|p|p[0].color.is_some() && p[1].color.is_none()))
     }
@@ -133,12 +142,12 @@ pub fn local_draft(doc: &Document, service: &mut Service, source: u8) -> Output 
         return Output::Failed;
     }
     service.selected = 0;
-    render_with(doc, service, source, true, None)
+    render_with(doc, service, source, true, None).with_authoring_style(doc)
 }
 
 pub fn render(doc: &Document, engine: &mut impl Engine, source: u8, live: bool) -> Output {
     engine.surface(if live && source == 0 { 64 } else { source });
-    render_with(doc, engine, source, live, None)
+    render_with(doc, engine, source, live, None).with_authoring_style(doc)
 }
 
 /// One complete unstyled utterance can carry separate conditioning data.
@@ -163,11 +172,13 @@ pub fn incoming(doc: &Document, engine: &mut impl Engine, turn: &Turn<'_>) -> Ou
             }]),
             Answer::Failed => Output::Failed,
             _ => Output::Pending,
-        };
+        }
+        .with_authoring_style(doc);
     }
     render(doc, engine, 1, false)
 }
 
+// Assemble the raw model output before projecting the source's style.
 // An independent provider consumes only the final pair. Supplying one
 // bypasses decoder attention for styled phrases on every device.
 fn render_with(

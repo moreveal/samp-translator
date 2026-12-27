@@ -88,7 +88,7 @@ fn scoped_reply_keeps_one_body_for_two_independent_conversations() {
     let unknown = history.begin(now, None, body, true);
     assert_eq!(
         incoming(&doc, &mut engine, &unknown).tagged(0).as_deref(),
-        Some("Обычный перевод")
+        Some("Обычный перевод.")
     );
     assert_eq!(doc.raw(), body.as_bytes());
 }
@@ -358,4 +358,91 @@ fn custom_source_and_engine() {
         render(&doc, &mut engine, 64, true).tagged(0).unwrap(),
         "A\t123"
     );
+}
+
+
+#[test]
+fn shared_case_formats_final_answers_without_editing_typed_spans() {
+    struct Fixed(&'static str, Alignment);
+    impl Engine for Fixed {
+        fn alignment(&self) -> Alignment {
+            self.1
+        }
+        fn query(&mut self, _: &str, _: bool) -> Answer<'_> {
+            Answer::Final(self.0)
+        }
+    }
+
+    for (source, response, expected) in [
+        ("иди домой", "Go home now, Alice.", "go home now, Alice"),
+        ("СТОЙ ЗДЕСЬ!", "Stay here!", "STAY HERE!"),
+        ("odjedź stąd", "Їдь далі", "їдь далі"),
+        ("иди Домой", "Go home", "Go home"),
+        ("я согласен", "I agree", "I agree"),
+        ("введи команду /pay", "Enter the command", "Enter the command /pay"),
+        ("отправь 500", "Send the amount", "Send the amount 500"),
+        ("заплати сейчас", "Pay /cash now", "Pay /cash now"),
+    ] {
+        let doc = Document::new(source.as_bytes(), Page::Utf8, &[]).unwrap();
+        for path in [1, 2, 64, 128] {
+            let out = render(&doc, &mut Fixed(response, Alignment::None), path, path >= 64);
+            assert_eq!(out.tagged(0xffffff).as_deref(), Some(expected), "{source}");
+        }
+        assert_eq!(doc.raw(), source.as_bytes());
+    }
+
+    let doc = Document::new("иди {FF0000}домой".as_bytes(), Page::Utf8, &[]).unwrap();
+    let mut engine = Fixed("0:Go \x1f1:home", Alignment::Colors);
+    assert_eq!(
+        render(&doc, &mut engine, 1, false).tagged(0xffffff).as_deref(),
+        Some("go {FF0000}home")
+    );
+}
+
+
+#[test]
+fn shared_ending_keeps_authored_punctuation_and_color_boundaries() {
+    struct Fixed(&'static str, Alignment);
+    impl Engine for Fixed {
+        fn alignment(&self) -> Alignment {
+            self.1
+        }
+        fn query(&mut self, _: &str, _: bool) -> Answer<'_> {
+            Answer::Final(self.0)
+        }
+    }
+
+    for (source, response, expected) in [
+        ("ты где??", "Where are you?", "where are you??"),
+        ("Где ты?!", "Where are you.", "Where are you?!"),
+        ("Где ты", "Where are you.", "Where are you"),
+        ("Беги!", "Run", "Run!"),
+        ("Er wartet…", "He is waiting.", "He is waiting…"),
+        ("你在哪？？", "Where are you?", "Where are you？？"),
+        ("Позвони завтра", "Call Dr.", "Call Dr."),
+        ("Смотри ссылку", "See example.com.", "See example.com."),
+        ("Скажи это?", "Say \"this\".", "Say \"this\"."),
+        ("Введи команду /pay", "Enter the command.", "Enter the command. /pay"),
+        ("Заплати 500", "Pay.", "Pay. 500"),
+        ("ты где??  ", "Where are you?", "Where are you??  "),
+    ] {
+        let doc = Document::new(source.as_bytes(), Page::Utf8, &[]).unwrap();
+        for path in [1, 2, 64, 128] {
+            let out = render(&doc, &mut Fixed(response, Alignment::None), path, path >= 64);
+            assert_eq!(out.tagged(0xffffff).as_deref(), Some(expected), "{source}");
+        }
+        assert_eq!(doc.raw(), source.as_bytes());
+    }
+
+    for response in [
+        "0:Are you \x1f1:here",
+        "0:Are you \x1f1:here.\x1f0:!",
+    ] {
+        let doc = Document::new("ты {FF0000}тут??".as_bytes(), Page::Utf8, &[]).unwrap();
+        let mut engine = Fixed(response, Alignment::Colors);
+        assert_eq!(
+            render(&doc, &mut engine, 1, false).tagged(0xffffff).as_deref(),
+            Some("are you {FF0000}here??")
+        );
+    }
 }
