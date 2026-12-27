@@ -7,7 +7,7 @@
 **Read chat in your language. Preview your reply right below the chat box.**
 
 Choose a translation service, connect your own OpenAI-compatible API<br>
-or translate offline on your CPU or NVIDIA GPU.
+or translate offline on your CPU.
 
 <a href="https://github.com/moreveal/samp-translator/releases/download/v2.0.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.0-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.0"></a>&nbsp; <a href="#getting-started"><img src="https://img.shields.io/badge/Quick%20start-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Quick start"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
 
@@ -81,7 +81,6 @@ Remote endpoints require HTTPS. The refresh icon checks whether the server respo
 | --- | --- | --- |
 | **Online · API** | You already have a favorite model or translation service | A service connection. Some providers require a key |
 | **CPU · Firefox Translations** | You want to translate offline after setup | About 31 MiB for RU → EN. Replies may need a second language pack |
-| **NVIDIA GPU · MADLAD-400 3B** | You want a larger model running on your PC | About 3.55 GB to download, 5 GB of disk space and at least 4 GiB of VRAM |
 
 If the service is unavailable, local fallback tries an installed model. If translation fails, the original stays visible and your draft stays unsent.
 
@@ -91,7 +90,7 @@ If the service is unavailable, local fallback tries an installed model. If trans
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
 3. Launch the game and press **Ctrl + Alt + T**. Check the server language, your language and the server encoding. Choose a mode and enable translation.
 
-The game, ASI loader and models are separate downloads. Local translation runs without an API key, Python, MoonLoader or SAMPFUNCS. [Model setup and NVIDIA download help](INSTALL.md)
+The game, ASI loader and models are separate downloads. Local translation runs without an API key, Python, MoonLoader or SAMPFUNCS. [Model setup](INSTALL.md)
 
 ## Controls
 

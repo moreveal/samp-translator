@@ -55,11 +55,11 @@ impl ActiveWorkers<'_> {
 }
 
 impl Translators {
-    pub(super) fn new(root: &Path, demo: bool, preferences: Option<&Path>) -> Self {
+    pub(super) fn new(root: &Path, preferences: Option<&Path>) -> Self {
         Self {
             service: None,
             reverse: None,
-            gpu: Manager::new(root, demo),
+            gpu: Manager::new(root),
             online: Session::new(preferences),
             gpu_active: false,
         }

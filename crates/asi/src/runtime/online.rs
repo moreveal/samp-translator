@@ -27,8 +27,6 @@ struct Settings {
     paths: [usize; 8],
     #[serde(default = "default_backup")]
     local_backup: [bool; 8],
-    #[serde(default)]
-    local_gpu: bool,
 }
 fn default_backup() -> [bool; 8] {
     [true; 8]
@@ -42,7 +40,6 @@ impl Default for Settings {
             saved: vec![],
             paths: inherit_paths(),
             local_backup: default_backup(),
-            local_gpu: false,
             version: 1,
             input: 0,
             output: 0,
@@ -68,7 +65,6 @@ impl Settings {
             // A fallback is consulted on failure. It never invalidates a successful answer.
             if id != next.selected(i)
                 || (id != 0 && self.profiles[id] != next.profiles[id])
-                || (id == 0 && self.local_gpu != next.local_gpu)
             {
                 mask |= 1 << i;
             }
@@ -429,7 +425,6 @@ pub struct Session {
     cfg: Settings,
     checks: Vec<(usize, Service, Instant, bool)>,
     mode: usize,
-    initialized: bool,
 }
 impl Session {
     pub fn new(dir: Option<&Path>) -> Self {
@@ -468,7 +463,6 @@ impl Session {
             cfg: settings,
             checks: vec![],
             mode: 0,
-            initialized: false,
         };
         session.publish_routes();
         session
@@ -488,11 +482,11 @@ impl Session {
     }
 
     pub fn owner(&self, out: bool) -> Owner {
-        // Fully online outgoing routes have no GPU worker. Preview with an
+        // Fully online outgoing routes can still use a local preview. Preview with an
         // installed CPU model without enabling downloads or delivery fallback.
         if out && self.enabled(true) {
             Owner::Installed
-        } else if self.cfg.local_gpu || self.enabled(out) {
+        } else if self.enabled(out) {
             Owner::Network
         } else if self.local_paths().0 & (if out { 192 } else { 63 }) != 0 {
             Owner::Cpu
@@ -519,10 +513,6 @@ impl Session {
         let mut st = STATE.lock().unwrap();
         st.root = root.into();
         st.mode = mode;
-        if !self.initialized {
-            crate::accelerator::model_action(if self.cfg.local_gpu { 4 } else { 3 });
-            self.initialized = true;
-        }
         let changed = std::mem::take(&mut st.dirty);
         let routes = if changed {
             self.cfg.changes(&st.settings)
@@ -552,9 +542,6 @@ impl Session {
             }
         }
         if changed {
-            if self.cfg.local_gpu != st.settings.local_gpu {
-                crate::accelerator::model_action(if st.settings.local_gpu { 1 } else { 3 });
-            }
             self.cfg = st.settings.clone();
             self.publish_routes();
             let path = st.path.clone();
@@ -641,7 +628,6 @@ fn encrypted_profiles_reject_damage() {
 pub struct Hub {
     input: u32,
     output: u32,
-    local: u32,
     path: [u32; 8],
     backup: [u32; 8],
 }
@@ -655,7 +641,6 @@ unsafe extern "C" fn online_hub(out: *mut Hub, write: bool) -> bool {
     if !write {
         data.input = st.settings.input as _;
         data.output = st.settings.output as _;
-        data.local = st.settings.local_gpu as _;
         for i in 0..8 {
             data.path[i] = if st.settings.paths[i] == usize::MAX {
                 u32::MAX
@@ -669,7 +654,6 @@ unsafe extern "C" fn online_hub(out: *mut Hub, write: bool) -> bool {
     let mut cfg = st.settings.clone();
     cfg.input = data.input as _;
     cfg.output = data.output as _;
-    cfg.local_gpu = data.local != 0;
     for i in 0..8 {
         cfg.paths[i] = if data.path[i] == u32::MAX {
             usize::MAX

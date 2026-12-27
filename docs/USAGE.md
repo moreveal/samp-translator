@@ -4,7 +4,7 @@ Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windo
 
 [Support the project](https://godonate.ru/s/moreveal)
 
-![Language settings and translation models](models.png)
+![Firefox Translations and connection settings](models.png)
 
 ## Install
 
@@ -17,18 +17,9 @@ To use an API without a model download, select **Translation mode → Add servic
 
 The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
 
-## Choose a model
+## Offline translation
 
-| Mode | Recommended use | Download |
-| --- | --- | --- |
-| **CPU translation** | Default for most PCs. Firefox Translations runs on the CPU. | About 31 MiB for Russian to English. Outgoing translation can require an additional language pack. |
-| **NVIDIA GPU** | MADLAD-400 3B on a compatible NVIDIA GPU. | About 3.55 GB including runtime libraries. Allow 5 GB of free disk space and at least 4 GiB of VRAM. |
-
-Open **Translation mode**. The NVIDIA card checks the driver and GPU before offering the download. You can close settings while it runs, pause it or switch back to the CPU. The mod leaves your driver and system CUDA installation alone.
-
-If the download fails, open **Trouble installing automatically?** and click **Copy PowerShell command**. Close the game, paste the command into PowerShell and press Enter. It uses curl.exe to download the seven files into the model folder and checks each SHA-256 digest. Restart the game and choose **NVIDIA GPU** to finish setup. Manual downloads cannot fix an unsupported GPU or driver.
-
-In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD translations and 46 of 60 Firefox translations. These figures apply only to that sample. The menu shows a dash until the first local timing is available.
+Choose **On this PC** to use Firefox Translations. The Russian-to-English pack uses about 31 MiB of disk space. Reply translation can require a second pack. Directions between two other languages use English as an intermediate step.
 
 ## In game
 
@@ -50,18 +41,17 @@ Press **Win + R** and open `%LOCALAPPDATA%\SAMPTranslator`. All game installatio
 
 | Location | Contents |
 | --- | --- |
-| `models\` | CPU language packs and optional GPU packages |
+| `models\` | Firefox language packs |
 | `v1\player` | Your language, menu language, translation and display preferences |
-| `v1\model` | Your model choice |
 | `v1\servers\45.66.166.172_7777\settings` | Server language and encoding for `45.66.166.172:7777`. Each address and port gets its own folder. |
 
 You can replace the game build without copying these files. On first use, the mod imports shared preferences from the old installation when available. Choose the server language and encoding once for each new address. If the client cannot supply an address, its server settings last for the current session.
 
-When you request a language pair or GPU package, the mod can reuse verified files from the current game’s old model folder. It leaves the old files in place. If shared model storage is unavailable, the mod uses the local model folder.
+When you request a language pair, the mod can reuse verified files from the current game’s old model folder. It leaves the old files in place. If shared model storage is unavailable, the mod uses the local model folder.
 
 ## Diagnostics
 
-Look in `SAMPTranslator` beside the game for runtime files, `startup.log` and GPU diagnostics. A read-only installation falls back to `%LOCALAPPDATA%\SAMPTranslator`. The startup log records client and rendering events without chat contents.
+Look in `SAMPTranslator` beside the game for runtime files, `startup.log`. A read-only installation falls back to `%LOCALAPPDATA%\SAMPTranslator`. The startup log records client and rendering events without chat contents.
 
 ## Development
 

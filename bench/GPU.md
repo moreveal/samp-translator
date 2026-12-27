@@ -13,7 +13,7 @@ CTranslate2 4.9.5 used INT8 weights with FP16 computation, greedy decoding and o
 
 Use Windows and Python 3.11 with CTranslate2, SentencePiece, psutil, nvidia-ml-py, nvidia-cublas-cu12 12.8.4.1 and nvidia-cuda-runtime-cu12 12.8.90. Run `python bench/fetch_models.py` followed by `python bench/compare.py madlad cuda` from the repository root. OPUS uses files from the CPU test. These scripts are for benchmarking only.
 
-TC-Big was retired because the comparison did not justify maintaining another engine. See [model installation](../docs/MODELS.md) for the two available modes.
+TC-Big was retired because the comparison did not justify maintaining another engine. See [translation models](../docs/MODELS.md) for the current player setup and GPU benchmark scope.
 
 ## Outputs
 

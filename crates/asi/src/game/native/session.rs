@@ -111,7 +111,6 @@ pub(crate) fn session(
     let mut diagnostics = Diagnostics::default();
     let mut translators = Translators::new(
         &root,
-        demo,
         if check {
             None
         } else if demo {

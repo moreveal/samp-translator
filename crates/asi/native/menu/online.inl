@@ -4,7 +4,6 @@ struct OnlineForm {
 };
 extern "C" bool online_form(unsigned, OnlineForm *, unsigned);
 extern "C" void online_stats(unsigned, unsigned *);
-bool onlinePanel = false;
 unsigned provider = 2;
 OnlineForm form{};
 ImVec2 keyPoint{};
@@ -67,10 +66,9 @@ const char *netStatus(unsigned i) {
     }
 }
 extern "C" size_t online_models(unsigned, char *, size_t, unsigned *);
-extern unsigned modelData[7];
 bool hubPanel = true;
 struct Hub {
-    unsigned incoming, outgoing, local, path[8], backup[8];
+    unsigned incoming, outgoing, path[8], backup[8];
 };
 struct HubEntry {
     unsigned slot, kind;
@@ -81,18 +79,13 @@ extern "C" size_t online_entries(HubEntry *, size_t);
 extern "C" unsigned online_clone(unsigned);
 extern "C" void online_remove(unsigned);
 Hub hub{};
-extern "C" unsigned gpu_status(bool);
-extern "C" bool gpu_command(char *, size_t);
-int gpuFixture = 0;
-bool gpuHelp = false;
-float helpHeight() { return modelData[0] == 4 ? 0.f : gpuHelp ? 142.f : 39.f; }
 HubEntry entries[49]{};
 size_t entryCount = 0;
 bool languageModel(unsigned kind) { return kind >= 2 && kind <= 10; }
 bool customServer(unsigned kind) { return kind == 7 || kind == 10 || kind == 14; }
 float onlineHeight() {
     if (hubPanel)
-        return (entryCount ? 372.f : 348.f) + helpHeight();
+        return entryCount ? 316.f : 292.f;
     unsigned kind = online_kind(provider);
     int fields = int(customServer(kind)) + int(kind != 16) + int(kind <= 10);
     return 246.f + fields * 64.f + (languageModel(kind) ? 106.f : kind == 16 ? 34.f : 0.f);
@@ -193,7 +186,7 @@ void pathSettings(const char *title, unsigned index) {
             list->AddText({p.x + 10, std::floor(center - GetTextLineHeight() * .5f)}, IM_COL32_WHITE, text);
             list->PopClipRect();
             if (chosen)
-                modelMark(list, {end.x - 17, center}, 0, true);
+                selectionMark(list, {end.x - 17, center});
             if (IsItemHovered() && CalcTextSize(text).x > end.x - p.x - 40)
                 SetTooltip("%s", text);
             PopID();
@@ -217,7 +210,7 @@ void pathSettings(const char *title, unsigned index) {
                                     "Якщо сервіс недоступний, перекладає комп’ютер", "服务失败时使用本机翻译"));
         }
         if (!entryCount && Button(tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс", "+ 添加服务"), {width, 30})) {
-            panel = onlinePanel = true;
+            panel = true;
             hubPanel = false;
             provider = 16;
             online_form(provider, &form, 0);
@@ -311,159 +304,14 @@ void onlineSettings(float w) {
     auto save = [&]() { return online_form(provider, &form, 1); };
     if (hubPanel) {
         online_hub(&hub, false);
-        if (gpuFixture == 42 || gpuFixture == 43)
-            hub.local = 1;
         Hub before = hub;
-        const float half = (w - 10) * .5f, gpuX = half + 10;
-        const unsigned phase = modelData[0];
-        auto card = [&](float x, const char *title, bool selected) {
-            d->AddRectFilled(pt(x, 47), pt(x + half, 168),
-                             selected ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255), 10);
-            if (selected)
-                d->AddRect(pt(x, 47), pt(x + half, 168), IM_COL32(144, 98, 232, 240), 10, 0, 1.4f);
-            hardwareIcon(d, pt(x + 24, 66), x == gpuX, .7f);
-            d->AddText(pt(x + 45, 57), IM_COL32_WHITE, title);
-            if (selected)
-                modelMark(d, pt(x + half - 19, 66), phase, true);
-        };
-        auto caption = [&](float x, const char *text) {
-            d->AddText(pt(x + (half - CalcTextSize(text).x) * .5f, 134), violet, text);
-        };
-        card(0, tr("На процессоре", "CPU translation", "На процесорі", "CPU 翻译"), !hub.local);
-        d->AddText(pt(12, 82), soft, tr("Для большинства ПК", "Works on most PCs", "Для більшості ПК", "适用于大多数电脑"));
-        d->AddText(pt(12, 100), soft, tr("Видеокарта не нужна", "No GPU needed", "Відеокарта не потрібна", "无需显卡"));
-        if (!hub.local)
-            caption(0, tr("Выбрано", "Selected", "Вибрано", "已选择"));
-        else if (button(10, 127, half - 20, 31, tr("Выбрать процессор", "Use CPU", "Вибрати процесор", "使用 CPU")))
-            hub.local = 0;
-        if (IsMouseHoveringRect(pt(0, 47), pt(half, 123)) && IsWindowHovered())
-            SetTooltip("Firefox Translations");
-
-        card(gpuX, tr("Видеокарта NVIDIA", "NVIDIA GPU", "Відеокарта NVIDIA", "NVIDIA 显卡"), hub.local);
-        char detail[160]{}, action[96]{};
-        const char *first = tr("Нужно 4 ГБ видеопамяти", "Requires 4 GB of VRAM", "Потрібно 4 ГБ відеопам’яті", "需要 4 GB 显存");
-        const char *second = tr("На диске нужно 5 ГБ", "5 GB free disk space", "На диску потрібно 5 ГБ", "需要 5 GB 可用磁盘空间");
-        bool busy = phase == 1 || phase == 3;
-        const unsigned status = gpuFixture ? (gpuFixture == 44 ? 3 : 2)
-                                : phase >= 1 && phase <= 4 ? 2 : gpu_status(false);
-        bool failed = status >= 3;
-        if (phase == 2) {
-            float ratio = modelData[2] ? std::min(1.f, float(modelData[1]) / modelData[2]) : 0;
-            snprintf(detail, sizeof detail, "%.2f / %.2f %s  ·  %.0f%%", modelData[1] / 1e9,
-                     modelData[2] / 1e9, tr("ГБ", "GB", "ГБ", "GB"), ratio * 100);
-            first = detail;
-            second = "";
-            d->AddRectFilled(pt(gpuX + 12, 107), pt(w - 12, 112), IM_COL32(77, 57, 110, 255), 3);
-            if (ratio > 0)
-                d->AddRectFilled(pt(gpuX + 12, 107), pt(gpuX + 12 + (half - 24) * ratio, 112), violet, 3);
-        } else if (phase == 4) {
-            first = tr("Занимает ~3 ГБ видеопамяти", "Uses ~3 GB of VRAM", "Займає ~3 ГБ відеопам’яті", "占用约 3 GB 显存");
-            if (modelData[4]) {
-                snprintf(detail, sizeof detail, tr("Перевод за %u мс", "Translation in %u ms", "Переклад за %u мс", "%u 毫秒完成翻译"),
-                         modelData[4]);
-                second = detail;
-            } else
-                second = tr("Время перевода —", "Translation time —", "Час перекладу —", "翻译耗时 —");
-        } else if (phase == 5)
-            second = tr("Загрузка на паузе", "Download paused", "Завантаження на паузі", "下载已暂停");
-        else if (phase == 6)
-            second = tr("Проверьте драйвер NVIDIA", "Check the NVIDIA driver", "Перевірте драйвер NVIDIA", "请检查 NVIDIA 驱动");
-        else if (phase == 7)
-            second = tr("Проверьте соединение", "Check your connection", "Перевірте з’єднання", "请检查网络连接");
-        else if (phase == 8)
-            second = tr("Освободите 5 ГБ на диске", "Free up 5 GB of disk space", "Звільніть 5 ГБ на диску", "请释放 5 GB 磁盘空间");
-        else if (phase == 9 || phase == 10)
-            second = tr("Нужна докачка файлов", "Some files are missing", "Потрібно докачати файли", "部分文件缺失");
-        else if (phase >= 11)
-            second = tr("Не удалось запустить", "Could not start the model", "Не вдалося запустити", "无法启动模型");
-        else if (!modelData[5])
-            second = tr("Модель установлена", "Model installed", "Модель встановлено", "模型已安装");
-        if (failed) {
-            first = status == 3 ? tr("NVIDIA недоступна", "NVIDIA GPU unavailable", "NVIDIA недоступна", "NVIDIA 显卡不可用")
-                                : tr("Сбой проверки", "GPU check failed", "Збій перевірки", "显卡检查失败");
-            second = tr("Выберите процессор", "Use CPU translation", "Виберіть процесор", "改用 CPU 翻译");
-        }
-        d->AddText(pt(gpuX + 12, 82), soft, first);
-        d->AddText(pt(gpuX + 12, 100), failed || phase >= 6 ? IM_COL32(251, 175, 117, 255) : soft, second);
-        if (IsMouseHoveringRect(pt(gpuX, 47), pt(w, 123)) && IsWindowHovered())
-            SetTooltip("MADLAD-400 3B · SM 7.0+ · 4 %s VRAM%s", tr("ГБ", "GB", "ГБ", "GB"),
-                       enabled ? "" : tr("\nСначала включите перевод", "\nEnable translation first",
-                                         "\nСпочатку увімкніть переклад", "\n请先启用翻译"));
-        if (status < 2)
-            caption(gpuX, tr("Проверка видеокарты…", "Checking GPU…", "Перевірка відеокарти…", "正在检查显卡…"));
-        else if (failed) {
-            if (button(gpuX + 10, 127, half - 20, 31, tr("Проверить снова", "Check again", "Перевірити знову", "重新检查")))
-                gpu_status(true);
-        } else if (phase == 4 && hub.local)
-            caption(gpuX, tr("Работает", "Running", "Працює", "运行中"));
-        else if (busy)
-            caption(gpuX, tr("Подготовка…", "Preparing…", "Підготовка…", "准备中…"));
-        else if (!enabled) {
-            if (modelData[5]) {
-                snprintf(action, sizeof action, tr("Загрузка: %.2f ГБ", "%.2f GB download", "Завантаження: %.2f ГБ", "下载 %.2f GB"),
-                         modelData[5] / 1e9);
-                caption(gpuX, action);
-            } else
-                caption(gpuX, tr("Включите перевод", "Enable translation first", "Увімкніть переклад", "请先启用翻译"));
-        } else {
-            if (phase == 2) {
-                auto pause = tr("Пауза", "Pause", "Пауза", "暂停");
-                if (modelData[3])
-                    snprintf(action, sizeof action, "%s  ·  ~%u:%02u", pause, modelData[3] / 60, modelData[3] % 60);
-                else
-                    snprintf(action, sizeof action, "%s", pause);
-            } else if (modelData[5])
-                snprintf(action, sizeof action, "%s %.2f %s",
-                         phase == 5 ? tr("Докачать", "Resume", "Докачати", "继续") : tr("Скачать", "Download", "Завантажити", "下载"),
-                         modelData[5] / 1e9, tr("ГБ", "GB", "ГБ", "GB"));
-            else
-                snprintf(action, sizeof action, "%s", phase >= 6 ? tr("Повторить", "Retry", "Повторити", "重试")
-                    : tr("Выбрать видеокарту", "Use GPU", "Вибрати відеокарту", "使用显卡"));
-            if (button(gpuX + 10, 127, half - 20, 31, action, phase != 2)) {
-                if (hub.local)
-                    model_action(phase == 2 ? 2 : 1);
-                else
-                    hub.local = 1;
-            }
-        }
-        if (failed) {
-            label(183, status == 3
-                       ? tr("Нужна совместимая NVIDIA с драйвером и 4 ГБ видеопамяти.",
-                            "Requires a compatible NVIDIA GPU, driver and 4 GB of VRAM.",
-                            "Потрібна сумісна NVIDIA з драйвером і 4 ГБ відеопам’яті.", "需要兼容的 NVIDIA 显卡、驱动程序和 4 GB 显存。")
-                       : tr("Проверка не завершилась. Попробуйте ещё раз.",
-                            "The check did not finish. Try again.", "Перевірку не завершено. Спробуйте ще раз.", "检查未完成，请重试。"));
-            gpuHelp = false;
-        } else if (status == 2 && phase != 4) {
-            static double copiedUntil = 0;
-            static bool copyFailed = false;
-            if (button(0, 177, w, 29, tr("Проблемы с автоматической установкой?",
-                                         "Trouble installing automatically?", "Проблеми з автоматичним встановленням?", "自动安装遇到问题？")))
-                gpuHelp = !gpuHelp;
-            chevron(pt(w - 16, 191), !gpuHelp);
-            if (gpuHelp) {
-                at(0, 212);
-                PushTextWrapPos(15 + w);
-                TextColored(muted, "%s", tr(
-                    "Скопируйте команду, закройте игру и вставьте её в PowerShell. Нажмите Enter. Файлы сохранятся в папку модели. Запустите игру и выберите NVIDIA.",
-                    "Copy the command, close the game and paste it into PowerShell. Press Enter to download the files into the model folder. Restart the game and select NVIDIA.",
-                    "Скопіюйте команду, закрийте гру й вставте її в PowerShell. Натисніть Enter. Файли збережуться в папці моделі. Запустіть гру й виберіть NVIDIA.", "复制命令，关闭游戏并粘贴到 PowerShell 中，按 Enter 将文件下载到模型目录。重新启动游戏并选择 NVIDIA。"));
-                PopTextWrapPos();
-                auto copy = GetTime() < copiedUntil ?
-                    (copyFailed ? tr("Не удалось скопировать", "Copy failed", "Не вдалося скопіювати", "复制失败")
-                                : tr("Команда скопирована", "Command copied", "Команду скопійовано", "命令已复制"))
-                    : tr("Скопировать команду PowerShell", "Copy PowerShell command", "Скопіювати команду PowerShell", "复制 PowerShell 命令");
-                if (button(0, 276, w, 31, copy, true)) {
-                    static char command[8192];
-                    copyFailed = !gpu_command(command, sizeof command);
-                    if (!copyFailed)
-                        SetClipboardText(command);
-                    copiedUntil = GetTime() + 3;
-                }
-            }
-        } else
-            gpuHelp = false;
-        offsetY = helpHeight();
+        d->AddRectFilled(pt(0, 47), pt(w, 111), IM_COL32(35, 29, 50, 255), 10);
+        cpuIcon(d, pt(24, 79));
+        d->AddText(pt(45, 59), IM_COL32_WHITE, "Firefox Translations");
+        d->AddText(pt(45, 80), soft,
+                   tr("Офлайн-перевод на процессоре", "Offline CPU translation",
+                      "Офлайн-переклад на процесорі", "本地 CPU 翻译"));
+        offsetY = -56;
         label(178, tr("Онлайн-сервисы", "Online services", "Онлайн-сервіси", "在线服务"));
         auto add = tr("+ Добавить", "+ Add", "+ Додати", "+ 添加");
         bool adding = entryCount ? compactButton(178, add)

@@ -197,21 +197,16 @@ fn remaining(root: &Path) -> u32 {
     total + if unpack { archive } else { 0 }
 }
 impl Manager {
-    pub fn new(root: &Path, demo: bool) -> Self {
+    pub fn new(root: &Path) -> Self {
         let _ = ROOT.set(root.to_owned());
-        let pref = if demo {
-            String::new()
-        } else {
-            crate::preferences::model(crate::preferences::dir().as_deref(), root)
-        };
         Self {
             pair: None,
             meter: Arc::default(),
             route: 0,
-            requested: pref == "madlad" || pref == "install",
-            allow: pref == "install",
+            requested: false,
+            allow: false,
             online: false,
-            remaining: remaining(root),
+            remaining: 0,
         }
     }
     pub fn tick(&mut self, root: &Path, mode: usize, enabled: bool, demo: bool) -> bool {
@@ -329,7 +324,7 @@ mod tests {
         // Device changes invalidate the same global queue as the surface tests.
         let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
         let root = std::path::PathBuf::from(dir);
-        let mut manager = Manager::new(&root, true);
+        let mut manager = Manager::new(&root);
         model_action(1);
         let start = Instant::now();
         while !manager.tick(&root, 2, true, true) {

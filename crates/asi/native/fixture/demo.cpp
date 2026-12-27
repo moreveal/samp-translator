@@ -144,7 +144,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     auto f = current();
     if (!f)
         return check ? -__LINE__ : 0;
-    if (check == 2 || check == 8 || d->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
+    if (check == 2 || d->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
         const HRESULT reset = resetPreview(d, window);
         if (FAILED(reset))
             return check ? reset : 0;

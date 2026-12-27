@@ -14,18 +14,9 @@ To use an API without a model download, select **Translation mode → Add servic
 
 The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
 
-## Choose a model
+## Offline translation
 
-| Mode | Recommended use | Download |
-| --- | --- | --- |
-| **CPU translation** | Default for most PCs. Firefox Translations runs on the CPU. | About 31 MiB for Russian to English. Outgoing translation can require an additional language pack. |
-| **NVIDIA GPU** | MADLAD-400 3B on a compatible NVIDIA GPU. | About 3.55 GB including runtime libraries. Allow 5 GB of free disk space and at least 4 GiB of VRAM. |
-
-Open **Translation mode**. The NVIDIA card checks the driver and GPU before offering the download. You can close settings while it runs, pause it or switch back to the CPU. The mod leaves your driver and system CUDA installation alone.
-
-If the download fails, open **Trouble installing automatically?** and click **Copy PowerShell command**. Close the game, paste the command into PowerShell and press Enter. It uses curl.exe to download the seven files into the model folder and checks each SHA-256 digest. Restart the game and choose **NVIDIA GPU** to finish setup. Manual downloads cannot fix an unsupported GPU or driver.
-
-In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD translations and 46 of 60 Firefox translations. These figures apply only to that sample. The menu shows a dash until the first local timing is available.
+Choose **On this PC** to use Firefox Translations. The Russian-to-English pack uses about 31 MiB of disk space. Reply translation can require a second pack. Directions between two other languages use English as an intermediate step.
 
 ## In game
 
@@ -38,6 +29,6 @@ In a small Russian-to-English test, one reviewer accepted 51 of 60 MADLAD transl
 
 ## Compatibility and support
 
-The build checks SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1 client libraries. **Full in-game verification is pending.** An earlier development build rendered translated lines on R3-1. Retest hover, third-party context menus and the cursor after Alt+Tab in the current build. A custom renderer that bypasses the client's fonts may require a separate integration. Unicode coverage varies by surface. On R3-1, the On-screen text switch covers ordinary TextDraws, timed GameText and classic menu text. A player confirmed ordinary TextDraws on an earlier build. GameText and classic menus still need in-game checks. Unsupported glyphs keep the original text. Some highlights may be missing or misplaced. Quality mode can show a whole translated sentence in the native base color.
+The build checks SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1 client libraries. **Full in-game verification is pending.** An earlier development build rendered translated lines on R3-1. Retest hover, third-party context menus and the cursor after Alt+Tab in the current build. A custom renderer that bypasses the client's fonts may require a separate integration. Unicode coverage varies by surface. On R3-1, the On-screen text switch covers ordinary TextDraws, timed GameText and classic menu text. A player confirmed ordinary TextDraws on an earlier build. GameText and classic menus still need in-game checks. Unsupported glyphs keep the original text. Some highlights may be missing or misplaced.
 
-Look in `SAMPTranslator` beside the game for models, runtime files, `startup.log` and GPU diagnostics. A read-only installation falls back to `%LOCALAPPDATA%/SAMPTranslator`. Player preferences and server profiles live under `%LOCALAPPDATA%/SAMPTranslator/v1`. The startup log records client and rendering events without chat contents.
+Look in `SAMPTranslator` beside the game for models, runtime files, `startup.log`. A read-only installation falls back to `%LOCALAPPDATA%/SAMPTranslator`. Player preferences and server profiles live under `%LOCALAPPDATA%/SAMPTranslator/v1`. The startup log records client and rendering events without chat contents.

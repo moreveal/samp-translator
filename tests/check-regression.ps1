@@ -126,11 +126,11 @@ if ($report -notmatch '/shop\b' -or $report -notmatch '500\$' -or $report -notma
 }
 $frames = @(Get-Content -LiteralPath (Get-CurrentPreviewFile 'frame-times-us.txt').FullName)
 if ($frames.Count -ne 100 -or ($frames -notmatch '^[1-9]\d*$')) { throw 'Incomplete DX9 frame samples' }
-$captures = @('preview','menu','paused','draft','waiting','download','languages','models','setup','active',
-              'encoding','model-error','your-language','menu-original','menu-draft','locale','online','yandex-free','yandex-cloud','openai','connections','gpu-download','gpu-ready','gpu-unavailable','gpu-help','path-settings',
+$captures = @('preview','menu','paused','draft','waiting','download','languages',
+              'encoding','your-language','menu-original','menu-draft','locale','online','yandex-free','yandex-cloud','openai','connections','path-settings',
               'menu-zh-selected','menu-zh-restored','menu-zh-font-fallback')
 foreach ($language in 'ru','en','uk') {
-    foreach ($tip in 'power','swap','model','paused','fallback','screen') { $captures += "tip-$language-$tip" }
+    foreach ($tip in 'power','swap','model','paused','screen') { $captures += "tip-$language-$tip" }
 }
 foreach ($capture in $captures) {
     $file = Get-CurrentPreviewFile "$capture.bmp"

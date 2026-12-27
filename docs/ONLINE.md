@@ -2,9 +2,9 @@
 
 Open **Ctrl + Alt + T → Translation mode**. To avoid a local download, choose the online routes before enabling translation.
 
-The connection hub contains one local model choice and saved API connections. Provider and model names remain the same in every UI language.
+The connection hub shows Firefox Translations and saved API connections. Provider and model names remain the same in every UI language.
 
-1. Choose **CPU translation** (Firefox Translations) or **NVIDIA GPU** (MADLAD). The GPU card shows the remaining download before you start. Allow 5 GB of free disk space and 4 GB of VRAM. You can pause and resume the download in the same card. The plugin releases the previous engine before selecting the other.
+1. Choose **On this PC** to use Firefox Translations offline.
 2. Add a connection, choose a provider, enter its key and model when required, then save. YandexFree needs neither. Open a saved model connection and click **Duplicate** to use another model with the same service.
 3. Choose Incoming and Outgoing defaults in Connections. In the main menu, click the gear beside any of the eight translation switches. Choose **Default** to follow the corresponding direction, **On this PC** to pin local translation or a saved connection. Hover over a gear to see the effective translator. Changes apply immediately and leave the switch alone.
 4. **Local fallback** starts enabled for all eight paths in new profiles. Existing choices are preserved. Turn it off for individual paths in the same popup. Without a usable fallback the original remains visible and the draft stays unsent.

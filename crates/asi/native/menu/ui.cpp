@@ -2,6 +2,7 @@
 #include <cmath>
 #include <chrono>
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_impl_dx9.h"
 
 extern "C" bool st_end_scene(void *,void *,void **);
@@ -470,7 +471,7 @@ bool pick(const char *id, int &index, const char **items, int count, float width
 }
 #include "models.inl"
 extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
-    if (!ctx || !menu || !panel || !onlinePanel || ImGui::GetCurrentContext() != ctx)
+    if (!ctx || !menu || !panel || ImGui::GetCurrentContext() != ctx)
         return false;
     auto &io = ImGui::GetIO();
     if (msg == WM_KILLFOCUS) {
@@ -721,17 +722,12 @@ void settings(const Frame &f, bool demo) {
     }
     {
         const float modeWidth = demo ? w : half;
-        char label[96];
-        if (modelData[0] == 2 && modelData[2])
-            snprintf(label, sizeof label, "%s %.0f%%", profileLabel(), 100. * modelData[1] / modelData[2]);
-        else
-            snprintf(label, sizeof label, "%s", profileLabel());
         auto bp = GetCursorScreenPos();
         PushStyleVar(ImGuiStyleVar_ButtonTextAlign, {0.f, .5f});
-        if (Button(label, {modeWidth, GetFrameHeight()})){
+        if (Button(profileLabel(), {modeWidth, GetFrameHeight()})) {
             panel = !panel;
             if (panel) {
-                onlinePanel = hubPanel = true;
+                hubPanel = true;
                 online_form(provider, &form, 0);
             }
         }
@@ -739,14 +735,8 @@ void settings(const Frame &f, bool demo) {
         float bx = bp.x + modeWidth - 15, by = bp.y + GetFrameHeight() * .5f;
         for (float k : {-4.f, 4.f})
             d->AddLine({bx - 2, by + k}, {bx + 2, by}, GetColorU32(accent), 1.7f);
-        if (modelData[0] > 0 && modelData[0] <= 5 && modelData[0] != 4)
-            modelMark(d, {bx - 21, by}, modelData[0], false);
         if (hoverTip(2))
-            showTip(2, modelData[0] >= 6
-                                 ? tr("Работает быстрый режим. Откройте список моделей для подробностей.",
-                                      "Fast is active. Open the model list for details.",
-                                      "Працює швидкий режим. Відкрийте список моделей.", "快速模式已启用，打开模型列表查看详情。")
-                                 : tr("Выбрать модель перевода", "Choose a model", "Вибрати модель", "选择模型"));
+            showTip(2, tr("Настроить перевод", "Configure translation", "Налаштувати переклад", "配置翻译"));
     }
     const float gap = tight ? 18 : 32, cell = (w - gap) * .5f;
     auto section = [&](const char *title, bool outgoing) {
@@ -1357,7 +1347,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (toggle || (menu && menuProfile != f.profile) || (switchChinese && chineseMenuTest < 0) ||
         restoreChinese) {
         menuProfile = f.profile;
-        onlinePanel=false;SecureZeroMemory(&form,sizeof form);
+        SecureZeroMemory(&form, sizeof form);
         panel = false;
         choice = (demo && !check && !f.mode) ? 1 : f.mode;
         codec = f.page;
@@ -1404,6 +1394,10 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         style();
     }
     SetCurrentContext(ctx);
+    static int previousCheck = 0;
+    if (check && check != previousCheck)
+        ClosePopupsOverWindow(nullptr, false);
+    previousCheck = check;
     if (rebuild) {
         if (device)
             ImGui_ImplDX9_InvalidateDeviceObjects();
@@ -1423,7 +1417,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     auto &io = GetIO();
     // A very small viewport scales the entire settings canvas and its hit targets together.
-    const float scale = menu ? std::min({1.f, vp.Width / 464.f, vp.Height / (panel ? (onlinePanel ? onlineHeight() + 12.f : 452.f) : 440.f)}) : 1.f;
+    const float scale = menu ? std::min({1.f, vp.Width / 464.f, vp.Height / (panel ? onlineHeight() + 12.f : 440.f)}) : 1.f;
     io.DisplaySize = {vp.Width / scale, vp.Height / scale};
     POINT p{};
     GetCursorPos(&p);
@@ -1561,7 +1555,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MouseDown[0] = pathPreview == 4 || pathPreview == 9 || pathPreview == 15;
     }
     listWheel = takeListWheel();
-    if (menu && ((panel && onlinePanel) || pathOpen) && listWheel)
+    if (menu && (panel || pathOpen) && listWheel)
         io.AddMouseWheelEvent(0, float(listWheel) / 120.f);
     pathOpen = false;
     ImGui_ImplDX9_NewFrame();
@@ -1596,38 +1590,16 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menuOffset = {};
         locale = 1;
     }
-    model_info(modelData);
-    gpuFixture = check >= 41 && check <= 45 ? check : 0;
-    if (checkTip)
-        modelData[0] = tipCase == 4 ? 11 : 0;
-    if (check >= 37 && check <= 45) {
-        enabled = menu = panel = onlinePanel = true;
+    if (check >= 37 && check <= 41) {
+        enabled = menu = panel = true;
         menuOffset = {};
         locale = 1;
-        hubPanel = check >= 41;
-        if (hubPanel) {
-            gpuHelp = check == 45;
-            modelData[0] = check == 42 ? 2 : check == 43 ? 4 : 0;
-            modelData[1] = 1230000000;
-            modelData[2] = 3553000000u;
-            modelData[3] = 211;
-            modelData[4] = 0;
-            modelData[5] = check == 43 ? 0 : 3553000000u;
-        }
+        hubPanel = check == 41;
         provider = check == 38 ? 16 : check == 39 ? 1 : check == 40 ? 2 : 10;
         if (check != 40 || onlineTest == 0)
             online_form(provider, &form, 0);
         if (check == 40)
             ++onlineTest;
-    }
-    if ((check >= 8 && check <= 10) || check == 12) {
-        enabled = menu = panel = true;
-        modelData[0] = check == 12 ? 11 : check == 8 ? 0 : check == 9 ? 2 : 4;
-        modelData[1] = 1230000000;
-        modelData[2] = 3553000000u;
-        modelData[3] = 211;
-        modelData[4] = 103;
-        modelData[5] = 3553000000u;
     }
     textLocale = locale == chineseLocale && !menuHanAvailable ? englishLocale : locale;
     if (check == 14 || check == 15) {

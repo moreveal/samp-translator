@@ -1,17 +1,11 @@
 # Translation models
 
-Fast uses Firefox Translations on the CPU. Quality uses MADLAD-400 3B on NVIDIA hardware. See the [measured results](../bench/GPU.md).
+Firefox Translations runs on the CPU. Select **On this PC** in **Translation mode** or beside any translation switch. The first use of a direction downloads its language packs. Directions without English use two packs and translate through English.
 
-Both translation pickers include Chinese, Arabic and Hebrew. Fast uses Simplified Chinese and separate English input and Chinese output vocabularies. Both modes show Serbian translations in Latin script. The menu language stays independent.
+The language pickers include Chinese, Arabic and Hebrew. Firefox uses Simplified Chinese and separate English input and Chinese output vocabularies. Serbian translations use Latin script. The menu language stays independent.
 
 Choose the encoding used by the server. UTF-8 can carry all these scripts. A legacy encoding may prevent sending a translation. The draft and hover panels use installed Windows fonts and Windows ICU for right-to-left layout. The game controls font coverage in native chat and dialogs.
 
-Open Translation mode and select a card. Hover for the engine and version. On small screens the selector occupies the settings area. On wider screens it opens to the right.
+## GPU benchmarks
 
-![Downloading a GPU model](setup.png)
-
-Downloads continue after closing settings. Pause keeps partial files for resuming. Select Fast to cancel. Changing languages can restart the worker. Installed files are reused.
-
-The Rust manager in crates/asi/src/runtime/accelerator.rs coordinates the worker. The manifest in crates/worker/gpu/files.txt pins downloads and checksums. The worker uses local runtime libraries, without changing the system driver. An installed model can still take time to verify on a hard drive.
-
-The panel starts with a reference latency and then shows a rolling median. The GPU mode needs a compatible NVIDIA driver. If startup fails, the CPU route still needs its own language files. Before release, test a cold install, loss of connectivity, insufficient disk space, an incompatible driver and shutdown during loading.
+The MADLAD-400 3B worker and CUDA tests remain available for development. The GPU mode required a 3.55 GB download with the runtime and at least 4 GiB of VRAM. On the 60-line Russian-to-English comparison it passed 51 lines versus 46 for Firefox. The difference fell to two lines on the 53-line subset. That result did not justify the setup and hardware costs for the player menu. Revisit this decision if a blinded comparison on independent server logs shows a substantial quality gain, including preservation of amounts and commands. See the [benchmark](../bench/GPU.md) and [hardware test instructions](BUILD.md).

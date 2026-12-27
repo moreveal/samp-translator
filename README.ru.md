@@ -7,7 +7,7 @@
 **Читай чат на своём языке. Проверяй перевод ответа прямо под строкой ввода.**
 
 Выбирай готовый сервис, подключай свой API с поддержкой OpenAI Chat Completions<br>
-или переводи офлайн на CPU или NVIDIA GPU.
+или переводи офлайн на процессоре.
 
 <a href="https://github.com/moreveal/samp-translator/releases/download/v2.0.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.0-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.0"></a>&nbsp; <a href="#как-начать"><img src="https://img.shields.io/badge/%D0%9A%D0%B0%D0%BA%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Как начать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
 
@@ -81,7 +81,6 @@
 | --- | --- | --- |
 | **Онлайн · API** | У тебя есть любимая модель или сервис перевода | Подключение к сервису. Для некоторых нужен ключ |
 | **CPU · Firefox Translations** | Хочешь переводить офлайн после загрузки модели | Около 31 МиБ для RU → EN. Для ответов может понадобиться обратный языковой пакет |
-| **NVIDIA GPU · MADLAD-400 3B** | Хочешь использовать более крупную модель на своём ПК | Загрузка около 3,55 ГБ, 5 ГБ на диске и от 4 ГиБ видеопамяти |
 
 Если сервис недоступен, локальный резерв попробует перевести текст установленной моделью. Если перевод получить не удалось, ты увидишь оригинал, а черновик останется неотправленным.
 
@@ -91,7 +90,7 @@
 2. Положи `SAMPTranslator.asi` рядом с `gta_sa.exe`.
 3. Запусти игру и нажми **Ctrl + Alt + T**. Проверь поля **Язык сервера**, **Ваш язык** и **Кодировка сервера**. Выбери режим и включи перевод.
 
-В архив не входят игра, ASI-загрузчик и модели. Для локального перевода не нужны API-ключ, Python, MoonLoader или SAMPFUNCS. [Установка моделей и помощь с загрузкой NVIDIA (EN)](INSTALL.md)
+В архив не входят игра, ASI-загрузчик и модели. Для локального перевода не нужны API-ключ, Python, MoonLoader или SAMPFUNCS. [Установка моделей (EN)](INSTALL.md)
 
 ## Управление
 

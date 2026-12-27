@@ -149,7 +149,6 @@ fn only_effective_routes_invalidate_their_direction() {
     next.profiles[3].key = "unselected".into();
     next.saved.push(3);
     next.paths[0] = 2;
-    next.local_gpu = true;
     check(&cfg, &next, false, false);
     next.profiles[2].model = "another-model".into();
     check(&cfg, &next, true, false);
@@ -166,7 +165,6 @@ fn only_effective_routes_invalidate_their_direction() {
     next.local_backup[6] = false;
     check(&cfg, &next, false, false);
     cfg = next.clone();
-    next.local_gpu = true;
     check(&cfg, &next, false, false);
 
     cfg.paths[..6].fill(3);
@@ -227,7 +225,6 @@ fn catalog_refresh_ignores_saved_model_and_busy_status() {
         cfg,
         checks: vec![],
         mode: 1,
-        initialized: true,
     };
     let mut form: Form = unsafe { std::mem::zeroed() };
     assert!(unsafe { online_form(17, &mut form, 0) });
@@ -293,7 +290,6 @@ fn saving_unused_profile_keeps_the_active_route_and_usage() {
         cfg: cfg.clone(),
         checks: vec![],
         mode: 1,
-        initialized: true,
     };
     cfg.profiles[3].model = "unused".into();
     let old = {
@@ -336,12 +332,10 @@ fn paths_inherit_types_and_keep_one_local_family() {
     assert!(cfg.valid());
     assert_eq!(cfg.local_backup, [true; 8]);
     cfg.local_backup.fill(false);
-    cfg.local_gpu = true;
     let session = Session {
         cfg: cfg.clone(),
         checks: vec![],
         mode: 1,
-        initialized: true,
     };
     assert!(!session.enabled(false));
     assert!(session.enabled(true));
@@ -351,9 +345,23 @@ fn paths_inherit_types_and_keep_one_local_family() {
         cfg,
         checks: vec![],
         mode: 1,
-        initialized: true,
     };
     assert!(!session.enabled(true));
+}
+
+#[test]
+fn old_gpu_setting_keeps_cpu_and_online_routes() {
+    let mut saved = serde_json::to_value(Settings::default()).unwrap();
+    saved["local_gpu"] = true.into();
+    saved["output"] = 2.into();
+    saved["local_backup"][6] = false.into();
+    saved["local_backup"][7] = false.into();
+    let cfg: Settings = serde_json::from_value(saved).unwrap();
+    assert!(cfg.valid());
+    let session = Session { cfg, checks: vec![], mode: 1 };
+    assert!(session.owner(false) == Owner::Cpu);
+    assert!(session.owner(true) == Owner::Installed);
+    assert_eq!(session.cfg.selected(6), 2);
 }
 
 #[test]

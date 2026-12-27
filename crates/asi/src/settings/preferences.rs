@@ -36,28 +36,6 @@ pub fn save(path: &Path, text: &str) -> std::io::Result<()> {
     }
     Ok(())
 }
-pub fn model(dir: Option<&Path>, root: &Path) -> String {
-    let path = dir.map(|dir| dir.join("model"));
-    if let Some(path) = &path {
-        match fs::read_to_string(path) {
-            Ok(value) => return value,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return String::new(),
-        }
-    }
-    let old = fs::read_to_string(root.join("model.txt")).unwrap_or_default();
-    let choice = match old.trim() {
-        "install" | "madlad" => "madlad",
-        _ => "fast",
-    };
-    // Installation consent only applies to the installation that requested it.
-    // Record a default too, so another game cannot override this first launch.
-    if let Some(path) = path {
-        let _ = save(&path, choice);
-    }
-    choice.to_owned()
-}
-
 fn endpoint(dir: &Path, a: SocketAddr) -> PathBuf {
     dir.join("servers")
         .join(format!(
@@ -163,15 +141,6 @@ mod tests {
         ));
         let alice = root.join("alice/v1");
         let bob = root.join("bob/v1");
-        let game = root.join("game/SAMPTranslator");
-        let other = root.join("second/SAMPTranslator");
-        save(&game.join("model.txt"), "install").unwrap();
-        assert_eq!(model(Some(&alice), &game), "madlad");
-        assert_eq!(model(Some(&alice), &other), "madlad");
-        assert_eq!(model(Some(&bob), &other), "fast");
-        assert_eq!(model(Some(&bob), &game), "fast");
-        assert_eq!(fs::read_to_string(game.join("model.txt")).unwrap(), "install");
-        assert!(!other.exists());
         let a = Some("127.0.0.1:7777".parse().unwrap());
         let b = Some("127.0.0.1:7778".parse().unwrap());
         let first = route("ru", "en").unwrap();
