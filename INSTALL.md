@@ -1,4 +1,4 @@
-# SAMP Translator 2.0
+# SAMP Translator 2.1
 
 Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
 

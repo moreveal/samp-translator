@@ -2,14 +2,14 @@
 
 **English** · [Русский](README.ru.md)
 
-# SAMP Translator 2.0
+# SAMP Translator 2.1
 
 **Read chat in your language. Preview your reply right below the chat box.**
 
 Choose a translation service, connect your own OpenAI-compatible API<br>
 or translate offline on your CPU.
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.0.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.0-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.0"></a>&nbsp; <a href="#getting-started"><img src="https://img.shields.io/badge/Quick%20start-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Quick start"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.1.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.1-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.1"></a>&nbsp; <a href="#getting-started"><img src="https://img.shields.io/badge/Quick%20start-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Quick start"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
 
 [Online & API](#online-and-api) · [Translation modes](#translation-modes) · [Controls](#controls) · [Compatibility](#compatibility)
 
