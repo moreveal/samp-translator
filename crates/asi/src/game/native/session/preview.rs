@@ -109,6 +109,31 @@ pub(super) fn check_preview(
             }
         }
     }
+    // The main fixture translates incoming English, so use the opposite
+    // direction here to exercise an English command on a CP1251 server.
+    unsafe extern "C" {
+        fn st_check_command_draft(sample: u32, mode: i32) -> i32;
+    }
+    let mode = crate::view::MODES.iter().position(|m| m.0 == "ru-en")?;
+    let mut back = Some(crate::surfaces::Reverse::start(root, mode, false)?);
+    let mut router = crate::language::Router::default();
+    for (sample, file) in [(0, "command-draft.bmp"), (1, "command-id.bmp")] {
+        loop {
+            match unsafe { st_check_command_draft(sample, mode as i32) } {
+                1 => break,
+                0 if since.elapsed() < Duration::from_secs(180) && back.is_some() => {
+                    crate::surfaces::tick(Page::Cp1251, mode, None, root, &mut back, &mut router);
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+                err => {
+                    let _ = std::fs::write(root.join("status.txt"), format!("Command draft {sample} check {err}"));
+                    return None;
+                }
+            }
+        }
+        check_menu_locale(root, hwnd, 56, file)?;
+    }
+    drop(back);
     for (id, file) in [
         (1, "preview.bmp"),
         (2, "menu.bmp"),

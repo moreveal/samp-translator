@@ -238,6 +238,11 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     }
     if (check == 4 && (!result || !testEditClick(window)))
         return check ? -__LINE__ : 0;
+    if (check == 56) {
+        const bool full = hint.state == 2 && hint.text == testedCommand && !IsRectEmpty(&editButton);
+        hint = {};
+        if (!full) return -__LINE__;
+    }
     if ((tip || switches) && !result) {
         capture(d, image);
         return -__LINE__;

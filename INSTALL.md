@@ -23,7 +23,8 @@ Choose **On this PC** to use Firefox Translations. The Russian-to-English pack u
 ## In game
 
 - Use the eye icon in the header to control whether hovering over a line shows its original text. The translator leaves chat history intact.
-- With outgoing translation enabled, an installed local model previews your text as you type. If you use an online service, **Enter** requests the final translation and sends it. It may differ from the preview. **Alt + Enter** sends exactly what you typed. Slash commands pass through unchanged.
+- With outgoing translation enabled, an installed local model previews your text as you type. If you use an online service, **Enter** requests the final translation and sends it. It may differ from the preview. **Alt + Enter** sends exactly what you typed.
+- Check the full command draft before sending. The slash and first word stay unchanged. Following text can be translated, including server parameters. Use the arrow to edit the line. Turn off outgoing translation before entering sensitive information in chat.
 - Click the up arrow to request the final translation for editing. Press **Enter** to send your edits without translating them again. Both actions work without a local preview.
 - Enable dialog replies separately. Password fields are excluded. Use Enter if another plugin handles the confirmation button.
 - Server limits still apply. Confirm each part of a long outgoing message separately. The mod avoids replacing unsupported characters with question marks.

@@ -211,12 +211,22 @@ extern "C" int st_check_editor() {
     if (phase == 3)
         return checkRoom(*f);
     if (!phase) {
-        // A registered command handler carries no trusted argument schema.
+        // The entire command remains native in a dialog. Chat uses just the
+        // first word and separators as a literal prefix.
         for (auto line : {"/me waves", " /do open", "/sms 152 hello", "/sms hello 152",
                           "\t/login secret", "/sms", "/do /me", "/me 152 waves"})
             if (!command(line))
                 return -__LINE__;
         if (command("Use /sms here"))
+            return -__LINE__;
+        for (auto line : {"/login private", " /REGISTER private", "/do", "/do  ", "/pay 7 200",
+                          "/say /another", "/   hello", "/test\nbad"})
+            if (draftBody(line, false) != std::string::npos) return -__LINE__;
+        if (draftBody("/do Andrew was ...", true) != std::string::npos ||
+            draftBody("/do Andrew was ...", false) != 4 ||
+            draftBody("  /MiXeD   152 hello", false) != 11 ||
+            draftBody("/任意 hello", false) != 8 ||
+            draftBody("Use /sms here", false) != 0)
             return -__LINE__;
         owner[0x14e0] = 1;
         memcpy(owner + 8, &box, 4);
@@ -338,6 +348,33 @@ extern "C" int st_check_editor() {
         return -__LINE__;
     if (!field.set(english) || field.value() != english)
         return -__LINE__;
+    // A server command must reach the native dispatcher as one complete
+    // line even when an ordinary chat RPC observer is active.
+    const auto previousRpc = rpcOriginal;
+    rpcOriginal = reinterpret_cast<Rpc>(captureReply);
+    auto prepareCommand = [&] {
+        clear();
+        draft.field = field;
+        draft.mode = russian.mode;
+        draft.page = russian.page;
+        draft.source = "/Xcmd   152 Hello";
+        draft.body = draftBody(draft.source, false);
+        draft.translated = "/Xcmd   152 Привет";
+        draft.state = DraftState::Ready;
+        return field.set(draft.source);
+    };
+    if (!prepareCommand()) return -__LINE__;
+    draft.translated = "/other  152 Привет";
+    submit(field, russian, field.value());
+    if (calls != 10 || !prepareCommand()) return -__LINE__;
+    draft.translated = "/Xcmd   " + std::string(121, 'a');
+    submit(field, russian, field.value());
+    if (calls != 10 || draft.error != -3 || field.value() != draft.source || !prepareCommand())
+        return -__LINE__;
+    if (!routeEnter(russian, field, false) || calls != 11 || captured != "/Xcmd   152 Привет")
+        return -__LINE__;
+    rpcOriginal = previousRpc;
+    if (!field.set(english)) return -__LINE__;
     fixtureSet = nullptr;
     settingsVisible.store(previousMenu);
     process = saved;
@@ -358,16 +395,16 @@ extern "C" int st_check_editor() {
     dialog[48] = 0;
     replyFrame.flags = 256;
     submitOriginal(reply, replyFrame, value);
-    ok = ok && calls == 10;
+    ok = ok && calls == 11;
     replyFrame.flags = 512;
     submitOriginal(reply, replyFrame, value);
-    ok = ok && calls == 11 && buttonSeen == 1 && captured == value && !submitting;
+    ok = ok && calls == 12 && buttonSeen == 1 && captured == value && !submitting;
     draft.field = reply;
     draft.source = value;
     draft.state = DraftState::Ready;
     draft.translated = testedTranslation;
     submit(reply, replyFrame, value);
-    ok = ok && calls == 12 && buttonSeen == 1 && captured == testedTranslation && !submitting;
+    ok = ok && calls == 13 && buttonSeen == 1 && captured == testedTranslation && !submitting;
     // Historical German-language regression. No translation request or
     // simulated submit may consume the client's /phone command or INPUT.
     Frame german{};
@@ -383,7 +420,7 @@ extern "C" int st_check_editor() {
         auto original = reply.value();
         ok = ok && !original.empty() && !routeEnter(german, reply, false) &&
              !routeEnter(german, field, false) && draft.state == DraftState::Idle && !submitting &&
-             calls == 12 && reply.value() == original;
+                 calls == 13 && reply.value() == original;
     }
     memcpy(edit + 0x4d, &oldText, 4);
     // The list remains owned by the client, including its selected row.
@@ -405,4 +442,63 @@ extern "C" int st_check_editor() {
     closeDialog = savedClose;
     phase = 3;
     return ok ? checkRoom(*f) : -__LINE__;
+}
+
+// Poll a real outgoing model through the room editor and capture the full
+// draft. The mock records host dispatches without a network connection.
+extern "C" int st_check_command_draft(unsigned sample, int mode) {
+    if (inputBase || sample > 1) return -__LINE__;
+    static room::Text editor;
+    Frame frame{};
+    frame.flags = 256;
+    frame.mode = mode;
+    frame.page = 0;
+    auto source = sample ? "/MiXeD   152 Where is the airport?" : "/do Andrew was ...";
+    auto prefix = sample ? "/MiXeD   " : "/do ";
+    roomValue = source;
+    editor = room::Text::view(roomValue.c_str(), unsigned(roomValue.size()));
+    room::editor = &editor;
+    room::updated = GetTickCount64();
+    room::assign = reinterpret_cast<room::Assign>(mockRoomAssign);
+    room::submit = mockRoomSend;
+    Field field{&editor, &editor, false, 1};
+    request(field, frame, field.value(), false);
+    if (draft.state == DraftState::Waiting) {
+        return draft.translated.empty() || !draft.translated.compare(0, strlen(prefix), prefix) ? 0 : -__LINE__;
+    }
+    if (draft.state != DraftState::Ready || draft.translated == source ||
+        draft.translated.compare(0, strlen(prefix), prefix) ||
+        (sample && draft.translated.find("152") == std::string::npos))
+        return -__LINE__;
+    testedCommandSource = source;
+    testedCommand = draft.translated;
+    const auto before = roomSends;
+    dispatchRoom(&frame, field, 1, false);
+    if (roomSends != before + 1 || roomSent != testedCommand || roomRoute != 1) return -__LINE__;
+    mockRoomAssign(&editor, nullptr, source, unsigned(strlen(source)));
+    room::editor = &editor;
+    room::updated = GetTickCount64();
+    dispatchRoom(&frame, field, 0, true);
+    if (roomSends != before + 2 || roomSent != source || roomRoute != 0) return -__LINE__;
+    // Simulate the room accepting the full arrow edit, then a manual change.
+    room::editor = &editor;
+    room::updated = GetTickCount64();
+    draft.field = field;
+    draft.mode = mode;
+    draft.state = DraftState::Ready;
+    draft.source = room::expected = source;
+    draft.body = strlen(prefix);
+    draft.translated = room::edit = testedCommand;
+    room::editAttempted = true;
+    room::editEpoch = draft.epoch;
+    mockRoomAssign(&editor, nullptr, testedCommand.data(), unsigned(testedCommand.size()));
+    room::finishEdit(&editor);
+    if (draft.state != DraftState::UseField || field.value() != testedCommand) return -__LINE__;
+    auto edited = testedCommand + " 42";
+    mockRoomAssign(&editor, nullptr, edited.data(), unsigned(edited.size()));
+    dispatchRoom(&frame, field, 1, false);
+    if (roomSends != before + 3 || roomSent != edited || roomRoute != 1) return -__LINE__;
+    room::submit = nullptr;
+    room::assign = nullptr;
+    return 1;
 }

@@ -10,6 +10,7 @@ extern "C" bool outgoing_preview(const char *, unsigned, bool);
 extern "C" bool outgoing_route(const char *, unsigned, bool);
 extern "C" int outgoing_result(char *, unsigned);
 extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr);
+extern "C" int encode_command_draft(unsigned, const char *, unsigned, unsigned, char *);
 #include "room.inl"
 #include "../display/world_text.inl"
 namespace {
@@ -32,6 +33,23 @@ template <class T> T get(void *p, int n) {
 // The standalone editor stores its own writable UTF-16 buffer. A live
 // client always uses the native setter and caret routines.
 bool (*fixtureSet)(void *, const std::string &) = nullptr;
+// Check common credential verbs before copying a chat line. Custom server
+// commands have no general way to indicate that their arguments are secret.
+template<class Char> bool credentialEntry(const Char *s, size_t limit) {
+    size_t i = 0;
+    while (i < limit && (s[i] == ' ' || s[i] == '\t')) ++i;
+    if (i == limit || s[i] != '/') return false;
+    char name[24]{};
+    size_t n = 0;
+    for (++i; i < limit && s[i] && s[i] != ' ' && s[i] != '\t'; ++i) {
+        if (n + 1 == sizeof(name) || unsigned(s[i]) >= 128) return false;
+        name[n++] = char(s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i]);
+    }
+    for (auto privateVerb : {"login", "log", "register", "reg", "password", "pass", "changepass",
+                             "changepassword", "setpassword", "auth", "pin", "2fa"})
+        if (!strcmp(name, privateVerb)) return true;
+    return false;
+}
 struct Field {
     void *owner = nullptr;
     void *edit = nullptr;
@@ -52,12 +70,13 @@ struct Field {
             return {};
         if (hosted()) {
             auto text = room::editor;
-            if (!room::ready() || text != edit || !text->valid())
+            if (!room::ready() || text != edit || !text->valid() ||
+                credentialEntry(text->data(), text->length))
                 return {};
             return {text->data(), text->length};
         }
         const auto s = get<const wchar_t *>(edit, 0x4d);
-        if (!s)
+        if (!s || (!dialog && credentialEntry(s, 1024)))
             return {};
         int n = int(wcsnlen_s(s, 1025));
         if (n <= 0 || n > 1024)
@@ -115,6 +134,7 @@ struct Draft {
     unsigned epoch = translation_epoch();
     Field field;
     std::string source, translated;
+    size_t body = 0;
     int mode = 0, page = 0;
     DraftState state = DraftState::Idle;
     ULONGLONG started = 0, enterUntil = 0;
@@ -139,6 +159,23 @@ bool nativeInput(const std::string &value) {
     // zeros and padding even when the reverse model is unavailable.
     return command(value) || value.find_first_not_of(" 0123456789") == std::string::npos;
 }
+// Chat has one structural boundary. Everything from the slash through the
+// first word and its separators is owned by the editor. Do not interpret
+// IDs, names or argument positions. Dialog replies keep their existing rules.
+size_t draftBody(const std::string &value, bool dialog) {
+    constexpr auto skip = std::string::npos;
+    if (!command(value)) return value.find_first_not_of(" 0123456789") == skip ? skip : 0;
+    if (dialog || value.find_first_of("\t\r\n") != skip ||
+        credentialEntry(value.data(), value.size())) return skip;
+    auto slash = value.find_first_not_of(' ');
+    if (slash == skip) return skip;
+    auto end = value.find(' ', slash);
+    if (end == skip || end == slash + 1) return skip;
+    auto body = value.find_first_not_of(' ', end);
+    if (body == skip || value[body] == '/' ||
+        value.find_first_not_of(" 0123456789", body) == skip) return skip;
+    return body;
+}
 // Only the original UI submit routine sees these bytes, once, on its own thread.
 struct Submit {
     void *edit;
@@ -159,20 +196,27 @@ const char *__fastcall getText(void *edit, void *) {
 #include "outgoing_rpc.inl"
 void request(const Field &field, const Frame &f, const std::string &value, bool enter, bool edit = false) {
     cancelPendingReply();
+    const auto body = draftBody(value, field.dialog);
+    if (body == std::string::npos) {
+        clear();
+        return;
+    }
     auto now = GetTickCount64();
     if (draft.epoch != translation_epoch() || !(draft.field == field) || draft.page != f.page || draft.mode != f.mode) {
         clear();
     }
     if (draft.state != DraftState::UseField && (draft.source != value || draft.state == DraftState::Idle)) {
         std::string keep;
-        if (!draft.source.empty() && (value.find(draft.source) == 0 || draft.source.find(value) == 0 ||
-                                      (value.size() >= 4 && value.compare(0, 4, draft.source, 0, 4) == 0)))
+        if (body == draft.body && !draft.source.empty() &&
+            (value.find(draft.source) == 0 || draft.source.find(value) == 0 ||
+             (!body && value.size() >= 4 && value.compare(0, 4, draft.source, 0, 4) == 0)))
             keep = draft.translated;
         clear();
         draft.translated = std::move(keep);
         draft.epoch = translation_epoch();
         draft.field = field;
         draft.source = value;
+        draft.body = body;
         draft.started = now;
         draft.state = DraftState::Waiting;
         draft.page = f.page;
@@ -205,19 +249,19 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
     }
     if (!draft.queued && (draft.finalRequested || enter || now - draft.started >= (value.back() == ' ' ? 0 : 65))) {
         auto enqueue = draft.finalRequested ? outgoing_route : outgoing_preview;
-        draft.queued = enqueue(value.data(), unsigned(value.size()), field.dialog);
+        draft.queued = enqueue(value.data() + body, unsigned(value.size() - body), field.dialog);
     }
     if (draft.queued) {
         char text[4096]{};
         const auto result = static_cast<DraftResult>(outgoing_result(text, sizeof text));
         if (result == DraftResult::Preview) {
             // A partial hypothesis is display-only, never eligible for Enter.
-            if (draft.receiving || strlen(text) >= draft.translated.size()) {
+            if (draft.receiving || body + strlen(text) >= draft.translated.size()) {
                 draft.receiving = true;
-                draft.translated = text;
+                draft.translated = value.substr(0, body) + text;
             }
         } else if (result != DraftResult::Pending) {
-            draft.translated = text;
+            draft.translated = *text ? value.substr(0, body) + text : std::string{};
             // Without an installed preview model, keep both explicit actions available.
             draft.state = result == DraftResult::Final || (!draft.finalRequested && online_outgoing(field.dialog))
                               ? DraftState::Ready : DraftState::Failed;
@@ -241,9 +285,23 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
     Submit sub{field.edit};
     char rest[4096]{};
     char first[513]{};
-    int n = encode_draft(f.page, text.data(), unsigned(text.size()), sub.bytes, rest, field.dialog, first);
+    const bool isCommand = draft.body != 0 && draft.state == DraftState::Ready;
+    int n;
+    if (isCommand) {
+        if (field.dialog || !(draft.field == field) || draft.source != value ||
+            field.value() != value || draft.body != draftBody(value, false) ||
+            text.compare(0, draft.body, value, 0, draft.body) != 0) {
+            clear();
+            return;
+        }
+        n = encode_command_draft(f.page, text.data(), unsigned(text.size()), unsigned(draft.body), sub.bytes);
+        if (n > 0 && text.size() < sizeof(first)) memcpy(first, text.c_str(), text.size() + 1);
+        else if (n > 0) n = -3;
+    } else {
+        n = encode_draft(f.page, text.data(), unsigned(text.size()), sub.bytes, rest, field.dialog, first);
+    }
     ChatSend receipt{draft.epoch};
-    if (!field.dialog && n > 0) {
+    if (!field.dialog && !isCommand && n > 0) {
         receipt.text = first;
         if (!rest[0] && draft.state == DraftState::Ready)
             receipt.original = value;
@@ -254,7 +312,7 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
             return;
         // The room owns its encoding and route. Never issue a second send
         // or silently truncate text that exceeds the client's field limit.
-        if (n <= 0 || rest[0] || command(text)) {
+        if (n <= 0 || rest[0] || (!isCommand && command(text))) {
             draft.error = n < 0 ? n : -1;
             draft.errorValue = value;
             draft.enterUntil = 0;
@@ -275,7 +333,9 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
         chat_event(1u << 30);
         return;
     }
-    if (rpcOriginal && n > 0) {
+    // Let the client's own command dispatcher choose local handling or a
+    // server command. The chat RPC carries ordinary messages only.
+    if (!isCommand && rpcOriginal && n > 0) {
         sub.packet = true;
         sub.dialog = field.dialog;
         sub.id = field.id;
@@ -341,8 +401,12 @@ bool routeEnter(const Frame &f, const Field &field, bool original, bool repeat =
     if (!f.mode || (f.flags & 16) || !field.edit)
         return false;
     const auto value = field.value();
-    if (nativeInput(value))
+    if (draftBody(value, field.dialog) == std::string::npos ||
+        (command(value) && (original || (draft.state == DraftState::UseField && draft.field == field &&
+            draft.epoch == translation_epoch() && draft.mode == f.mode && draft.page == f.page)))) {
+        clear();
         return false;
+    }
     if (!repeat) {
         if (original)
             submitOriginal(field, f, value);
@@ -945,11 +1009,13 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
         return;
     }
     auto value = field.value();
-    if (nativeInput(value) && !(draft.state == DraftState::UseField && draft.field == field && value.empty())) {
+    const bool editing = draft.state == DraftState::UseField && draft.field == field &&
+                         draft.epoch == translation_epoch() && draft.mode == f.mode && draft.page == f.page;
+    if (draftBody(value, field.dialog) == std::string::npos && !(editing && value.empty())) {
         clear();
         return;
     }
-    request(field, f, value, false);
+    if (!editing) request(field, f, value, false);
     auto now = GetTickCount64();
     if (draft.editWhenReady && draft.state == DraftState::Ready) {
         draft.editWhenReady = false;

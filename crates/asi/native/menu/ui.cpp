@@ -1071,7 +1071,9 @@ void draftBar(float scaleX, float scaleY, float scale) {
     if (room)
         width = std::min(width, room);
     auto msg =
-        hint.state == -2
+        hint.state == -3 ? tr("Команда не помещается. Сократите текст.", "Command too long. Shorten the text.",
+                              "Команда не вміщується. Скоротіть текст.", "命令过长，请缩短文本。")
+        : hint.state == -2
             ? tr("Ответ слишком длинный для этого диалога", "Reply does not fit", "Відповідь не вміщується", "回复超出长度限制")
         : hint.state < 0 ? tr("Не удалось перевести", "Translation unavailable", "Не вдалося перекласти", "翻译不可用")
         : hint.state == 2 && hint.text.empty() ? tr("Enter — перевести и отправить", "Enter to translate and send", "Enter — перекласти й надіслати", "按 Enter 翻译并发送")
@@ -1688,16 +1690,18 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.DeltaTime = screenTip || unavailableTip || checkResume ? .1f : 1.f / 60.f;
     previewAnimation = check != 0;
     NewFrame();
-    if (check == 4 || check == 5) {
+    if (check == 4 || check == 5 || check == 56) {
         menu = false;
         hit = nullptr;
         auto d = GetBackgroundDrawList();
         d->AddRectFilled({41, 136}, {465, 164}, IM_COL32(0, 0, 0, 170), 2);
-        d->AddText({49, 141}, IM_COL32_WHITE, "Где можно арендовать машину?");
+        d->AddText({49, 141}, IM_COL32_WHITE,
+                   check == 56 ? testedCommandSource.c_str() : "Где можно арендовать машину?");
         hint = {
-            check == 4 ? testedTranslation : "", check == 4 ? 2 : 1, 41, 169, 424, GetTickCount64() - 380};
+            check == 56 ? testedCommand : check == 4 ? testedTranslation : "",
+            check == 5 ? 1 : 2, 41, 169, 424, GetTickCount64() - 380};
     }
-    if (check == 4) {
+    if (check == 4 || check == 56) {
         for (auto &word : live.words)
             word.born = GetTickCount64() - 300;
     }

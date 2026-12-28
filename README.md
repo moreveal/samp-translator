@@ -102,7 +102,9 @@ The game, ASI loader and models are separate downloads. Local translation runs w
 | Edit the translation | Click **↑** beside the completed draft, edit the text and press **Enter** |
 | Send the field unchanged | Press **Alt + Enter** |
 
-Chat, dialogs, speech bubbles and 3D labels translate in place. The original stays visible while you wait. You can enable dialog replies separately. Password fields are excluded and slash commands pass through unchanged.
+Chat, dialogs, speech bubbles and 3D labels translate in place. The original stays visible while you wait. You can enable dialog replies separately. Password fields are excluded.
+
+With outgoing chat translation on, the draft shows the **full command**. The first word, including the slash, stays exactly as typed. The rest goes through normal translation. Check the draft before sending, especially if the server expects specific parameters. Use the arrow to edit it or **Alt + Enter** to send the original. Turn off outgoing translation before entering sensitive information in chat.
 
 If **Enable translation** is visible, translation is paused for every feature. Individual switches keep their settings. Click a feature name or switch to change it. Hover a dimmed feature to see why it is unavailable.
 

@@ -160,6 +160,73 @@ unsafe extern "C" fn decode_reply(page: u32, raw: *const u8, len: u32, out: *mut
     value.len() as u32
 }
 
+/// The editor has already compared the prefix to the current authored line.
+/// A command must fit a single submit, including the verb and all separators.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn encode_command_draft(
+    page: u32,
+    raw: *const u8,
+    len: u32,
+    body: u32,
+    bytes: *mut u8,
+) -> i32 {
+    if raw.is_null() || bytes.is_null() || len > 512 || body == 0 || body >= len {
+        return -1;
+    }
+    let Some(&(page, _)) = crate::view::PAGES.get(page as usize) else { return -1 };
+    let Ok(value) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(raw, len as usize) })
+    else { return -1 };
+    let Some((prefix, text)) = value.split_at_checked(body as usize) else { return -1 };
+    let verb = prefix.trim_matches(' ');
+    if !prefix.ends_with(' ') || !verb.starts_with('/') || verb.len() < 2
+        || verb.chars().any(|c| c.is_whitespace() || c.is_control())
+        || text.trim().is_empty() || page.encode_chat(text, 512).is_err()
+    {
+        return -1;
+    }
+    let encoded = match page.encode_display(value, 128) {
+        Ok(bytes) => bytes,
+        Err(samp_text::Error::TooLong) => return -3,
+        Err(_) => return -1,
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(encoded.as_ptr(), bytes, encoded.len());
+        *bytes.add(encoded.len()) = 0;
+    }
+    encoded.len() as i32
+}
+
+#[test]
+fn command_draft_keeps_the_prefix_inside_the_wire_limit() {
+    let mut buffer = [0xac; 130];
+    let mut encode = |page, value: &str, body| {
+        buffer.fill(0xac);
+        let n = unsafe {
+            encode_command_draft(page, value.as_ptr(), value.len() as u32, body, buffer.as_mut_ptr())
+        };
+        if n > 0 {
+            assert_eq!(buffer[n as usize], 0);
+            assert_eq!(buffer[n as usize + 1], 0xac);
+            let decoded = crate::view::PAGES[page as usize].0.decode(&buffer[..n as usize]).unwrap();
+            assert_eq!(decoded, value);
+        } else {
+            assert!(buffer.iter().all(|&b| b == 0xac));
+        }
+        n
+    };
+    assert_eq!(encode(0, " /MiX  152 Привет", 7), 17);
+    assert_eq!(encode(0, &format!("/do {}", "я".repeat(124)), 4), 128);
+    assert_eq!(encode(0, &format!("/do {}", "я".repeat(125)), 4), -3);
+    assert_eq!(encode(3, &format!("/do {}", "я".repeat(62)), 4), 128);
+    assert_eq!(encode(3, &format!("/do {}", "я".repeat(63)), 4), -3);
+    for (line, body) in [
+        ("chat /pay", 5), ("/pay /other", 5), ("/cmd x\nnext", 5),
+        ("/cmd ", 5), ("/a b text", 5), ("/cmd text", 3), ("/字 text", 2),
+    ] {
+        assert_eq!(encode(3, line, body), -1);
+    }
+}
+
 /// One native submit consumes only the first part. The rest stays editable.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn encode_draft(

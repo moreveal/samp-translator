@@ -39,6 +39,10 @@ Discovery costs a startup scan. It avoids per-frame searches and does not requir
 
 ## Outgoing text
 
+For outgoing chat, the editor separates the literal slash word and its surrounding spaces from the text. A draft revision covers the entire original line. Only the body goes to the ordinary translation path. Both live previews and final results include the original prefix. The arrow transfers the complete line. The editor checks the prefix again against the current input before submission. The client handles routing through its own command dispatcher. A translated command that exceeds 128 encoded bytes stays in the editor without splitting.
+
+The adapter has no argument schema for custom commands. It excludes password dialogs and checks common authentication verbs before copying chat arguments. Other free-form command text may include server parameters. Check the preview and use the original when a parameter must stay literal. Never rely on a command name to identify every server's private fields.
+
 1. The C++ editor observes the active field and queues a preview or a final request. Online generation is reserved for an explicit send or edit action.
 2. The ASI captures the request revision together with the text, path and outgoing epoch. The reverse service runs the text through the pipeline.
 3. Before publishing, the ASI checks that the revision, epoch and text still match. The editor displays partial results and uses a current final result for a translated submit. Alt + Enter uses the current field.

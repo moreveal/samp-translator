@@ -20,6 +20,7 @@ void afterChat();
 bool testDraft();
 
 inline std::string testedTranslation;
+inline std::string testedCommandSource, testedCommand;
 
 void bindChatKeys(HWND);
 
