@@ -108,11 +108,19 @@ int previewMaterials(IDirect3DDevice9 *device) {
     auto select = [&](unsigned epoch = 1) { return cache.select(sign.data.data(), background, epoch); };
     auto createTexture = reinterpret_cast<material_text::Create>(create);
     auto pending = [](const char *, unsigned, char *, unsigned, unsigned) -> unsigned { return 0; };
+    material_text::PresentCadence cadence;
+    if (!cadence.usePool(99))
+        return -__LINE__;
     if (select() || cache.select(sign.data.data(), scene.original, 1))
         return -__LINE__;
+    cadence.record(100);
     cache.pump(1, &scene, createTexture, pending);
     if (select() || scene.creations || !scene.row(24, L"Waiting for translation", scene.original))
         return -__LINE__;
+    // The answer arrives on a later presentation without another construction pass.
+    if (cadence.usePool(116) || !cadence.usePool(350))
+        return -__LINE__;
+    cadence.record(116);
     cache.pump(1, &scene, createTexture, answer);
     auto ready = select();
     if (!ready || ready == scene.original || !scene.row(108, L"Translation ready", ready) ||

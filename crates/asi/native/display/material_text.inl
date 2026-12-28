@@ -17,6 +17,7 @@ using Create = Texture *(__thiscall *)(void *, const char *, const char *, Byte,
 using Translate = unsigned(__cdecl *)(const char *, unsigned, char *, unsigned, unsigned);
 using Method = void(__thiscall *)(void *);
 using Bind = HRESULT(WINAPI *)(void *, DWORD, Background *);
+using Present = HRESULT(WINAPI *)(IDirect3DDevice9 *, const RECT *, const RECT *, HWND, const RGNDATA *);
 constexpr unsigned maxText = 2048;
 
 struct Sign {
@@ -152,13 +153,14 @@ struct Store {
         }
     }
 
-    Texture *select(const void *object, Background *background, unsigned epoch) {
+    Texture *select(const void *object, Background *background, unsigned epoch, bool *observed = nullptr) {
         sync(epoch);
         if (!epoch) return nullptr;
         // Most binds are ordinary textures. Only copy a matching sign's
         // bytes, and never zero the entire source buffer in the hot path.
         Sign key;
         if (!snapshot(object, background, key)) return nullptr;
+        if (observed) *observed = true;
         Entry *slot = nullptr;
         for (auto &entry : entries) {
             if (entry.seen && entry.sign.same(key)) {
@@ -222,6 +224,20 @@ struct Store {
             break;
         }
         if (++frame == 0) reset();
+    }
+};
+
+struct PresentCadence {
+    ULONGLONG lastPresent = 0;
+    bool presented = false;
+
+    void record(ULONGLONG now) {
+        lastPresent = now;
+        presented = true;
+    }
+
+    bool usePool(ULONGLONG now) const {
+        return !presented || now - lastPresent >= 250;
     }
 };
 
@@ -340,15 +356,16 @@ unsigned discover(void *module, unsigned size, Layout &out) {
 Layout layout;
 Method originalPool = nullptr, originalLost = nullptr;
 Bind originalBind = nullptr;
+void *presentTarget = nullptr, *originalPresent = nullptr;
 Store store;
+PresentCadence cadence;
 std::atomic<bool> enabled{false};
 std::recursive_mutex guard;
 thread_local bool generating = false;
 
-void __fastcall build(void *pool, void *) {
-    originalPool(pool);
-    if (!enabled.load(std::memory_order_acquire) || generating) return;
-    std::lock_guard<std::recursive_mutex> lock(guard);
+// Called with guard held, outside a game scene. The native factory opens and
+// closes its own render-to-texture scene on this device.
+void pump() {
     const unsigned epoch = material_epoch();
     if (!epoch) {
         store.sync(0);
@@ -364,13 +381,39 @@ void __fastcall build(void *pool, void *) {
     generating = false;
 }
 
+HRESULT WINAPI present(IDirect3DDevice9 *device, const RECT *source, const RECT *dest,
+                       HWND window, const RGNDATA *dirty) {
+    const auto result = reinterpret_cast<Present>(originalPresent)(device, source, dest, window, dirty);
+    if (SUCCEEDED(result) && enabled.load(std::memory_order_acquire) &&
+        !generating && device == *layout.device) {
+        std::lock_guard<std::recursive_mutex> lock(guard);
+        cadence.record(GetTickCount64());
+        pump();
+    }
+    return result;
+}
+
+void __fastcall build(void *pool, void *) {
+    originalPool(pool);
+    if (!enabled.load(std::memory_order_acquire) || generating) return;
+    std::lock_guard<std::recursive_mutex> lock(guard);
+    // Some clients run the constructor only on streaming changes. Keep this
+    // path for devices that do not dispatch through the observed Present.
+    if (cadence.usePool(GetTickCount64())) pump();
+}
+
 HRESULT WINAPI bind(void *proxy, DWORD stage, Background *background) {
     if (enabled.load(std::memory_order_acquire) && background && !generating && *layout.active &&
         *layout.object && *layout.device) {
         const auto epoch = material_epoch();
         if (!epoch) return originalBind(proxy, stage, background);
         std::lock_guard<std::recursive_mutex> lock(guard);
-        auto replacement = store.select(*layout.object, background, epoch);
+        bool observed = false;
+        auto replacement = store.select(*layout.object, background, epoch, &observed);
+        if (observed && !presentTarget) {
+            presentTarget = (*reinterpret_cast<void ***>(*layout.device))[17];
+            room_attach(presentTarget, reinterpret_cast<void *>(present), &originalPresent);
+        }
         // Dispatch only the verified text branch; do not write through an
         // object pointer or change any other binding on this device.
         if (replacement && epoch == material_epoch()) {
@@ -388,6 +431,7 @@ void __fastcall lost(void *manager, void *) {
     {
         std::lock_guard<std::recursive_mutex> lock(guard);
         store.reset();
+        cadence = {};
     }
     if (enabled.load(std::memory_order_acquire)) material_event(2);
     originalLost(manager);
