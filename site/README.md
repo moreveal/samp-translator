@@ -1,4 +1,4 @@
-# SAMP Translator 2.1 site
+# SAMP Translator 2.2 site
 
 From the repository root, use Node.js 24 and run
 

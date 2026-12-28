@@ -2,14 +2,14 @@
 
 **English** · [Русский](README.ru.md)
 
-# SAMP Translator 2.1
+# SAMP Translator 2.2
 
 **Read chat in your language. Preview your reply right below the chat box.**
 
 Choose a translation service, connect your own OpenAI-compatible API<br>
 or translate offline on your CPU.
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.1.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.1-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.1"></a>&nbsp; <a href="#getting-started"><img src="https://img.shields.io/badge/Quick%20start-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Quick start"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.2.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.2-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.2"></a>&nbsp; <a href="#getting-started"><img src="https://img.shields.io/badge/Quick%20start-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Quick start"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
 
 [Online & API](#online-and-api) · [Translation modes](#translation-modes) · [Controls](#controls) · [Compatibility](#compatibility)
 
@@ -81,6 +81,8 @@ Remote endpoints require HTTPS. The refresh icon checks whether the server respo
 | --- | --- | --- |
 | **Online · API** | You already have a favorite model or translation service | A service connection. Some providers require a key |
 | **CPU · Firefox Translations** | You want to translate offline after setup | About 31 MiB for RU → EN. Replies may need a second language pack |
+
+With a Chat Completions service, the plugin keeps successful translations and retries only missing or invalid fragments. If the service limits requests, queued messages wait until the pause ends. Retries may count toward your API usage.
 
 If the service is unavailable, local fallback tries an installed model. If translation fails, the original stays visible and your draft stays unsent.
 
