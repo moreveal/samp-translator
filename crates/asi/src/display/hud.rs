@@ -2,7 +2,8 @@
 //! animation and clock. Measure and draw through the same active font callback.
 use crate::{
     client::copy,
-    gta::{calls, replacement},
+    compat::{calls, matches},
+    gta::replacement,
     surfaces::display_epoch,
 };
 use minhook::MinHook;
@@ -276,10 +277,10 @@ fn font_path(
 // queue record. Never claim a HUD slot based on rendered text alone.
 fn source_slot(base: usize, p: crate::profiles::Screen) -> Option<usize> {
     let slot = usize::from_le_bytes(copy(base + p.args + 8)?);
-    (copy::<3>(base + p.show)? == [0x55, 0x8b, 0xec]
-        && copy::<8>(base + p.args)? == [0xff, 0x75, 0x10, 0xff, 0x75, 0x0c, 0xff, 0x35]
-        && copy::<7>(base + p.args + 12)? == [0xb8, 0xb0, 0xf2, 0x69, 0, 0xff, 0xd0]
-        && copy::<3>(base + p.args + 23)? == [0xc2, 0x0c, 0]
+    (matches(base + p.show, &[0x55, 0x8b, 0xec])
+        && matches(base + p.args, &[0xff, 0x75, 0x10, 0xff, 0x75, 0x0c, 0xff, 0x35])
+        && matches(base + p.args + 12, &[0xb8, 0xb0, 0xf2, 0x69, 0, 0xff, 0xd0])
+        && matches(base + p.args + 23, &[0xc2, 0x0c, 0])
         && slot == base + p.slot)
         .then_some(slot)
 }

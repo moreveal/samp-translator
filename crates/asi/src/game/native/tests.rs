@@ -48,7 +48,10 @@ fn editor_preserves_ansi_and_unicode_characters() {
 
 #[test]
 fn screen_text_switch_is_independent_and_defaults_on() {
-    for flags in 0..1024 {
+    let screen_text_enabled = |active: bool, flags, available| {
+        Features(available).select(usize::from(active), flags).enabled & SCREEN_TEXT_OFF != 0
+    };
+    for flags in (0..1024).filter(|n| n & compat::PAUSED == 0) {
         assert!(screen_text_enabled(true, flags, SCREEN_TEXT_OFF));
         assert!(!screen_text_enabled(true, flags | SCREEN_TEXT_OFF, SCREEN_TEXT_OFF));
         assert!(!screen_text_enabled(false, flags, SCREEN_TEXT_OFF));
@@ -82,6 +85,46 @@ fn independent_features() {
     }
 }
 #[test]
+fn unavailable_world_switches_do_not_erase_player_choices() {
+    for saved in [0, 4, 8, 12, 12 | OBJECT_TEXT] {
+        let current = Features(1).save(saved, 1 | 16);
+        assert_eq!(current, saved | 1 | 16);
+        assert_eq!(Features(1 | 12 | OBJECT_TEXT).save(current, 1), 1);
+    }
+}
+
+#[test]
+fn room_and_world_activation() {
+    let Some(path) = std::env::var_os("SAMP_TEST_ROOM") else { return };
+    // Test production enumeration and attachment in a disposable process.
+    // No DLL initialization or host code runs. Only this process retains
+    // the callbacks, so concurrent fixture cases cannot change its results.
+    const CHILD: &str = "SAMP_TEST_INERT_ACTIVATION";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::tests::room_and_world_activation", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("room=0x1f world=0xc"),
+            "{log}\n{}", String::from_utf8_lossy(&output.stderr));
+        println!("{}", log.lines().find(|line| line.contains("room=0x1f world=0xc")).unwrap());
+        return;
+    }
+    let name: Vec<_> = path.encode_wide().chain([0]).collect();
+    unsafe {
+        let image = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
+        assert!(!image.is_null());
+        let start = std::time::Instant::now();
+        let (mut world, mut reason) = (0, 0);
+        let room = renderer_start(&mut world, &mut reason);
+        println!("room={room:#x} world={world:#x} reason={reason} time={:?}", start.elapsed());
+        assert_eq!((room,world,reason), (31,12,0));
+    }
+}
+
+#[test]
 fn room_profile() {
     let Some(path) = std::env::var_os("SAMP_TEST_ROOM") else {
         return;
@@ -93,6 +136,11 @@ fn room_profile() {
     unsafe {
         let image = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
         assert!(!image.is_null());
+        let world = crate::world::tests::layout(image);
+        for &site in &[world[0], world[2]] {
+            MinHook::create_hook(site as *mut c_void, st_callback(0)).unwrap();
+            MinHook::remove_hook(site as *mut c_void).unwrap();
+        }
         let mut sites = [null_mut(); 9];
         assert_eq!(room_layout(image, sites.as_mut_ptr()), 511);
         for index in [0, 2, 3, 5, 7] {
@@ -126,6 +174,7 @@ fn room_profile() {
             room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()),
             511
         );
+        crate::world::tests::check_copy(&mut copy);
         for (index, &site) in sites.iter().enumerate() {
             let pos = site as usize - image as usize;
             copy[pos] ^= 1;
@@ -135,9 +184,76 @@ fn room_profile() {
             );
             copy[pos] ^= 1;
         }
+        // A different register for the vector begin can defeat the direct
+        // row check. The verified virtual pair and the matching inline font
+        // still identify the row. The same change without a vtable fails.
+        let draw = sites[0] as usize - image as usize;
+        if copy[draw + 10..draw + 13] == [0x8b, 0x46, 0x48] {
+            copy[draw + 11] ^= 8;
+            assert_eq!(room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()), 510);
+            for i in 0..(u32_at(pe + 4) >> 16) {
+                let header = section_table + i * 40;
+                if u32_at(header + 36) & 0xe0000000 != 0x40000000 { continue; }
+                let start = u32_at(header + 12);
+                let len = u32_at(header + 8).min(u32_at(header + 16));
+                let offset = u32_at(header + 20);
+                copy[start..start + len].copy_from_slice(&file[offset..offset + len]);
+            }
+            assert_eq!(room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()), 511);
+            assert_eq!(second[0] as usize - copy.as_ptr() as usize, draw);
+        }
         FreeLibrary(image);
     }
 }
+
+#[test]
+fn previous_room_image() {
+    let Some(path) = std::env::var_os("SAMP_TEST_ROOM_MAPPED") else { return };
+    let mut image = std::fs::read(path).unwrap();
+    let pe = u32::from_le_bytes(image[60..64].try_into().unwrap()) as usize;
+    let size = u32::from_le_bytes(image[pe+80..pe+84].try_into().unwrap()) as usize;
+    assert!(size <= 64 * 1024 * 1024 && size >= image.len());
+    image.resize(size, 0);
+    unsafe extern "C" {
+        fn room_layout(module: HMODULE, sites: *mut *mut c_void) -> u32;
+    }
+    let mut sites = [null_mut(); 9];
+    assert_eq!(unsafe { room_layout(image.as_mut_ptr().cast(), sites.as_mut_ptr()) }, 511);
+    crate::world::tests::check_copy(&mut image);
+}
+
+#[test]
+fn alternate_material_client() {
+    let Some(path) = std::env::var_os("SAMP_TEST_MATERIAL_CLIENT") else { return };
+    let name: Vec<_> = path.encode_wide().chain([0]).collect();
+    unsafe {
+        let image = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
+        assert!(!image.is_null());
+        check_material_sites(image, "Alternate client");
+        let p = crate::interfaces::identify(&std::fs::read(&path).unwrap()).unwrap();
+        crate::gta::check_textdraw_layout(image as usize, p.screen);
+        FreeLibrary(image);
+    }
+}
+unsafe fn check_material_sites(module: HMODULE, id: &str) {
+    unsafe extern "C" {
+        fn material_text_discover(module: HMODULE, size: u32, sites: *mut *mut c_void) -> u32;
+    }
+    let mut sites = [null_mut(); 3];
+    unsafe {
+        assert_ne!(material_text_discover(module, 128, sites.as_mut_ptr()), 1);
+        assert_eq!(material_text_discover(module, 0, sites.as_mut_ptr()), 1, "{id}");
+        for (index, &site) in sites.iter().enumerate() {
+            assert!(!site.is_null());
+            assert!(!sites[..index].contains(&site));
+            MinHook::create_hook(site, st_callback(0))
+                .unwrap_or_else(|e| panic!("{id} material callback {index}: {e:?}"));
+            MinHook::remove_hook(site).unwrap();
+        }
+    }
+    println!("{id} object material construction, binding and device loss verified");
+}
+
 #[test]
 fn client_layout() {
     replacement::verify_delivery();
@@ -156,6 +272,7 @@ fn client_layout() {
             // Standalone test process only. No DLL initialization or installed hooks.
             let module = LoadLibraryExW(w.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
             assert!(!module.is_null());
+            check_material_sites(module, profile.id);
             let detected = Client::open(std::path::Path::new(&path)).unwrap().profile;
             assert_eq!(detected.id, profile.id);
             assert_eq!(detected.methods, profile.methods, "{}", profile.id);
@@ -263,7 +380,7 @@ fn settings_round_trip() {
     assert_eq!(take_settings(), 0);
     for page in 0..PAGES.len() as i32 {
         for mode in 0..MODES.len() as i32 {
-            for flags in 0..2048 {
+            for flags in 0..=SETTINGS_MASK {
                 apply_settings(page, mode, flags, profile);
                 assert_eq!(
                     unpack_action(take_settings()),

@@ -64,7 +64,7 @@ pub struct Router {
     rev: u64,
 }
 impl Router {
-    pub fn invalidate_paths(&mut self, mask: u8) {
+    pub fn invalidate_paths(&mut self, mask: u16) {
         if let Some(service) = &mut self.service {
             service.invalidate_paths(mask);
         }

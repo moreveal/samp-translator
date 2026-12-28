@@ -1,7 +1,5 @@
 // Chat room presentation runs on the host UI thread. No network or log access.
-#include <cstdint>
-#include <psapi.h>
-#pragma comment(lib, "psapi.lib")
+#include "../compat.h"
 extern "C" unsigned chat_presentation(uintptr_t, const char *, unsigned, char *, unsigned, unsigned);
 
 extern "C" void room_original(const char *, unsigned, unsigned);
@@ -10,14 +8,6 @@ extern "C" void room_span(const char *text, unsigned length, unsigned color) {
     roomHover.item.source.emplace_back(color, std::string(text, length));
 }
 namespace room {
-struct Method {
-    unsigned length;
-    uint64_t digest;
-    unsigned relocations[64];
-};
-constexpr Method methods[] = {
-#include "../display/chat_layout.inl"
-};
 template <unsigned Count> struct Sites {
     void *entry[Count]{};
     unsigned ambiguous = 0;
@@ -30,61 +20,8 @@ template <unsigned Count> struct Sites {
     }
 };
 using Layout = Sites<9>;
-bool matches(const unsigned char *code, const Method &method) {
-    auto next = std::begin(method.relocations);
-    uint64_t digest = 14695981039346656037ULL;
-    for (unsigned i = 0; i < method.length; ++i) {
-        if (next != std::end(method.relocations) && i == *next) {
-            for (int j = 0; j < 4; ++j)
-                digest *= 1099511628211ULL;
-            i += 3;
-            ++next;
-        } else
-            digest = (digest ^ code[i]) * 1099511628211ULL;
-    }
-    return digest == method.digest;
-}
-template <unsigned Count>
-bool findSites(HMODULE image, Sites<Count> &out, const Method (&patterns)[Count]) {
-    auto base = reinterpret_cast<unsigned char *>(image);
-    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + reinterpret_cast<IMAGE_DOS_HEADER *>(base)->e_lfanew);
-    auto section = IMAGE_FIRST_SECTION(nt);
-    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-        if (!(section->Characteristics & IMAGE_SCN_MEM_EXECUTE) ||
-            !(section->Characteristics & IMAGE_SCN_MEM_READ))
-            continue;
-        auto code = base + section->VirtualAddress;
-        unsigned size = section->Misc.VirtualSize;
-        if (size > nt->OptionalHeader.SizeOfImage ||
-            section->VirtualAddress > nt->OptionalHeader.SizeOfImage - size)
-            return false;
-        unsigned readableEnd = 0;
-        for (unsigned pos = 0; pos + 3 < size; pos += 16) {
-            if (pos >= readableEnd) {
-                MEMORY_BASIC_INFORMATION info{};
-                if (!VirtualQuery(code + pos, &info, sizeof info))
-                    break;
-                readableEnd = unsigned(static_cast<unsigned char *>(info.BaseAddress) + info.RegionSize - code);
-                if (info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) ||
-                    (info.Protect & 255) == PAGE_EXECUTE) {
-                    pos = readableEnd - 16;
-                    continue;
-                }
-            }
-            if (code[pos] != 0x55 || code[pos + 1] != 0x8b || code[pos + 2] != 0xec)
-                continue;
-            for (unsigned j = 0; j < Count; ++j) {
-                if (patterns[j].length > std::min(size, readableEnd) - pos || !matches(code + pos, patterns[j]))
-                    continue;
-                if (out.entry[j])
-                    out.ambiguous |= 1u << j;
-                out.entry[j] = code + pos;
-            }
-        }
-    }
-    return out.bits() != 0;
-}
-bool identify(HMODULE image, Layout &out) { return findSites(image, out, methods); }
+
+#include "../display/chat_layout.inl"
 struct Text {
     union { char local[16]; const char *remote; };
     unsigned length, capacity;

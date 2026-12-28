@@ -1062,36 +1062,12 @@ bool testDraft() {
 
 #include "fixture.inl"
 
-extern "C" unsigned room_start() {
-    HMODULE modules[1024]{};
-    DWORD bytes = 0;
-    if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &bytes) || bytes > sizeof(modules))
-        return 0;
-    room::Layout found;
-    HMODULE owner = nullptr;
-    for (unsigned i = 0; i < bytes / sizeof(HMODULE); ++i) {
-        HMODULE candidate{};
-        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                                reinterpret_cast<LPCWSTR>(modules[i]), &candidate))
-            continue;
-        room::Layout layout;
-        if (!room::identify(candidate, layout) ||
-            !roomCapabilities(layout.bits())) {
-            FreeLibrary(candidate);
-            continue;
-        }
-        if (owner) {
-            FreeLibrary(candidate);
-            FreeLibrary(owner);
-            return 0;
-        }
-        owner = candidate;
-        found = layout;
-    }
-    if (!owner)
-        return 0;
+static unsigned attachRoom(const compat::Candidate<room::Layout> &candidate) {
+    auto owner = candidate.module;
+    if (!owner) return 0;
+    const auto &found = candidate.layout;
     auto m = found.entry;
-    auto mask = roomCapabilities(found.bits());
+    auto mask = candidate.mask;
     unsigned active = 0;
     if (mask & 1) {
         room::drawEntry = m[0];
@@ -1126,5 +1102,29 @@ extern "C" unsigned room_start() {
     // Retain a reference while any callbacks can execute.
     if (!active && !room::widget)
         FreeLibrary(owner);
+    return active;
+}
+
+// Discover both adapters against the same snapshot before installing either.
+// A changed or missing editor must not prevent world text discovery.
+extern "C" unsigned renderer_start(unsigned *world, unsigned *failure) {
+    compat::Candidate<room::Layout> chat;
+    compat::Candidate<world_text::Path> text;
+    *failure = *world = 0;
+    if (!compat::modules([&](HMODULE image) {
+        room::Layout layout{};
+        if (!chat.ambiguous && room::identify(image, layout))
+            chat.offer(image, layout, roomCapabilities(layout.bits()));
+        if (!text.ambiguous) {
+            world_text::Path path{};
+            auto mask = world_text::resolve(image, path, *failure);
+            text.offer(image, path, mask);
+        }
+    })) {
+        *failure = 32;
+        return 0;
+    }
+    auto active = attachRoom(chat);
+    *world = attachWorld(text, failure);
     return active;
 }

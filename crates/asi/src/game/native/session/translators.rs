@@ -85,12 +85,13 @@ impl Translators {
         }
     }
 
-    pub(super) fn update_routes(&mut self, root: &Path, mode: usize) -> RouteUpdate {
+    pub(super) fn update_routes(&mut self, root: &Path, mode: usize, object_text: bool) -> RouteUpdate {
         let owners = [self.online.owner(false), self.online.owner(true)];
         let was_gpu = [
             self.gpu_active && !self.online.enabled(false),
             self.gpu_active && !self.online.enabled(true),
         ];
+        self.online.set_object_text(object_text);
         let changes = self.online.tick(root, mode);
         RouteUpdate {
             changes,

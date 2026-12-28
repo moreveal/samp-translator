@@ -47,6 +47,17 @@ Open `/commands` (dialog 12, LIST) and `/commandtable` (dialog 14, TABLIST). Bot
 
 Capture the top and bottom of both lists, the dialog IDs and response lines. Record any untranslated caption separately from any changed command or indicator.
 
+## Object text
+
+Restart the loopback fixture after updating the Pawn script. Check for **Object material ready** in the server log and **Object text adapter active** in the client's startup.log. Choose Russian → English with Windows-1251. Face north at spawn and walk around the wall panels if their back faces are visible.
+
+1. Look for the blue station panel with **24** on its own line. It already exists when the client joins. Run `/signs` to restore it and create a purple pharmacy panel for your player. A second player sees only the shared panel until they also run the command.
+2. Enable **Object text** with **3D labels** off. Check both panels for one copy of each translation, centered text, unchanged colors and the original number. Disable **Object text** while facing the panels. The originals should return immediately without a new server command. Reverse the switches to check nearby labels independently.
+3. Re-enable **Object text**. Run `/signs` followed quickly by `/signupdate` and `/signreuse`. Expect the public sign to change to the airport with **42** and the private sign to change to the hospital. Check the old and new object IDs in the server log. Record actual ID reuse separately. No late station or pharmacy translation should replace either sign.
+4. Run `/signplain`. The shared wall now has a regular tinted material. It must stay free of text through a translation toggle. The private sign should keep working. Run `/signs` to restore both signs. Move out of drawing range and back, then change resolution and return. Check for missing textures, stale translations or changes to surrounding objects.
+
+Record each client's profile, plugin hash, screenshots with translation off and on, and any adapter failure reason. DX9 case 50 uses simulated object slots and translation replies. It checks the texture cache and a device reset separately from the live client.
+
 ## Native displays and reconnect
 
 Restart the local fixture after updating the Pawn source. An existing server keeps the old commands. No spectator mode is required by [ShowMenuForPlayer](https://open.mp/docs/scripting/functions/ShowMenuForPlayer). The [GameText style reference](https://open.mp/docs/scripting/resources/gametextstyles) lists suppression for style 0 and timing exceptions for 1 and 5. It does not guarantee simultaneous display of 3 and 4.
@@ -80,10 +91,18 @@ The chat room capabilities line in startup.log combines five values. Add 1 for p
 
 On the private fixture, compare a plain row and a row containing an icon, text and a clickable control. Test shorter and longer translations, then turn translation off. Check the icon, timestamp, original on hover, selection and click target after each change. The parent owns the timestamp and positions each child using the previous child's returned width. The font call alone loses that ownership and advance. Translate only verified text children during their own parent draw. Leave all controls on their native path. If either inline method is unavailable, the composite row stays original and plain rows still work.
 
-The optional SAMP_TEST_ROOM variable points to an inert x86 room plugin image for the room_profile test. It checks matching, callback creation without activation, removal, an image without exports and individual method mismatches. It never runs the host plugin. The DX9 check uses fixture callbacks, local models and a mock recipient. Neither test establishes live compatibility.
+Check the world text adapter separately. In startup.log, 0x4 means bubbles, 0x8 means labels and 0xc means both. These bits describe the replacement renderer only. Native client paths can also provide either feature. On the replacement renderer, look for WorldBubbleDrawn and WorldLabelDrawn after the first translated draws. Check plain and boxed lines, centering, line spacing and unrelated player information. Turn each switch off separately and compare the originals.
+
+The [optional adapter tests](BUILD.md) check callback creation and removal, missing exports, changed virtual methods, shifted code, ambiguous renderers and individual owner failures. The activation test attaches callbacks in a disposable process without executing host code. The DX9 check uses fixture callbacks, local models and a mock recipient. Neither test establishes live compatibility.
 
 
 ### Recorded room evidence
+
+On R3 with DD1FF2AF and room D135A5CD, a player log recorded room 0x1f, world 0xc and room text drawn. The saved profile had translation paused with both world switches off. There was no translated draw event. TextDraw separately reported a layout mismatch.
+
+Build C62F00C9 passed isolated activation on D135A5CD with room 0x1f and world 0xc, plus layout checks on E5D6C9F6. On DX9, clicking the header action and both world controls resumed chat translation from the paused profile. The offline RU to EN test translated two connection notices, a bubble and a label through the UTF-8 callbacks with a Windows-1251 server profile. Modified TextDraw fixtures passed on all four stock clients and 2F67BBEB. Verify the actual TextDraw status and translated draw events in a private game before claiming live coverage.
+
+The DD1FF2AF build verified all nine room methods and both world sources on the E5D6C9F6 mapped image and the D135A5CD plugin. Isolated activation on D135A5CD reported room 0x1f and world 0xc. The previous renderer used separate paths. The newer renderer used one shared owner for bubbles and labels. Object material discovery also passed on client 2F67BBEB and the four stock client images. The DX9 fixture captured both unavailable controls with their tooltips. These checks cover discovery, attachment and fixture behavior. In-game drawing and submission on D135A5CD still require a private session.
 
 With Translator 516916EA and room E5D6C9F6, two untranslated rows in the running client each contained a text child and a separate phone control. The previous adapter skipped any nonempty child list. This observation establishes the original failure only. Repeat the composite checks above in a client with the updated adapter.
 

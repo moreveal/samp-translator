@@ -5,6 +5,28 @@
 main() {}
 new Menu:shop, Menu:mini, Text:banner, PlayerText:personal[MAX_PLAYERS];
 new Text3D:replaceable, Text3D:clockLabel, seconds = 60;
+new publicSign, privateSign[MAX_PLAYERS];
+
+// Two adjacent wall panels north of spawn. Only the left panel is shared.
+stock bool:WritePublicSign(const text[])
+{
+    return SetObjectMaterialText(publicSign, text, 0, OBJECT_MATERIAL_SIZE_512x512,
+        "Arial", 52, true, 0xFFFFFFFF, 0xFF28497D, OBJECT_MATERIAL_TEXT_ALIGN_CENTER);
+}
+
+stock bool:ReplacePrivateSign(playerid, const text[])
+{
+    new old = privateSign[playerid];
+    if (IsValidPlayerObject(playerid, old)) DestroyPlayerObject(playerid, old);
+    new id = CreatePlayerObject(playerid, 19353, 1482.8, -1731.5, 14.25, 0.0, 0.0, 90.0, 40.0);
+    privateSign[playerid] = id;
+    printf("Player sign %d object %d -> %d", playerid, old, id);
+    return IsValidPlayerObject(playerid, id) &&
+        SetPlayerObjectMaterialText(playerid, id, text, 0, OBJECT_MATERIAL_SIZE_512x512,
+            "Arial", 52, true, 0xFFFFDB7A, 0xFF513673, OBJECT_MATERIAL_TEXT_ALIGN_CENTER);
+}
+
+new const firstSign[] = "Вокзал\n24";
 
 // The first 18 rows reproduce the visible player menu. Additional rows
 // exercise scrolling. A missing second field stays absent on the wire.
@@ -135,6 +157,16 @@ public OnGameModeInit()
         Create3DTextLabel(samples[i], -1, 1460.0 + 2.0 * (i % 12),
             -1756.0 + 8.0 * (i / 12), 14.0, 40.0, 0, false);
     }
+    publicSign = CreateObject(19353, 1479.2, -1731.5, 14.25, 0.0, 0.0, 90.0, 40.0);
+    new text[64], font[32], OBJECT_MATERIAL_SIZE:size;
+    if (!IsValidObject(publicSign) || !WritePublicSign(firstSign) ||
+        !GetObjectMaterialText(publicSign, 0, text, sizeof text, size, font, sizeof font) ||
+        strcmp(text, firstSign) || strcmp(font, "Arial") || size != OBJECT_MATERIAL_SIZE_512x512)
+    {
+        print("Object material readback failed");
+        return 0;
+    }
+    printf("Object material ready on object %d slot 0", publicSign);
     SetTimer("updateClock", 1000, true);
     print("Translator fixture ready");
     return 1;
@@ -158,6 +190,7 @@ public OnPlayerText(playerid, text[])
 
 public OnPlayerConnect(playerid)
 {
+    privateSign[playerid] = INVALID_OBJECT_ID;
     roomReceipts[playerid] = 0;
     personal[playerid] = CreatePlayerTextDraw(playerid, 80.0, 110.0, "SCORE");
     PlayerTextDrawSetProportional(playerid, personal[playerid], false);
@@ -173,6 +206,7 @@ public OnPlayerSpawn(playerid)
     SendClientMessage(playerid, -1, "/game3 red tea, /game4 green discount. /gameglyph shows both. Use /game within 5 seconds to replace only red tea.");
     SendClientMessage(playerid, -1, "/minimenu opens Test with One and Two. /market or /menu opens Market. Row index 10 shows tea and discount.");
     SendClientMessage(playerid, -1, "Ctrl + Alt + T > Server encoding > UTF-8 for /utf8. Use /latin for English. Restore Windows-1251 for other tests.");
+    SendClientMessage(playerid, -1, "Panels north of spawn: /signs, /signupdate, /signreuse, /signplain.");
     return 1;
 }
 
@@ -186,6 +220,26 @@ public OnPlayerCommandText(playerid, cmdtext[])
         else
             ShowPlayerDialog(playerid, style, DIALOG_STYLE:style, "Магазин",
                 "Товар\tОписание\tЦена\n{FFAA00}Яблоко\t\t99$\nЧай\tГорячий\t100$", "Выбрать", "Назад");
+    }
+    else if (!strcmp(cmdtext, "/signs"))
+    {
+        if (!WritePublicSign(firstSign) || !ReplacePrivateSign(playerid, "Аптека"))
+            SendClientMessage(playerid, -1, "Could not create both signs. Check the fixture log.");
+    }
+    else if (!strcmp(cmdtext, "/signupdate"))
+    {
+        if (!WritePublicSign("Аэропорт\n42"))
+            SendClientMessage(playerid, -1, "Could not update the public sign.");
+    }
+    else if (!strcmp(cmdtext, "/signreuse"))
+    {
+        if (!ReplacePrivateSign(playerid, "Больница"))
+            SendClientMessage(playerid, -1, "Could not recreate the private sign.");
+    }
+    else if (!strcmp(cmdtext, "/signplain"))
+    {
+        if (!SetObjectMaterial(publicSign, 0, -1, "none", "none", 0xFF479361))
+            SendClientMessage(playerid, -1, "Could not restore a regular wall material.");
     }
     else if (!strcmp(cmdtext, "/commands"))
         ShowPlayerDialog(playerid, 12, DIALOG_STYLE_LIST, "{CCCCCC}Меню {FF9900}игрока", playerMenuBody, "ОК", "Отмена");

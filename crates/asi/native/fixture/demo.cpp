@@ -5,6 +5,8 @@ bool previewLateFrame();
 void releasePreview();
 bool previewChat(IDirect3DDevice9 *,const Frame &,POINT,bool,Hit &);
 bool testChatFont(IDirect3DDevice9 *, const Frame &);
+int previewMaterials(IDirect3DDevice9 *);
+extern "C" bool preview_setting(unsigned profile, unsigned expected);
 
 static bool capture(IDirect3DDevice9 *dev, const wchar_t *name) {
     IDirect3DSurface9 *src = nullptr, *dst = nullptr;
@@ -62,7 +64,7 @@ static HRESULT createPreviewDevice(IDirect3D9 *api, HWND window, IDirect3DDevice
 }
 
 template<class Draw>
-static bool checkCapture(const wchar_t *path, int width, int height, Draw draw) {
+static bool checkCapture(const wchar_t *path, int width, int height, Draw draw, bool testReset = false) {
     HWND window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, width, height,
                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!window)
@@ -71,11 +73,22 @@ static bool checkCapture(const wchar_t *path, int width, int height, Draw draw) 
     IDirect3DDevice9 *device = nullptr;
     bool ok = false;
     if (api && SUCCEEDED(createPreviewDevice(api, window, &device, true))) {
-        if (SUCCEEDED(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff161519, 1, 0)) &&
-            SUCCEEDED(device->BeginScene())) {
+        auto render = [&] {
+            if (FAILED(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff161519, 1, 0)) ||
+                FAILED(device->BeginScene()))
+                return false;
             bool fit = draw(device);
-            ok = SUCCEEDED(device->EndScene()) && capture(device, path) && fit;
+            return SUCCEEDED(device->EndScene()) && fit;
+        };
+        ok = render();
+        if (ok && testReset) {
+            auto params = previewParameters(window);
+            device->SetTexture(0, nullptr);
+            device->SetStreamSource(0, nullptr, 0, 0);
+            device->SetIndices(nullptr);
+            ok = SUCCEEDED(device->Reset(&params)) && render();
         }
+        ok = ok && capture(device, path);
         device->Release();
     }
     if (api)
@@ -126,6 +139,14 @@ static HRESULT resetPreview(IDirect3DDevice9 *d, HWND window) {
 }
 
 extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
+    if (check == 50) {
+        int result = 0;
+        bool ok = checkCapture(image, 576, 364, [&](IDirect3DDevice9 *device) {
+            result = previewMaterials(device);
+            return result > 0;
+        }, true);
+        return ok ? 1 : result < 0 ? result : -__LINE__;
+    }
     static IDirect3D9 *api = nullptr;
     static IDirect3DDevice9 *d = nullptr;
     static bool down = false;
@@ -144,6 +165,14 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     auto f = current();
     if (!f)
         return check ? -__LINE__ : 0;
+    if (check == 55) {
+        if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)) ||
+            FAILED(d->BeginScene()))
+            return -__LINE__;
+        Hit hover{};
+        bool ok = previewChat(d, *f, {-1, -1}, false, hover);
+        return SUCCEEDED(d->EndScene()) && ok && capture(d, image) ? 1 : -__LINE__;
+    }
     if (check == 2 || d->TestCooperativeLevel() == D3DERR_DEVICENOTRESET) {
         const HRESULT reset = resetPreview(d, window);
         if (FAILED(reset))
@@ -151,10 +180,12 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     }
     bindChatKeys(window);
     bool result = false;
-    const bool tip = check >= 18 && check <= 35;
+    const bool tip = (check >= 18 && check <= 35) || check == 51 || check == 52;
     const bool locale = check >= 47 && check <= 49;
     const bool menuInput = check == 7 || check == 11 || check == 13 || check == 16 || check == 36 || check == 47;
-    const int passes = check == 40 ? 40 : check == 46 ? 21 : tip ? 9 : menuInput ? 14 : check ? 3 : 1;
+    const bool switches = check == 53 || check == 54;
+    const int passes = check == 54 ? 22 : check == 40 ? 40 : check == 46 ? 21 :
+                       (tip || check == 53) ? 9 : menuInput ? 14 : check ? 3 : 1;
     for (int pass = 0; pass < passes; ++pass) {
         if (check == 2 && pass > 0) {
             const HRESULT reset = resetPreview(d, window);
@@ -166,7 +197,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
         if (FAILED(d->BeginScene()))
             return check ? -__LINE__ : 0;
         // Case 17 measures one frame submission without preflight or capture.
-        if (check && check != 17 && !tip && !testChatFont(d, *f)) {
+        if (check && check != 17 && !tip && !switches && !testChatFont(d, *f)) {
             d->EndScene();
             return check ? -__LINE__ : 0;
         }
@@ -195,11 +226,19 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
             d->Clear(1,&input,D3DCLEAR_TARGET,0xff484853,1,0);
         }
         d->EndScene();
+        if (switches) {
+            // Observe the real settings mailbox without consuming the session's action.
+            unsigned expected = check == 53 || pass < 4 ? 0 : pass < 9 ? 4931 : pass < 14 ? 4935 : 4943;
+            if (!preview_setting(f->profile, expected)) {
+                capture(d, image);
+                return -5300 - pass;
+            }
+        }
         if(check==1 && !previewLateFrame()) return -__LINE__;
     }
     if (check == 4 && (!result || !testEditClick(window)))
         return check ? -__LINE__ : 0;
-    if (tip && !result) {
+    if ((tip || switches) && !result) {
         capture(d, image);
         return -__LINE__;
     }

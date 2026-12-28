@@ -68,7 +68,10 @@ const char *netStatus(unsigned i) {
 extern "C" size_t online_models(unsigned, char *, size_t, unsigned *);
 bool hubPanel = true;
 struct Hub {
-    unsigned incoming, outgoing, path[8], backup[8];
+    unsigned incoming, outgoing, path[9], backup[9];
+    unsigned defaultFor(unsigned index) const {
+        return index == 6 || index == 7 ? outgoing : incoming;
+    }
 };
 struct HubEntry {
     unsigned slot, kind;
@@ -136,7 +139,7 @@ void pathSettings(const char *title, unsigned index) {
     if (!IsPopupOpen("##translatorChoice")) {
         if (hover) {
             entryCount = online_entries(entries, 49);
-            auto route = hub.path[index] == ~0u ? (index < 6 ? hub.incoming : hub.outgoing) : hub.path[index];
+            auto route = hub.path[index] == ~0u ? hub.defaultFor(index) : hub.path[index];
             SetTooltip("%s · %s", tr("Переводчик", "Translator", "Перекладач", "翻译器"), connectionName(route));
         }
         PopID();
@@ -157,7 +160,7 @@ void pathSettings(const char *title, unsigned index) {
         auto &value = hub.path[index];
         auto &backup = hub.backup[index];
         const unsigned prev = value, oldBackup = backup;
-        const unsigned inherited = index < 6 ? hub.incoming : hub.outgoing;
+        const unsigned inherited = hub.defaultFor(index);
         TextColored(accent, "%s", title);
         const float width = GetContentRegionAvail().x;
         constexpr float row = 32, gap = 3;

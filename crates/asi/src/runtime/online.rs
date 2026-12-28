@@ -14,6 +14,26 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 
+const OBJECT_TEXT: usize = 8;
+const PATH_COUNT: usize = OBJECT_TEXT + 1;
+const OUTGOING: u16 = (1 << 6) | (1 << 7);
+const INCOMING: u16 = ((1 << PATH_COUNT) - 1) & !OUTGOING;
+
+fn outgoing(index: usize) -> bool {
+    matches!(index, 6 | 7)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ObjectRoute {
+    provider: usize,
+    local_backup: bool,
+}
+impl Default for ObjectRoute {
+    fn default() -> Self {
+        Self { provider: usize::MAX, local_backup: true }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Settings {
     version: u32,
@@ -27,6 +47,9 @@ struct Settings {
     paths: [usize; 8],
     #[serde(default = "default_backup")]
     local_backup: [bool; 8],
+    // Keep both fixed-size arrays readable by older installations on rollback.
+    #[serde(default)]
+    object_text: ObjectRoute,
 }
 fn default_backup() -> [bool; 8] {
     [true; 8]
@@ -40,6 +63,7 @@ impl Default for Settings {
             saved: vec![],
             paths: inherit_paths(),
             local_backup: default_backup(),
+            object_text: ObjectRoute::default(),
             version: 1,
             input: 0,
             output: 0,
@@ -49,10 +73,10 @@ impl Default for Settings {
     }
 }
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
-pub struct Changes(pub u8);
+pub struct Changes(pub u16);
 impl Changes {
-    pub fn incoming(self) -> bool { self.0 & 63 != 0 }
-    pub fn outgoing(self) -> bool { self.0 & 192 != 0 }
+    pub fn incoming(self) -> bool { self.0 & INCOMING != 0 }
+    pub fn outgoing(self) -> bool { self.0 & OUTGOING != 0 }
 }
 
 impl Settings {
@@ -60,7 +84,7 @@ impl Settings {
     // overrides the default, and local paths have no secondary fallback.
     fn changes(&self, next: &Self) -> Changes {
         let mut mask = 0;
-        for i in 0..8 {
+        for i in 0..PATH_COUNT {
             let id = self.selected(i);
             // A fallback is consulted on failure. It never invalidates a successful answer.
             if id != next.selected(i)
@@ -72,11 +96,19 @@ impl Settings {
         Changes(mask)
     }
 
-    fn selected(&self, path: usize) -> usize {
-        if self.paths[path] == usize::MAX {
-            if path < 6 { self.input } else { self.output }
+    fn path(&self, index: usize) -> (usize, bool) {
+        if index == OBJECT_TEXT {
+            (self.object_text.provider, self.object_text.local_backup)
         } else {
-            self.paths[path]
+            (self.paths[index], self.local_backup[index])
+        }
+    }
+
+    fn selected(&self, index: usize) -> usize {
+        match self.path(index).0 {
+            usize::MAX if outgoing(index) => self.output,
+            usize::MAX => self.input,
+            id => id,
         }
     }
 
@@ -101,6 +133,7 @@ impl Settings {
             && self
                 .paths
                 .iter()
+                .chain([&self.object_text.provider])
                 .all(|i| *i == usize::MAX || (*i != 15 && *i < self.profiles.len()))
     }
     fn route(&self, id: usize, pair: &str, probe: bool) -> Route {
@@ -422,6 +455,7 @@ pub enum Owner {
 }
 
 pub struct Session {
+    object_text: bool,
     cfg: Settings,
     checks: Vec<(usize, Service, Instant, bool)>,
     mode: usize,
@@ -460,6 +494,7 @@ impl Session {
             ..Default::default()
         };
         let session = Self {
+            object_text: false,
             cfg: settings,
             checks: vec![],
             mode: 0,
@@ -468,16 +503,24 @@ impl Session {
         session
     }
     fn publish_routes(&self) {
-        ONLINE_OUT.store(u32::from(!self.local_paths().0 & 192), Relaxed);
+        ONLINE_OUT.store(u32::from(!self.local_paths().0 & OUTGOING), Relaxed);
+    }
+    // A disabled material adapter must not start a local model for an online player.
+    pub fn set_object_text(&mut self, enabled: bool) {
+        self.object_text = enabled;
     }
     pub fn enabled(&self, out: bool) -> bool {
-        let start = if out { 6 } else { 0 };
-        let end = if out { 8 } else { 6 };
-        (start..end).all(|i| self.cfg.selected(i) != 0 && !self.cfg.local_backup[i])
+        (0..PATH_COUNT)
+            .filter(|&i| outgoing(i) == out && (i != OBJECT_TEXT || self.object_text))
+            .all(|i| self.cfg.selected(i) != 0 && !self.cfg.path(i).1)
     }
     pub fn local_paths(&self) -> Changes {
-        Changes((0..8).fold(0, |mask, i| {
-            if self.cfg.selected(i) == 0 { mask | (1 << i) } else { mask }
+        Changes((0..PATH_COUNT).fold(0, |mask, i| {
+            if (i != OBJECT_TEXT || self.object_text) && self.cfg.selected(i) == 0 {
+                mask | (1 << i)
+            } else {
+                mask
+            }
         }))
     }
 
@@ -488,7 +531,7 @@ impl Session {
             Owner::Installed
         } else if self.enabled(out) {
             Owner::Network
-        } else if self.local_paths().0 & (if out { 192 } else { 63 }) != 0 {
+        } else if self.local_paths().0 & (if out { OUTGOING } else { INCOMING }) != 0 {
             Owner::Cpu
         } else {
             Owner::Installed
@@ -628,8 +671,8 @@ fn encrypted_profiles_reject_damage() {
 pub struct Hub {
     input: u32,
     output: u32,
-    path: [u32; 8],
-    backup: [u32; 8],
+    path: [u32; PATH_COUNT],
+    backup: [u32; PATH_COUNT],
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn online_hub(out: *mut Hub, write: bool) -> bool {
@@ -641,26 +684,29 @@ unsafe extern "C" fn online_hub(out: *mut Hub, write: bool) -> bool {
     if !write {
         data.input = st.settings.input as _;
         data.output = st.settings.output as _;
-        for i in 0..8 {
-            data.path[i] = if st.settings.paths[i] == usize::MAX {
-                u32::MAX
-            } else {
-                st.settings.paths[i] as _
-            };
-            data.backup[i] = st.settings.local_backup[i] as _;
+        for i in 0..PATH_COUNT {
+            let (provider, backup) = st.settings.path(i);
+            data.path[i] = provider as u32;
+            data.backup[i] = u32::from(backup);
         }
         return true;
     }
     let mut cfg = st.settings.clone();
     cfg.input = data.input as _;
     cfg.output = data.output as _;
-    for i in 0..8 {
-        cfg.paths[i] = if data.path[i] == u32::MAX {
+    for i in 0..PATH_COUNT {
+        let provider = if data.path[i] == u32::MAX {
             usize::MAX
         } else {
             data.path[i] as _
         };
-        cfg.local_backup[i] = data.backup[i] != 0;
+        let local_backup = data.backup[i] != 0;
+        if i == OBJECT_TEXT {
+            cfg.object_text = ObjectRoute { provider, local_backup };
+        } else {
+            cfg.paths[i] = provider;
+            cfg.local_backup[i] = local_backup;
+        }
     }
     if !cfg.valid() {
         return false;
@@ -707,7 +753,7 @@ extern "C" fn online_clone(slot: u32) -> u32 {
     next as _
 }
 thread_local! {static PATH_CONTEXT:std::cell::RefCell<Option<(std::rc::Rc<Settings>,PathBuf,usize)>>=const{std::cell::RefCell::new(None)};}
-pub fn prepare_path(service: &mut Service, source: u8) {
+pub fn prepare_path(service: &mut Service, source: u16) {
     let index = match source {
         1 => 0,
         2 => 1,
@@ -716,6 +762,7 @@ pub fn prepare_path(service: &mut Service, source: u8) {
         16 => 4,
         32 => 5,
         128 => 7,
+        256 => OBJECT_TEXT,
         _ => 6,
     };
     let context = PATH_CONTEXT.with(|c| c.borrow().clone());
@@ -727,7 +774,7 @@ pub fn prepare_path(service: &mut Service, source: u8) {
     }
     let id = cfg.selected(index);
     service.selected = source;
-    service.local_fallback = cfg.local_backup[index];
+    service.local_fallback = cfg.path(index).1;
     if id == 0 {
         return;
     }
@@ -740,10 +787,10 @@ pub fn prepare_path(service: &mut Service, source: u8) {
     }
     service.path_errors.remove(&source);
     if !service.paths.contains_key(&source) {
-        let pair = if index < 6 {
-            crate::view::MODES[mode].0
-        } else {
+        let pair = if outgoing(index) {
             crate::view::MODES[mode].1
+        } else {
+            crate::view::MODES[mode].0
         };
         let mut route = cfg.route(id, pair, false);
         route.cpu = false;
@@ -791,7 +838,8 @@ extern "C" fn online_remove(slot: u32) {
     if st.settings.output == id {
         st.settings.output = 0
     }
-    for route in &mut st.settings.paths {
+    let cfg = &mut st.settings;
+    for route in cfg.paths.iter_mut().chain([&mut cfg.object_text.provider]) {
         if *route == id {
             *route = usize::MAX
         }

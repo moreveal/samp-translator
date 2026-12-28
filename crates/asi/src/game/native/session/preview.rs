@@ -1,5 +1,55 @@
 use super::*;
 
+// Saved English menu with chat, dialogs and both outgoing switches on.
+// The master is paused and both world text options start off.
+pub(super) const PAUSED_CHAT: u32 = 4947;
+pub(super) const RESUMED_CHAT: u32 = (PAUSED_CHAT & !TRANSLATION_PAUSED) | 4 | 8;
+
+#[unsafe(no_mangle)]
+extern "C" fn preview_setting(profile: u32, expected: u32) -> bool {
+    let value = ACTION.load(Ordering::Acquire);
+    let pending = value as u32;
+    (value >> 32) as u32 == profile
+        && if expected == 0 {
+            pending == 0
+        } else {
+            pending != 0 && unpack_action(pending) == (PREVIEW_PAGE, PREVIEW_MODE, expected)
+        }
+}
+
+pub(super) fn check_switches(
+    root: &std::path::Path,
+    hwnd: HWND,
+    state: ChatViewState,
+    items: &[Prepared],
+) -> Option<()> {
+    if state.flags & 0xffff != PAUSED_CHAT || (state.flags >> 16) & 13 != 13
+        || items.len() != 4 || items.iter().any(|row| row.original != row.display)
+    {
+        let _ = std::fs::write(root.join("status.txt"), "DX9 paused chat state mismatch");
+        return None;
+    }
+    check_menu_locale(root, hwnd, 55, "chat-before.bmp")?;
+    check_menu_locale(root, hwnd, 53, "paused-chat.bmp")?;
+    check_menu_locale(root, hwnd, 54, "enabled-chat.bmp")
+}
+
+pub(super) fn check_resumed(
+    root: &std::path::Path,
+    hwnd: HWND,
+    state: ChatViewState,
+    items: &[Prepared],
+) -> Option<()> {
+    if state.flags & 0xffff != RESUMED_CHAT || !items.iter().any(|row| {
+        row.raw == b"Where is the airport?" && row.original != row.display
+            && row.display.to_string_lossy().contains("аэропорт")
+    }) {
+        let _ = std::fs::write(root.join("status.txt"), "DX9 chat did not resume after settings clicks");
+        return None;
+    }
+    check_menu_locale(root, hwnd, 55, "chat-after.bmp")
+}
+
 pub(super) fn check_menu_locale(
     root: &std::path::Path,
     hwnd: HWND,
@@ -86,6 +136,8 @@ pub(super) fn check_preview(
         (33, "tip-ru-screen.bmp"),
         (34, "tip-en-screen.bmp"),
         (35, "tip-uk-screen.bmp"),
+        (51, "disabled-label.bmp"),
+        (52, "disabled-bubble.bmp"),
         (16, "locale.bmp"),
         (36, "menu-moved.bmp"),
         (37, "online.bmp"),
@@ -94,6 +146,7 @@ pub(super) fn check_preview(
         (40, "openai.bmp"),
         (41, "connections.bmp"),
         (46, "path-settings.bmp"),
+        (50, "materials.bmp"),
     ] {
         let path: Vec<_> = root
             .join(file)

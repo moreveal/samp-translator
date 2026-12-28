@@ -6,8 +6,8 @@ use crate::{
 use samp_text::{Document, Page};
 use std::time::{Duration, Instant};
 
-const MENU: u8 = 2;
-const LABEL: u8 = 8;
+const MENU: u16 = 2;
+const LABEL: u16 = 8;
 const BASE: u32 = 0x445566;
 
 fn cpu(pair: &'static str) -> Service {
@@ -25,7 +25,7 @@ fn doc(value: &str) -> Document {
     Document::new(value.as_bytes(), Page::Utf8, &[]).unwrap()
 }
 
-fn finish(svc: &mut Service, surface: u8, body: &Document) -> String {
+fn finish(svc: &mut Service, surface: u16, body: &Document) -> String {
     let start = Instant::now();
     loop {
         assert!(svc.poll() && start.elapsed() < Duration::from_secs(15));
@@ -38,7 +38,7 @@ fn finish(svc: &mut Service, surface: u8, body: &Document) -> String {
     }
 }
 
-fn warm(svc: &mut Service, surface: u8, body: &Document) -> String {
+fn warm(svc: &mut Service, surface: u16, body: &Document) -> String {
     let before = svc.revision;
     let value = render(body, svc, surface, false)
         .tagged(BASE)

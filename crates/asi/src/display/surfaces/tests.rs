@@ -27,7 +27,7 @@ fn renderer_price_glyph_survives_with_a_legacy_server_code_page() {
     assert!(Page::Cp1251.encode_display(source, 4096).is_err());
     for kind in [Surface::Chat, Surface::Utf8Label, Surface::Utf8Bubble] {
         let doc = kind.document(source.as_bytes(), Page::Cp1251).unwrap();
-        let shown = render(&doc, &mut Translate, kind.settings_bit(), false)
+        let shown = render(&doc, &mut Translate, kind.route(), false)
             .tagged(0xffffff).unwrap();
         assert_eq!(shown, "\u{f23b} Cost: {90EE90}{90EE90}\u{1fc22}1.000");
     }
@@ -1317,6 +1317,88 @@ fn outgoing_path_is_bound_to_the_accepted_revision(){
     }
     configure(0,3);
 }
+#[test]
+#[ignore = "requires installed offline ru-en model"]
+fn room_and_world_resume_on_legacy_server() {
+    let _models = crate::service::MODEL_FIXTURE.lock().unwrap();
+    let _lock = FIXTURE.lock().unwrap();
+    let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+    let mode = crate::view::MODES.iter().position(|m| m.0 == "ru-en").unwrap();
+    let features = crate::compat::Features::session(0x172f, false);
+    let mut worker = Service::installed(root.clone(), "ru-en").unwrap();
+    let mut router = crate::language::Router::default();
+    let mut reverse = None;
+    let samples = [
+        (1, "Подключаемся к игре..."),
+        (1, "Не удалось установить соединение. Повторяем подключение"),
+        (4, "Где можно арендовать машину?"),
+        (8, "Центральный вокзал"),
+    ];
+    let draw = |(kind, text): (u32, &str)| unsafe {
+        let mut out = [0; 1024];
+        let n = if kind == 1 {
+            chat_presentation(text.as_ptr() as usize, text.as_ptr(), text.len() as u32,
+                out.as_mut_ptr(), out.len() as u32, 0xffffff)
+        } else {
+            world_text_utf8(kind, text.as_ptr(), text.len() as u32,
+                out.as_mut_ptr(), out.len() as u32, 0xffffff)
+        };
+        std::str::from_utf8(&out[..n as usize]).unwrap().to_owned()
+    };
+    configure(features.select(mode, 4947).enabled, 0);
+    assert!(samples.iter().all(|&sample| draw(sample).is_empty()));
+    assert!(QUEUE.lock().unwrap().pending.is_empty());
+    configure(features.select(mode, 4943).enabled, 0);
+    let started = Instant::now();
+    loop {
+        assert!(worker.poll() && started.elapsed() < Duration::from_secs(30));
+        let translated = samples.map(draw);
+        if translated.iter().all(|s| !s.is_empty()) {
+            for ((_, raw), result) in samples.iter().zip(&translated) {
+                assert_ne!(*raw, result.as_str());
+                assert!(result.chars().any(|c| c.is_ascii_alphabetic()));
+            }
+            println!("RU to EN after resume: {translated:?}");
+            break;
+        }
+        tick(Page::Cp1251, mode, Some(&mut worker), &root, &mut reverse, &mut router);
+        router.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    update_flags(1);
+    assert!(samples[2..].iter().all(|&sample| draw(sample).is_empty()));
+    assert!(!draw(samples[0]).is_empty());
+    configure(0, 0);
+}
+
+#[test]
+fn world_font_keeps_bubbles_and_labels_independent() {
+    let _lock = FIXTURE.lock().unwrap();
+    let raw = "У вокзала".as_bytes();
+    let mut out = [0; 128];
+    let mut draw = |kind| unsafe {
+        let n = world_text_utf8(kind, raw.as_ptr(), raw.len() as u32, out.as_mut_ptr(), 128, 0xffffff);
+        out[..n as usize].to_vec()
+    };
+    for (enabled, kind) in [(4, Surface::Utf8Bubble), (8, Surface::Utf8Label)] {
+        configure(enabled, 0);
+        assert!(draw(0).is_empty());
+        assert!(draw(12 ^ enabled).is_empty());
+        assert!(QUEUE.lock().unwrap().pending.is_empty());
+        assert!(draw(enabled).is_empty());
+        {
+            let mut queue = QUEUE.lock().unwrap();
+            assert_eq!(queue.pending[0].kind, kind);
+            queue.complete(kind, raw.to_vec(), Ready::Text("At the station".into()));
+        }
+        assert_eq!(draw(enabled), b"At the station");
+        update_flags(0);
+        assert!(draw(enabled).is_empty());
+        assert!(QUEUE.lock().unwrap().pending.is_empty());
+    }
+    configure(0, 0);
+}
+
 #[test]
 fn opt_in_and_input_validation() {
     let _lock = FIXTURE.lock().unwrap();

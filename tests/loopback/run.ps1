@@ -15,7 +15,7 @@ New-Item -ItemType Directory -Path "$run/components","$run/gamemodes","$run/scri
 $run = (Resolve-Path $run).Path
 Write-Host "Fixture files in $run"
 Copy-Item -LiteralPath "$root/omp-server.exe" -Destination $run
-foreach ($component in 'Classes','Console','Dialogs','LegacyNetwork','Menus','Pawn','TextDraws','TextLabels','Timers','Vehicles') {
+foreach ($component in 'Classes','Console','Dialogs','LegacyNetwork','Menus','Objects','Pawn','TextDraws','TextLabels','Timers','Vehicles') {
     Copy-Item -LiteralPath "$root/components/$component.dll" -Destination "$run/components"
 }
 $codec = [Text.Encoding]::GetEncoding(1251, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)

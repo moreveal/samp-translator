@@ -43,7 +43,7 @@ fn take_settings() -> u32 {
 #[unsafe(no_mangle)]
 extern "C" fn apply_settings(page: i32, mode: i32, flags: u32, profile: u32) {
     if (0..PAGES.len() as i32).contains(&page) && (0..MODES.len() as i32).contains(&mode) {
-        let action = 1 + ((page as u32) << 9) + mode as u32 + ((flags & 4095) << 16);
+        let action = 1 + ((page as u32) << 9) + mode as u32 + ((flags & SETTINGS_MASK) << 16);
         let _ = ACTION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             (old >> 32 == profile as u64).then_some((profile as u64) << 32 | action as u64)
         });
@@ -54,6 +54,7 @@ fn unpack_action(action: u32) -> (usize, usize, u32) {
     let v = action - 1;
     (((v >> 9) & 127) as usize, (v & 511) as usize, v >> 16)
 }
+use crate::compat::{self, Features, SCREEN_TEXT_OFF};
 
 #[repr(C)]
 struct Run {
@@ -93,8 +94,8 @@ unsafe extern "C" {
         count: u32,
         samples: *const *const i8,
     );
-    fn room_start() -> u32;
-    fn world_text_start() -> u32;
+    fn renderer_start(world: *mut u32, failure: *mut u32) -> u32;
+    fn material_text_start(module: HMODULE, size: u32) -> u32;
     fn st_check_editor() -> i32;
     fn st_demo(window: HWND, check: i32, image: *const u16) -> i32;
 }
@@ -116,13 +117,10 @@ const NAMES: [&str; 13] = [
     "history.message",
 ];
 static AVAILABLE: AtomicU32 = AtomicU32::new(815);
-// Persist the opt-out so old profiles keep their original display behavior.
-const SCREEN_TEXT_OFF: u32 = 1024;
+const SETTINGS_MASK: u32 = 8191;
+use crate::surfaces::OBJECT_TEXT;
 pub(crate) fn screen_text_available() {
     AVAILABLE.fetch_or(SCREEN_TEXT_OFF, Ordering::Release);
-}
-fn screen_text_enabled(active: bool, flags: u32, available: u32) -> bool {
-    active && available & SCREEN_TEXT_OFF != 0 && flags & SCREEN_TEXT_OFF == 0
 }
 static CHAT_EVENTS: AtomicU32 = AtomicU32::new(0);
 static DISPLAY_EVENTS: AtomicU32 = AtomicU32::new(0);
@@ -139,6 +137,31 @@ pub(crate) enum DisplayEvent {
     HudPrint,
     HudTranslated,
     HudFit,
+    MaterialObserved,
+    MaterialTranslated,
+    MaterialBound,
+    MaterialDeviceLost,
+    MaterialRejected,
+    WorldLabelDrawn,
+    WorldBubbleDrawn,
+}
+#[unsafe(no_mangle)]
+extern "C" fn world_drawn(kind: u32) {
+    match kind {
+        4 => DisplayEvent::WorldBubbleDrawn.record(),
+        8 => DisplayEvent::WorldLabelDrawn.record(),
+        _ => {}
+    }
+}
+#[unsafe(no_mangle)]
+extern "C" fn material_event(stage: u32) {
+    use DisplayEvent::*;
+    match stage {
+        1 => MaterialBound,
+        2 => MaterialDeviceLost,
+        3 => MaterialRejected,
+        _ => return,
+    }.record();
 }
 impl DisplayEvent {
     pub(crate) fn record(self) {
@@ -209,12 +232,11 @@ unsafe fn dxut(module: HMODULE, profile: &Profile) -> Option<*mut c_void> {
     let (offset, distance) = profile.dxut;
     unsafe {
         let entry = module.cast::<u8>().add(offset);
-        let code = std::slice::from_raw_parts(entry, 0x34c);
-        let get = std::slice::from_raw_parts(entry.sub(distance), 35);
+        let code = crate::client::copy::<0x34c>(entry as usize)?;
+        let get = (entry as usize).checked_sub(distance)?;
         (code.starts_with(&[0x55,0x8b,0xec,0x83,0xe4,0xf0,0x83,0xec,0x74])
-            && code[0x11c] == 0xe8
-            && i32::from_le_bytes(code[0x11d..0x121].try_into().ok()?) == -(distance as i32)-0x121
-            && get == b"\x8b\x81\x3a\x01\x00\x00\x85\xc0\x75\x03\xc2\x04\x00\x8b\x54\x24\x04\x8b\x89\x52\x01\x00\x00\x8b\x0c\x91\x8b\x50\x14\x8b\x04\x8a\xc2\x04\x00"
+            && compat::calls(entry as usize + 0x11c, get)
+            && compat::matches(get, b"\x8b\x81\x3a\x01\x00\x00\x85\xc0\x75\x03\xc2\x04\x00\x8b\x54\x24\x04\x8b\x89\x52\x01\x00\x00\x8b\x0c\x91\x8b\x50\x14\x8b\x04\x8a\xc2\x04\x00")
             && code[0x163..0x169] == [0x8b,0x88,4,1,0,0]
             && code[0x1a9..0x1ac] == [0xff,0x53,0x38]
             && code[0x334..0x337] == [0xff,0x52,0x38]
@@ -247,14 +269,42 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
             } else {
                 "Outgoing RPC missing, ambiguous or busy. Using editor fallback.\n"
             };
-            let room = unsafe { room_start() };
+            let (mut world, mut reason) = (0, 0);
+            let room = unsafe { renderer_start(&mut world, &mut reason) };
             log += &format!("Chat room capabilities: {room:#x}\n");
-            let world = unsafe { world_text_start() };
             log += &format!("World text adapter capabilities: {world:#x}\n");
-            let flags = *flags | world | if room & 2 != 0 { 256 } else { 0 };
-            let flags = flags | (AVAILABLE.load(Ordering::Acquire) & SCREEN_TEXT_OFF);
+            let missing = 12 & !(*flags | world);
+            if missing != 0 {
+                let detail = match reason {
+                    1 => "font metrics not verified",
+                    2 => "no verified text owner",
+                    16 => "ambiguous renderer",
+                    32 => "module enumeration failed",
+                    64 => "font draw callback busy",
+                    128 => "text owner callback busy",
+                    _ if world != 0 => "source path not verified",
+                    _ => "no compatible font renderer found",
+                };
+                for (bit, item) in [(4, "Chat bubbles"), (8, "3D labels")] {
+                    if missing & bit != 0 {
+                        log += &format!("{item} unavailable: {detail}\n");
+                    }
+                }
+            }
+            let material = unsafe { material_text_start(module, 0) };
+            log += match material {
+                1 => "Object text adapter active\n",
+                2 => "Object text unavailable: material construction path not verified\n",
+                3 => "Object text unavailable: texture binding not verified\n",
+                4 => "Object text unavailable: device loss callback not verified\n",
+                5 => "Object text unavailable: callback busy or installation failed\n",
+                _ => "Object text unavailable: invalid module layout\n",
+            };
+            let flags = compat::capabilities(
+                *flags, room, world, material, AVAILABLE.load(Ordering::Acquire),
+            );
             AVAILABLE.store(flags, Ordering::Release);
-            log += &format!("Active features: {flags:#x}\n");
+            log += &format!("Available features: {flags:#x}\n");
         }
         Err(err) => log += &format!("Start failed: {err}\n"),
     }
@@ -278,7 +328,11 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
                 *log += &format!("{name}: interface unavailable, skipped\n");
                 continue;
             }
-            if matches!(std::ptr::read(addr.cast::<u8>()), 0xe9 | 0xeb | 0xcc | 0xff) {
+            let Some([entry]) = crate::client::copy::<1>(addr as usize) else {
+                *log += &format!("{name}: entry unreadable, skipped\n");
+                continue;
+            };
+            if matches!(entry, 0xe9 | 0xeb | 0xcc | 0xff) {
                 *log += &format!("{name}: already in use, skipped\n");
                 continue;
             }

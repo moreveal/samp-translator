@@ -79,7 +79,7 @@ pub fn load(
         .and_then(|s| s.split_once(' '))
         .and_then(|(dst, bits)| {
             let flags = bits.parse::<u32>().ok()?;
-            (flags <= 4095
+            (flags <= 8191
                 && MODES
                     .iter()
                     .any(|m| m.0.split_once('-').is_some_and(|(_, d)| d == dst)))
@@ -146,7 +146,7 @@ mod tests {
         let first = route("ru", "en").unwrap();
         let swapped = route("en", "ru").unwrap();
         let legacy = (1, first, 47);
-        let chinese_menu = 33 | (3 << 6);
+        let chinese_menu = 33 | (3 << 6) | 4096;
         store(&alice, a, 2, route("ko", "en").unwrap(), 33);
         store(&alice, b, 3, first, 33);
         store(&alice, b, 3, swapped, chinese_menu);

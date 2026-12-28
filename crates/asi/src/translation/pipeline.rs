@@ -27,14 +27,14 @@ pub trait Engine {
     fn languages(&self) -> (&str, &str) {
         ("", "")
     }
-    fn surface(&mut self, _source: u8) {}
+    fn surface(&mut self, _source: u16) {}
     fn query(&mut self, text: &str, live: bool) -> Answer<'_>;
     /// Only engines with a validated single-reply context input may opt in.
     /// A contextual cache includes the scope and the current source text.
     fn query_turn(&mut self, turn: &Turn<'_>) -> Answer<'_> {
         self.query(turn.current, false)
     }
-    fn boundary(&mut self, _source: u8, _doc: &Document) -> Option<usize> {
+    fn boundary(&mut self, _source: u16, _doc: &Document) -> Option<usize> {
         None
     }
     fn observer(&mut self) -> Option<&mut Observer> {
@@ -60,7 +60,7 @@ impl Engine for Service {
         }
         self.languages
     }
-    fn surface(&mut self, source: u8) {
+    fn surface(&mut self, source: u16) {
         crate::online::prepare_path(self, source);
     }
 
@@ -98,7 +98,7 @@ impl Engine for Service {
             .get(key)
             .map_or(Answer::Pending, |v| Answer::Final(v))
     }
-    fn boundary(&mut self, source: u8, doc: &Document) -> Option<usize> {
+    fn boundary(&mut self, source: u16, doc: &Document) -> Option<usize> {
         self.plan_boundary(source, doc)
     }
     fn observer(&mut self) -> Option<&mut Observer> {
@@ -156,7 +156,7 @@ impl Output {
     }
 }
 // Typing must bypass both remote route selection and any previously selected worker.
-pub fn local_draft(doc: &Document, service: &mut Service, source: u8) -> Output {
+pub fn local_draft(doc: &Document, service: &mut Service, source: u16) -> Output {
     if service.remote.is_some() || service.local_unavailable {
         return Output::Failed;
     }
@@ -164,7 +164,7 @@ pub fn local_draft(doc: &Document, service: &mut Service, source: u8) -> Output 
     render_with(doc, service, source, true, None).finish(doc, service)
 }
 
-pub fn render(doc: &Document, engine: &mut impl Engine, source: u8, live: bool) -> Output {
+pub fn render(doc: &Document, engine: &mut impl Engine, source: u16, live: bool) -> Output {
     engine.surface(if live && source == 0 { 64 } else { source });
     render_with(doc, engine, source, live, None).finish(doc, engine)
 }
@@ -203,7 +203,7 @@ pub fn incoming(doc: &Document, engine: &mut impl Engine, turn: &Turn<'_>) -> Ou
 fn render_with(
     doc: &Document,
     engine: &mut impl Engine,
-    source: u8,
+    source: u16,
     live: bool,
     provider: Option<&dyn crate::alignment::AlignmentEngine>,
 ) -> Output {

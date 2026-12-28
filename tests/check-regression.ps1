@@ -128,7 +128,8 @@ $frames = @(Get-Content -LiteralPath (Get-CurrentPreviewFile 'frame-times-us.txt
 if ($frames.Count -ne 100 -or ($frames -notmatch '^[1-9]\d*$')) { throw 'Incomplete DX9 frame samples' }
 $captures = @('preview','menu','paused','draft','waiting','download','languages',
               'encoding','your-language','menu-original','menu-draft','locale','online','yandex-free','yandex-cloud','openai','connections','path-settings',
-              'menu-zh-selected','menu-zh-restored','menu-zh-font-fallback')
+              'menu-zh-selected','menu-zh-restored','menu-zh-font-fallback','materials',
+              'disabled-label','disabled-bubble','paused-chat','enabled-chat','chat-before','chat-after')
 foreach ($language in 'ru','en','uk') {
     foreach ($tip in 'power','swap','model','paused','screen') { $captures += "tip-$language-$tip" }
 }
@@ -148,6 +149,31 @@ foreach ($capture in $captures) {
         if ($signature -ne 0x4d42 -or $size -ne $file.Length -or $offset -ne 54 -or $header -ne 40 -or
             $width -le 0 -or $height -ge 0 -or $bits -ne 32 -or $planes -ne 1 -or
             $file.Length -ne (54 - 4L * $width * $height)) { throw "Invalid DX9 capture: $capture" }
+        if ($capture -eq 'materials') {
+            # Compare the four sign regions after Reset without assuming a specific font rasterizer.
+            if ($width -ne 576 -or $height -ne -364) { throw 'Unexpected object material fixture size' }
+            $pixels = [IO.File]::ReadAllBytes($file.FullName)
+            $signs = foreach ($top in 24,108,192,276) {
+                $ink = [Text.StringBuilder]::new()
+                for ($y = $top; $y -lt $top + 64; $y += 2) {
+                    for ($x = 288; $x -lt 544; $x += 2) {
+                        if ($pixels[$offset + 4 * ($y * $width + $x) + 2] -gt 160) {
+                            [void]$ink.Append(($y - $top) * 256 + $x).Append(',')
+                        }
+                    }
+                }
+                if ($ink.Length -lt 100) { throw "Empty object material at row $top" }
+                $ink.ToString()
+            }
+            if ($signs[0] -ne $signs[2] -or ($signs | Sort-Object -Unique).Count -ne 3) {
+                throw 'Expected the same pending and disabled signs, a translation and a different reused slot'
+            }
+        }
     } finally { $reader.Dispose() }
+}
+foreach ($pair in @(@('paused-chat','enabled-chat'), @('chat-before','chat-after'))) {
+    $before = Get-FileHash -LiteralPath (Get-CurrentPreviewFile "$($pair[0]).bmp").FullName
+    $after = Get-FileHash -LiteralPath (Get-CurrentPreviewFile "$($pair[1]).bmp").FullName
+    if ($before.Hash -eq $after.Hash) { throw "No visible change between $($pair[0]) and $($pair[1])" }
 }
 Write-Output "Verified $($captures.Count) fresh DX9 captures, editor completion and 100 frame samples."

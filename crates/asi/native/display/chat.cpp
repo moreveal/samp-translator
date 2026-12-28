@@ -1223,3 +1223,5 @@ extern "C" void st_profile(const size_t *methods, const size_t *globals) {
     std::memcpy(&api, methods, 18 * sizeof(size_t));
     std::memcpy(&api.chat, globals, 4 * sizeof(size_t));
 }
+
+#include "material_text.inl"

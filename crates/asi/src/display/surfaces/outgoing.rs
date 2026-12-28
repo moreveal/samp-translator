@@ -5,7 +5,7 @@ pub(super) struct DraftRequest {
     pub(super) text: String,
     pub(super) revision: u32,
     pub(super) epoch: u32,
-    pub(super) path: u8,
+    pub(super) path: u16,
     pub(super) local_preview: bool,
 }
 

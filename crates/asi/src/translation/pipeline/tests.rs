@@ -12,7 +12,7 @@ fn refused_alignment_falls_back_and_stops_probing() {
             assert!(text.starts_with("Вы получили "));
             Answer::Final("You received the item")
         }
-        fn boundary(&mut self, source: u8, doc: &Document) -> Option<usize> {
+        fn boundary(&mut self, source: u16, doc: &Document) -> Option<usize> {
             self.0.observe(source, doc)
         }
         fn observer(&mut self) -> Option<&mut Observer> {

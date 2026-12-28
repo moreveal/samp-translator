@@ -24,7 +24,7 @@ pub struct Observer {
 }
 struct Pattern {
     key: u64,
-    surface: u8,
+    surface: u16,
     anchor: String,
     shape: Vec<String>,
     previous: Vec<String>,
@@ -60,7 +60,7 @@ impl Observer {
 
     // Stable document boundaries take precedence over a changing word count.
     // Find a common boundary from independent versions. Never assume a field count in prose.
-    pub fn observe(&mut self, surface: u8, doc: &Document) -> Option<usize> {
+    pub fn observe(&mut self, surface: u16, doc: &Document) -> Option<usize> {
         #[cfg(test)]
         if self.disabled {
             return None;

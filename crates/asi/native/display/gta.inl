@@ -1,5 +1,5 @@
 #include <cmath>
-// R3-1 TextDrawPool owns the field IDs. Intercept the shared font call
+// TextDrawPool owns the field IDs. Intercept the shared font call
 // only while that owner is drawing. Do not retain client pointers.
 namespace {
 using Advance = float(__cdecl *)(unsigned char);
@@ -45,7 +45,7 @@ int findField(PoolScope &scope, const char *text, unsigned &style, unsigned &len
         scope.next = i + 1;
         style = field<unsigned>(object, 0x987);
         if (style > 3 || field<int>(object, 0x9a3) != -1 ||
-            field<unsigned char>(object, 0x9c0) > 1)
+            (gta_expand && field<unsigned char>(object, 0x9c0) > 1))
             return -1;
         length = unsigned(strnlen_s(object, 801));
         if (!length || length > 800 || strnlen_s(text, 1602) >= 1602)
@@ -156,7 +156,7 @@ static void __cdecl printGta(float x, float y, char *text) {
             char translated[801];
             // Keep the client's scale and position even for a wider translation.
             if (st_gta_cell(unsigned(id), owner->frame, style, raw, length, translated) &&
-                prepareDraw(raw, text, translated, raw[0x9c0] ? gta_expand : nullptr, replacement)) {
+                prepareDraw(raw, text, translated, gta_expand && raw[0x9c0] ? gta_expand : nullptr, replacement)) {
                 gta_print_original(x, y, replacement);
                 return;
             }
@@ -239,6 +239,11 @@ extern "C" bool st_check_gta_owner() {
                 return false;
         }
         put(0x987, 1);
+        put(0x9a3, 0);
+        scope.next = 0;
+        if (findField(scope, text, style, length) >= 0)
+            return false;
+        put(0x9a3, ~0u);
         pool[id] = 0;
     }
     return true;

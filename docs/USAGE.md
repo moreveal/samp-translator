@@ -2,6 +2,8 @@
 
 Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
 
+For server-created signs, open **Ctrl + Alt + T** and enable **Object text**. This experimental option is off by default. Choose a provider with its gear. The original stays visible if the translation cannot fit or the font or Windows code page cannot display it. Text embedded in images stays unchanged.
+
 [Support the project](https://godonate.ru/s/moreveal)
 
 ![Firefox Translations and connection settings](models.png)

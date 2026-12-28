@@ -190,7 +190,7 @@ impl Queue {
         base: u32,
         now: Instant,
     ) -> Option<String> {
-        if self.flags & u32::from(kind.settings_bit()) == 0 {
+        if self.flags & kind.settings_bit() == 0 {
             return None;
         }
         let existing = self

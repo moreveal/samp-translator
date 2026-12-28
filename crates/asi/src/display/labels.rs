@@ -60,7 +60,7 @@ pub(super) fn replay(page: Page, bytes: &[u8]) -> Option<Output> {
     if !doc.spans().any(|(kind, _)| kind == Kind::Number) {
         return None;
     }
-    let value = pipeline::render(&doc, &mut &*warm, Surface::Label as u8, false);
+    let value = pipeline::render(&doc, &mut &*warm, Surface::Label.route(), false);
     (matches!(value, Output::Final(_)) && warm.epoch == translation_epoch()).then_some(value)
 }
 
@@ -70,7 +70,7 @@ pub(super) struct Capture<'a, E> {
 }
 
 impl<E: Engine> Engine for Capture<'_, E> {
-    fn surface(&mut self, source: u8) {
+    fn surface(&mut self, source: u16) {
         self.engine.surface(source)
     }
     fn preserve_styles(&self) -> bool {
@@ -88,7 +88,7 @@ impl<E: Engine> Engine for Capture<'_, E> {
         }
         answer
     }
-    fn boundary(&mut self, source: u8, doc: &Document) -> Option<usize> {
+    fn boundary(&mut self, source: u16, doc: &Document) -> Option<usize> {
         self.engine.boundary(source, doc)
     }
     fn observer(&mut self) -> Option<&mut crate::structure::Observer> {
@@ -369,7 +369,7 @@ mod tests {
         .unwrap();
         let mut engine = Refused;
         let mut capture = Capture::new(&mut engine);
-        let result = pipeline::render(&doc, &mut capture, Surface::Label as u8, false);
+        let result = pipeline::render(&doc, &mut capture, Surface::Label.route(), false);
         assert_eq!(result.tagged(0).as_deref(), Some("Hours: Today: {FFCC00}0"));
         capture.commit(translation_epoch(), Page::Utf8);
         let next = "{0099FF}Часы: {00FF00}Сегодня: 17";

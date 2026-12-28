@@ -365,66 +365,123 @@ unsafe extern "C" {
     fn st_check_gta_owner() -> bool;
 }
 
-// SAMP-API CTextDrawPool::Draw and the SA-MP font bridge.
-// Verify the ordered pool, object stride, scratch buffer and call ABI
-// independently from chat, DXUT and other display interfaces.
-fn layout(base: usize, p: crate::profiles::Screen) -> Result<(), &'static str> {
-    use crate::client::copy;
-    let call = |site: usize, target: usize| {
-        copy::<5>(base + site).is_some_and(|b| {
-            b[0] == 0xe8
-                && site
-                    .wrapping_add(5)
-                    .wrapping_add_signed(i32::from_le_bytes(b[1..].try_into().unwrap()) as isize)
-                    == target
+use crate::compat::{calls, matches};
+
+// SetText bounds the original to 800 bytes and terminates it before the
+// scratch area. It treats style 4 and a nonnegative texture index separately.
+// The constructor supplies independent evidence for both packed fields and
+// calls the same setter. Its position differs between the client profiles.
+fn text_storage(draw: usize) -> bool {
+    let set = draw - 0x520;
+    matches(set + 0x29, &[0x3d, 0x20, 3, 0, 0])
+        && matches(set + 0x41, &[0xc6, 0x85, 0x20, 3, 0, 0, 0])
+        && matches(
+            set + 0xf5,
+            &[
+                0x83, 0xbd, 0x87, 9, 0, 0, 4, 0x75, 0x26, 0x8b, 0x85, 0xa3, 9, 0, 0, 0x83, 0xf8,
+                0xff,
+            ],
+        )
+        && [draw + 0x180, draw + 0x260].into_iter().any(|ctor| {
+            matches(
+                ctor + 0xb4,
+                &[0x0f, 0xb6, 0x48, 0x1f, 0x89, 0x8e, 0x87, 9, 0, 0],
+            ) && matches(ctor + 0x138, &[0x89, 0xbe, 0xa3, 9, 0, 0, 0x8b, 0xce])
+                && calls(ctor + 0x140, set)
+                && matches(ctor + 0x145, &[0x83, 0xbe, 0x87, 9, 0, 0, 4])
         })
-    };
-    if copy::<1>(base + p.pool) != Some([0xa1])
-        || copy::<3>(base + p.pool + 0x14) != Some([0x83, 0x3c, 0xb7])
-        || copy::<7>(base + p.pool + 0x1a) != Some([0x8b, 0x8c, 0xb7, 0, 0x24, 0, 0])
-        || !call(p.pool + 0x21, p.draw)
-        || copy::<6>(base + p.pool + 0x27) != Some([0x81, 0xfe, 0, 9, 0, 0])
+}
+
+// A jump can hide a non-hooked instruction. Never inspect or call its
+// destination. An intact instruction with a conflicting operand is a hard
+// mismatch, even when the constructor is still compatible.
+fn obscured(at: usize) -> bool {
+    matches(at, &[0xe9]) || matches(at, &[0xff, 0x25])
+}
+
+// Both actual callback sites must remain intact. Draw-time ownership also
+// requires exact pointer equality with an occupied slot's scratch buffer.
+fn layout(base: usize, p: crate::profiles::Screen) -> Result<bool, &'static str> {
+    let (pool, draw, print) = (base + p.pool, base + p.draw, base + p.print);
+    if !matches(pool, &[0xa1])
+        || !matches(
+            pool + 0x14,
+            &[
+                0x83, 0x3c, 0xb7, 0, 0x74, 0x0c, 0x8b, 0x8c, 0xb7, 0, 0x24, 0, 0,
+            ],
+        )
+        || !calls(pool + 0x21, draw)
+        || !matches(pool + 0x26, &[0x46, 0x81, 0xfe, 0, 9, 0, 0, 0x75, 0xe5])
     {
         return Err("TextDraw unavailable: pool layout mismatch\n");
     }
-    if copy::<7>(base + p.draw) != Some([0x83, 0xb9, 0xa3, 9, 0, 0, 0xff])
-        || copy::<6>(base + p.draw - 0x2b7) != Some([0x8d, 0xbe, 0x21, 3, 0, 0])
-        || copy::<6>(base + p.draw - 0x156) != Some([0x8b, 0x96, 0x87, 9, 0, 0])
-        || copy::<6>(base + p.draw - 0x134) != Some([0x8a, 0x86, 0xc0, 9, 0, 0])
-    {
-        return Err("TextDraw unavailable: text or font layout mismatch\n");
+    let mut alternate = false;
+    for (at, expected, reason) in [
+        (
+            draw,
+            &[0x83, 0xb9, 0xa3, 9, 0, 0, 0xff][..],
+            "TextDraw unavailable: texture selector mismatch\n",
+        ),
+        (
+            draw - 0x2b7,
+            &[0x8d, 0xbe, 0x21, 3, 0, 0],
+            "TextDraw unavailable: scratch pointer mismatch\n",
+        ),
+        (
+            draw - 0x156,
+            &[0x8b, 0x96, 0x87, 9, 0, 0],
+            "TextDraw unavailable: style field mismatch\n",
+        ),
+    ] {
+        if !matches(at, expected) {
+            if !obscured(at) {
+                return Err(reason);
+            }
+            alternate = true;
+        }
     }
-    if !call(p.draw - 0xd7, p.print)
-        || copy::<12>(base + p.print)
-            != Some([
+    if alternate {
+        if !text_storage(draw) {
+            return Err("TextDraw unavailable: text storage not verified\n");
+        }
+        // Confirm the local text branch, its object register and the byte
+        // copy into +801. A detached branch or a different stride is unsafe.
+        if !matches(draw + 14, &[0xe9, 0x0d, 0xfd, 0xff, 0xff])
+            || !matches(draw - 0x2e0, &[0x83, 0xec, 0x18, 0x56, 0x8b, 0xf1])
+            || !matches(
+                draw - 0x2b0,
+                &[
+                    0x8a, 8, 0x88, 0x88, 0x21, 3, 0, 0, 0x40, 0x84, 0xc9, 0x75, 0xf3,
+                ],
+            )
+        {
+            return Err("TextDraw unavailable: text branch not verified\n");
+        }
+    }
+    if !calls(draw - 0xd7, print)
+        || !matches(
+            print,
+            &[
                 0x55, 0x8b, 0xec, 0xff, 0x75, 0x10, 0xff, 0x75, 0x0c, 0xff, 0x75, 8,
-            ])
-        || copy::<7>(base + p.print + 17) != Some([0xff, 0xd0, 0x58, 0x58, 0x58, 0x5d, 0xc3])
+            ],
+        )
+        || !matches(print + 17, &[0xff, 0xd0, 0x58, 0x58, 0x58, 0x5d, 0xc3])
     {
         return Err("TextDraw unavailable: font bridge mismatch\n");
     }
-    Ok(())
-}
-
-pub(crate) fn calls(at: usize, target: usize) -> bool {
-    use crate::client::copy;
-    copy::<5>(at).is_some_and(|b| {
-        b[0] == 0xe8
-            && (at + 5).wrapping_add_signed(i32::from_le_bytes(b[1..].try_into().unwrap()) as isize)
-                == target
-    })
+    Ok(alternate)
 }
 
 fn key_bridge(base: usize, p: crate::profiles::Screen) -> bool {
-    use crate::client::copy;
-    calls(base + p.draw - 0x126, base + p.print + 0x110)
-        && copy::<7>(base + p.print + 0x110) == Some([0xb8, 0x60, 0xe1, 0x69, 0, 0xff, 0xe0])
+    matches(base + p.draw - 0x134, &[0x8a, 0x86, 0xc0, 9, 0, 0])
+        && calls(base + p.draw - 0x126, base + p.print + 0x110)
+        && matches(
+            base + p.print + 0x110,
+            &[0xb8, 0x60, 0xe1, 0x69, 0, 0xff, 0xe0],
+        )
 }
-
 fn key_resolver(base: usize, p: crate::profiles::Screen) -> *mut c_void {
-    if key_bridge(base, p)
-        && crate::client::copy::<4>(0x69e160) == Some([0x8b, 0x54, 0x24, 4])
-    {
+    if key_bridge(base, p) && crate::client::copy::<4>(0x69e160) == Some([0x8b, 0x54, 0x24, 4]) {
         (base + p.print + 0x110) as *mut c_void
     } else {
         std::ptr::null_mut()
@@ -432,9 +489,10 @@ fn key_resolver(base: usize, p: crate::profiles::Screen) -> *mut c_void {
 }
 
 pub unsafe fn install(base: usize, p: crate::profiles::Screen) -> &'static str {
-    if let Err(reason) = layout(base, p) {
-        return reason;
-    }
+    let alternate = match layout(base, p) {
+        Ok(value) => value,
+        Err(reason) => return reason,
+    };
     let pool = (base + p.pool) as *mut c_void;
     let print = (base + p.print) as *mut c_void;
     unsafe {
@@ -455,7 +513,11 @@ pub unsafe fn install(base: usize, p: crate::profiles::Screen) -> &'static str {
         }
     }
     crate::native::screen_text_available();
-    if unsafe { gta_expand.is_null() } {
+    if alternate && unsafe { gta_expand.is_null() } {
+        "TextDraw: active via text storage, control key ABI unavailable\n"
+    } else if alternate {
+        "TextDraw: active via text storage with bindings\n"
+    } else if unsafe { gta_expand.is_null() } {
         "TextDraw: active, control key ABI unavailable\n"
     } else {
         "TextDraw: scoped font bridge active with bindings\n"
@@ -463,9 +525,71 @@ pub unsafe fn install(base: usize, p: crate::profiles::Screen) -> &'static str {
 }
 
 #[cfg(test)]
-pub fn check_layout(base: usize, p: crate::profiles::Screen) {
-    layout(base, p).unwrap();
+pub fn check_textdraw_layout(base: usize, p: crate::profiles::Screen) {
+    use crate::client::copy;
+    assert_eq!(layout(base, p), Ok(false));
     assert!(key_bridge(base, p));
+    // Only mutate a non-executable copy. Keep the original RVA differences
+    // between the pool, setter, text branch and font bridge.
+    let mut image = vec![0u8; p.draw + 0x420];
+    image[p.pool..p.pool + 0x40].copy_from_slice(&copy::<0x40>(base + p.pool).unwrap());
+    image[p.print..p.print + 0x120].copy_from_slice(&copy::<0x120>(base + p.print).unwrap());
+    image[p.draw - 0x520..].copy_from_slice(&copy::<0x940>(base + p.draw - 0x520).unwrap());
+    let addr = image.as_ptr() as usize;
+    assert_eq!(layout(addr, p), Ok(false));
+    let draw = p.draw;
+    let ctor = [draw + 0x180, draw + 0x260]
+        .into_iter()
+        .find(|&at| calls(addr + at + 0x140, addr + draw - 0x520))
+        .unwrap();
+    // Incompatible operands never become evidence of an external callback.
+    for bad in [draw + 2, draw - 0x2b5, draw - 0x154] {
+        image[bad] ^= 1;
+        assert!(layout(addr, p).is_err());
+        image[bad] ^= 1;
+    }
+    for site in [draw, draw - 0x2b7, draw - 0x156] {
+        let saved = image[site..site + 5].to_vec();
+        image[site..site + 5].copy_from_slice(&[0xe9, 0, 0, 0, 0]);
+        assert_eq!(layout(addr, p), Ok(true));
+        for bad in [
+            p.pool,
+            p.pool + 0x1e,
+            p.pool + 0x22,
+            draw - 0x4df,
+            draw - 0x42b,
+            draw - 0x422,
+            ctor + 0xb4,
+            ctor + 0x138,
+            ctor + 0x141,
+            draw + 14,
+            draw - 0x2ac,
+            draw - 0xd6,
+            p.print,
+            p.print + 17,
+        ] {
+            image[bad] ^= 1;
+            assert!(
+                layout(addr, p).is_err(),
+                "accepted invalid TextDraw field at {bad:x}"
+            );
+            image[bad] ^= 1;
+        }
+        image[site..site + 2].copy_from_slice(&[0xff, 0x25]);
+        assert_eq!(layout(addr, p), Ok(true));
+        image[site..site + 5].copy_from_slice(&saved);
+    }
+    for bad in [draw - 0x134, draw - 0x125, p.print + 0x110] {
+        image[bad] ^= 1;
+        assert!(!key_bridge(addr, p));
+        assert_eq!(layout(addr, p), Ok(false));
+        image[bad] ^= 1;
+    }
+}
+
+#[cfg(test)]
+pub fn check_layout(base: usize, p: crate::profiles::Screen) {
+    check_textdraw_layout(base, p);
     unsafe {
         assert!(st_check_gta_owner());
         let pool = (base + p.pool) as *mut c_void;

@@ -8,6 +8,8 @@ mod cef;
 // Client startup and game integration.
 #[path = "game/client.rs"]
 mod client;
+#[path = "game/compat.rs"]
+mod compat;
 #[path = "game/interfaces.rs"]
 mod interfaces;
 #[path = "game/native.rs"]
@@ -26,6 +28,8 @@ mod replacement;
 mod surfaces;
 #[path = "display/view.rs"]
 mod view;
+#[path = "display/world.rs"]
+mod world;
 
 // Translation and scheduling.
 #[path = "translation/alignment.rs"]

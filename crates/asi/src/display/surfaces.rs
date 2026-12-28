@@ -4,6 +4,9 @@
 mod outgoing;
 #[path = "surfaces/echo.rs"]
 mod echo;
+#[path = "surfaces/materials.rs"]
+mod materials;
+pub(crate) use materials::OBJECT_TEXT;
 pub(crate) use echo::{ChatRows, incoming_utf8, incoming_view};
 #[cfg(test)]
 use outgoing::{outgoing, outgoing_result, outgoing_route};
@@ -22,7 +25,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-#[repr(u8)]
+#[repr(u16)]
 enum Surface {
     Chat = 1,
     Dialog = 2,
@@ -30,14 +33,29 @@ enum Surface {
     Label = 8,
     Utf8Bubble,
     Utf8Label,
+    Material = 256,
 }
 
 impl Surface {
-    fn settings_bit(self) -> u8 {
+    fn route(self) -> u16 {
         match self {
-            Self::Utf8Bubble => Self::Bubble as u8,
-            Self::Utf8Label => Self::Label as u8,
-            _ => self as u8,
+            Self::Utf8Bubble => Self::Bubble as u16,
+            Self::Utf8Label => Self::Label as u16,
+            _ => self as u16,
+        }
+    }
+
+    fn settings_bit(self) -> u32 {
+        match self {
+            Self::Material => OBJECT_TEXT,
+            _ => self.route().into(),
+        }
+    }
+
+    fn epoch(self) -> u32 {
+        match self {
+            Self::Material => materials::material_epoch(),
+            _ => translation_epoch(),
         }
     }
 
@@ -66,7 +84,7 @@ impl Surface {
             Self::Dialog => 0,
             Self::Bubble | Self::Utf8Bubble => 1,
             Self::Chat => 2,
-            Self::Label | Self::Utf8Label => 3,
+            Self::Label | Self::Utf8Label | Self::Material => 3,
         }
     }
 }
@@ -118,7 +136,7 @@ struct Queue {
     foreground_due: bool,
     ready_order: VecDeque<(Surface, Arc<[u8]>)>,
     outgoing: Option<String>,
-    outgoing_path:u8,
+    outgoing_path: u16,
     local_preview: bool,
     reply: Option<String>,
     preview: Option<String>,
@@ -151,12 +169,12 @@ impl Queue {
             pooled: pool.is_some(),
             raw: pool.unwrap_or_else(|| job.raw.clone()),
             kind: job.kind,
-            epoch: translation_epoch(),
+            epoch: job.kind.epoch(),
         })
     }
 
     fn deliver(&mut self, work: Work, ready: Ready) -> bool {
-        if work.epoch != translation_epoch() {
+        if work.epoch != work.kind.epoch() {
             return false;
         }
         let Work { kind, raw, pooled, view, .. } = work;
@@ -403,6 +421,7 @@ extern "C" fn sample_labels(pool: usize) {
 
 pub fn configure(flags: u32, page: u32) {
     if let Ok(mut q) = QUEUE.lock() {
+        materials::invalidate(flags);
         EPOCH.fetch_add(1, Ordering::AcqRel);
         DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel);
         CEF_EPOCH.fetch_add(1, Ordering::AcqRel);
@@ -552,17 +571,20 @@ pub struct Reverse {
 }
 #[cfg(test)]
 pub fn invalidate_translations() {
-    invalidate_routes(crate::online::Changes(255));
+    invalidate_routes(crate::online::Changes(511));
 }
 
 pub fn update_flags(flags: u32) {
     if let Ok(mut q) = QUEUE.lock() {
         let disabled = q.flags & !flags;
+        if (q.flags ^ flags) & OBJECT_TEXT != 0 {
+            materials::invalidate(flags);
+        }
         q.flags = flags;
         if flags == 0 {
             q.receipts = Default::default();
         }
-        q.pending.retain(|job| disabled & u32::from(job.kind.settings_bit()) == 0);
+        q.pending.retain(|job| disabled & job.kind.settings_bit() == 0);
         if disabled & (u32::from(q.outgoing_path) << 2) != 0 {
             OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
             q.outgoing = None;
@@ -589,15 +611,18 @@ pub fn invalidate_routes(routes: crate::online::Changes) {
         }
         if mask & 16 != 0 { DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel); }
         if mask & 32 != 0 { CEF_EPOCH.fetch_add(1, Ordering::AcqRel); }
-        if mask & 15 != 0 {
+        if mask & Surface::Material.route() != 0 {
+            materials::invalidate(q.flags);
+        }
+        if mask & (15 | Surface::Material.route()) != 0 {
             for row in &mut q.seen {
-                if row.kind.settings_bit() & mask != 0 {
+                if row.kind.route() & mask != 0 {
                     row.answer = None;
                 }
             }
-            q.ready.retain(|kind, _| kind.settings_bit() & mask == 0);
-            q.ready_order.retain(|(kind, _)| kind.settings_bit() & mask == 0);
-            q.pending.retain(|job| job.kind.settings_bit() & mask == 0);
+            q.ready.retain(|kind, _| kind.route() & mask == 0);
+            q.ready_order.retain(|(kind, _)| kind.route() & mask == 0);
+            q.pending.retain(|job| job.kind.route() & mask == 0);
         }
     }
 }
@@ -696,7 +721,7 @@ pub fn tick(
             };
             use crate::language::Route;
             let output = match router.route_for(root, mode, doc, svc) {
-                Route::Translate(worker) => render(doc, worker, surface.settings_bit(), false),
+                Route::Translate(worker) => render(doc, worker, surface.route(), false),
                 Route::Original => Output::Failed,
                 Route::RetryAt(deadline) => {
                     if let Ok(mut q) = QUEUE.lock()
@@ -783,7 +808,7 @@ fn background(page: Page, svc: &mut Service, reserved: bool) {
 }
 fn run_surface(page: Page, svc: &mut Service, task: Work) {
     if let Some(view) = task.view.as_deref() {
-        publish(render(view, svc, task.kind.settings_bit(), false), task);
+        publish(render(view, svc, task.kind.route(), false), task);
         return;
     }
     let result = match task.kind.document(&task.raw, page) {
@@ -791,17 +816,17 @@ fn run_surface(page: Page, svc: &mut Service, task: Work) {
             render_label(&doc, svc, task);
             return;
         }
-        Ok(doc) => render(&doc, svc, task.kind.settings_bit(), false),
+        Ok(doc) => render(&doc, svc, task.kind.route(), false),
         Err(_) => Output::Failed,
     };
     publish(result, task);
 }
 fn render_label(doc: &Document, engine: &mut impl crate::pipeline::Engine, task: Work) -> bool {
     if doc.raw().len() > labels::MAX_DYNAMIC || !doc.spans().any(|(kind, _)| kind == samp_text::Kind::Number) {
-        return publish(render(doc, engine, Surface::Label as u8, false), task);
+        return publish(render(doc, engine, Surface::Label.route(), false), task);
     }
     let mut capture = labels::Capture::new(engine);
-    let result = render(doc, &mut capture, Surface::Label as u8, false);
+    let result = render(doc, &mut capture, Surface::Label.route(), false);
     let epoch = task.epoch;
     if publish(result, task) {
         capture.commit(epoch, doc.page());

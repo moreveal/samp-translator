@@ -36,8 +36,11 @@ pub(crate) const KEEP: usize = 100;
 const START: usize = 306 + (100 - KEEP) * SIZE;
 pub(crate) fn copy<const N: usize>(address: usize) -> Option<[u8; N]> {
     let mut data = [0; N];
-    if address < 0x10000 {
-        return None;
+    read_into(address, &mut data).then_some(data)
+}
+pub(crate) fn read_into(address: usize, data: &mut [u8]) -> bool {
+    if address < 0x10000 || data.is_empty() || address.checked_add(data.len()).is_none() {
+        return false;
     }
     // Copy into private storage so a disappearing chat object cannot be dereferenced.
     let ok = unsafe {
@@ -45,11 +48,11 @@ pub(crate) fn copy<const N: usize>(address: usize) -> Option<[u8; N]> {
             GetCurrentProcess(),
             address as _,
             data.as_mut_ptr().cast(),
-            N,
+            data.len(),
             null_mut(),
         )
     };
-    (ok != 0).then_some(data)
+    ok != 0
 }
 fn number(b: &[u8]) -> u32 {
     u32::from_le_bytes(b[..4].try_into().unwrap())

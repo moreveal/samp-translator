@@ -75,7 +75,7 @@ Remote endpoints require HTTPS. The refresh icon checks whether the server respo
 
 ## Translation modes
 
-**Read chat with one translator and reply with another.** For example, keep incoming chat on the CPU, use an online model for your replies and leave dialog replies untranslated. The gear beside each of the eight switches lets you choose a translator and set local fallback for that item.
+**Read chat with one translator and reply with another.** For example, keep incoming chat on the CPU, use an online model for your replies and leave dialog replies untranslated. The gear beside each switch lets you choose a translator and set local fallback for that item.
 
 | Mode | When to use it | What you need |
 | --- | --- | --- |
@@ -88,7 +88,7 @@ If the service is unavailable, local fallback tries an installed model. If trans
 
 1. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip), close GTA and remove older copies of the translator.
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
-3. Launch the game and press **Ctrl + Alt + T**. Check the server language, your language and the server encoding. Choose a mode and enable translation.
+3. Launch the game and press **Ctrl + Alt + T**. Check the server language, your language and the server encoding. Choose a mode and click **Enable translation** in the header.
 
 The game, ASI loader and models are separate downloads. Local translation runs without an API key, Python, MoonLoader or SAMPFUNCS. [Model setup](INSTALL.md)
 
@@ -103,6 +103,10 @@ The game, ASI loader and models are separate downloads. Local translation runs w
 | Send the field unchanged | Press **Alt + Enter** |
 
 Chat, dialogs, speech bubbles and 3D labels translate in place. The original stays visible while you wait. You can enable dialog replies separately. Password fields are excluded and slash commands pass through unchanged.
+
+If **Enable translation** is visible, translation is paused for every feature. Individual switches keep their settings. Click a feature name or switch to change it. Hover a dimmed feature to see why it is unavailable.
+
+Turn on **Object text** to translate signs that the server draws on objects. This experimental option starts disabled. Text baked into images stays unchanged. If the translation cannot fit or the font or Windows code page cannot display it, the original stays visible.
 
 For four seconds after you send a message, the plugin shows what you typed wherever the sent text appears in incoming translations, including chat and speech bubbles. It still translates the surrounding text. For edited or split messages, it keeps the part you sent. This also applies if another player sends the same text during those four seconds.
 

@@ -5,11 +5,10 @@ use preview::{check_menu_locale, check_preview};
 use translators::{ActiveWorkers, Translators, WorkerSettings};
 
 const CHAT_TRANSLATION: u32 = 1;
-const TRANSLATION_PAUSED: u32 = 16;
+use compat::PAUSED as TRANSLATION_PAUSED;
 const OUTGOING_CHAT: u32 = 256;
 const DIALOG_REPLIES: u32 = 512;
 const OUTGOING_INPUT: u32 = OUTGOING_CHAT | DIALOG_REPLIES;
-const SETTINGS_MASK: u32 = 4095;
 const MENU_LOCALE_MASK: u32 = 3 << 6;
 const CHINESE_MENU: u32 = 3 << 6;
 const PREVIEW_PAGE: usize = 3;
@@ -77,10 +76,9 @@ pub(crate) fn session(
     if check {
         page = PREVIEW_PAGE;
         mode = PREVIEW_MODE;
-        flags = 47 | 64;
+        flags = preview::PAUSED_CHAT;
     }
-    let available =
-        AVAILABLE.load(Ordering::Acquire) | 2048 | if demo { SCREEN_TEXT_OFF } else { 0 };
+    let features = Features::session(AVAILABLE.load(Ordering::Acquire), demo);
     if preview_check == Some(PreviewCheck::RestoreChineseMenu) {
         if (page, mode, flags & MENU_LOCALE_MASK) != (PREVIEW_PAGE, PREVIEW_MODE, CHINESE_MENU) {
             let _ = std::fs::write(
@@ -99,7 +97,7 @@ pub(crate) fn session(
                 routed_revision: 0,
                 replacement_history: false,
                 visible: true,
-                flags: (flags & (available | 0xd0 | SCREEN_TEXT_OFF)) | (available << 16),
+                flags: features.select(mode, flags).frame,
             },
             demo,
             &[],
@@ -185,6 +183,7 @@ pub(crate) fn session(
             let (old_mode, old_page, old_flags) = (mode, page, flags);
 
             (page, mode, flags) = unpack_action(action);
+            flags = features.save(old_flags, flags);
             if page != old_page {
                 gta = crate::gta::Worker::default();
             }
@@ -214,10 +213,14 @@ pub(crate) fn session(
                 || toggled & TRANSLATION_PAUSED != 0
                 || toggled == 0;
         }
-        let route_update = translators.update_routes(&root, mode);
+        let selected = features.select(mode, flags);
+        if !demo {
+            diagnostics.selection(&root, &selected);
+        }
+        let route_update = translators.update_routes(&root, mode, selected.flags & OBJECT_TEXT != 0);
         let routes = route_update.changes;
-        let effective = flags & (available | 0xd0 | SCREEN_TEXT_OFF);
-        let active = mode != 0 && flags & TRANSLATION_PAUSED == 0;
+        let effective = selected.flags;
+        let active = selected.active;
         if start {
             crate::surfaces::configure(if active { effective } else { 0 }, page as u32);
             echoes = Default::default();
@@ -233,7 +236,7 @@ pub(crate) fn session(
             if routes.0 & 16 != 0 {
                 gta.reset_translation();
             }
-            if routes.0 & CHAT_TRANSLATION as u8 != 0 || toggled & CHAT_TRANSLATION != 0 {
+            if routes.0 & CHAT_TRANSLATION as u16 != 0 || toggled & CHAT_TRANSLATION != 0 {
                 last = None;
             }
         }
@@ -255,7 +258,7 @@ pub(crate) fn session(
         start = false;
         if let Some(switched) = gpu_switch {
             crate::surfaces::invalidate_routes(switched);
-            if switched.0 & CHAT_TRANSLATION as u8 != 0 {
+            if switched.0 & CHAT_TRANSLATION as u16 != 0 {
                 last = None;
             }
             if switched.0 & 16 != 0 {
@@ -263,8 +266,8 @@ pub(crate) fn session(
             }
         }
         if !demo {
-            crate::gta::configure(screen_text_enabled(active, flags, available));
-            crate::cef::configure(active && flags & 2048 == 0);
+            crate::gta::configure(selected.enabled & SCREEN_TEXT_OFF != 0);
+            crate::cef::configure(selected.enabled & 2048 != 0);
         }
         let workers = translators.active_workers();
         let status = workers.status(active);
@@ -283,7 +286,7 @@ pub(crate) fn session(
             routed_revision: router.poll(),
             replacement_history: external,
             visible,
-            flags: effective | (available << 16),
+            flags: selected.frame,
         };
         if !demo && !external && !rows.is_empty() {
             chat_event(1 << 21);
@@ -353,7 +356,17 @@ pub(crate) fn session(
             publish_chat(profile, state, demo, &rows, &items);
             previous = rows;
             last = Some(state);
+            if check && flags == preview::PAUSED_CHAT {
+                preview::check_switches(&root, hwnd, state, &items)?;
+                continue;
+            }
             if check && state.answer_revision >= 4 {
+                if flags == preview::RESUMED_CHAT {
+                    preview::check_resumed(&root, hwnd, state, &items)?;
+                    // Restore the original preview setup for the remaining captures.
+                    apply_settings(page as i32, mode as i32, 47 | 64 | OBJECT_TEXT, profile);
+                    continue;
+                }
                 check_preview(&root, hwnd, &items, since, || {
                     crate::surfaces::tick(
                         codec,

@@ -24,6 +24,15 @@ struct TipProbe {
     ImVec2 point{};
     const char *shown = nullptr;
 } tipProbe;
+struct ResumeProbe {
+    int check = 0, pass = 0;
+    ImVec2 action{}, bubble{}, label{};
+    void remember(ImVec2 &target) const {
+        const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        target = {(a.x+b.x)*.5f, (a.y+b.y)*.5f};
+    }
+} resumeProbe;
+bool previewAnimation = false;
 bool hoverTip(int item) {
     if (tipProbe.item == item) {
         const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -57,7 +66,8 @@ bool menuHanAvailable = false;
 unsigned options = 47;
 constexpr unsigned screenTextOff = 1024;
 constexpr unsigned cefTextOff = 2048;
-constexpr unsigned optionMask = 815 | screenTextOff | cefTextOff;
+constexpr unsigned objectText = 4096;
+constexpr unsigned optionMask = 815 | screenTextOff | cefTextOff | objectText;
 
 auto accent = ImVec4(.80f, .70f, 1.f, 1);
 auto muted = ImVec4(.76f, .72f, .83f, 1);
@@ -235,13 +245,15 @@ float ease(ImGuiID id, bool active) {
     auto store = GetStateStorage();
     float v = store->GetFloat(id, active ? 1.f : 0.f);
     auto last = unsigned(store->GetInt(id ^ 0xd68c15df, unsigned(now)));
-    float dt = std::min(250u, unsigned(now) - last) * .001f;
+    // Hidden test frames can share one clock tick. Advance switches using the fixture clock.
+    float dt = previewAnimation ? .1f : std::min(250u, unsigned(now) - last) * .001f;
     v += ((active ? 1.f : 0.f) - v) * (1 - std::exp(-dt * 21));
     store->SetInt(id ^ 0xd68c15df, int(now));
     store->SetFloat(id, v);
     return v;
 }
-void toggleRow(const char *label, unsigned mask, float width, unsigned *setting = nullptr) {
+void toggleRow(const char *label, unsigned mask, float width, unsigned *setting = nullptr,
+               bool available = true) {
     using namespace ImGui;
     bool power = !label || mask == 16;
     PushID(int(mask));
@@ -251,7 +263,8 @@ void toggleRow(const char *label, unsigned mask, float width, unsigned *setting 
         else options ^= mask;
     }
     bool on = setting ? *setting != 0 : ((options ^ (screenTextOff | cefTextOff)) & mask) != 0;
-    float t = ease(GetID("on"), on), hover = ease(GetID("hover"), IsItemHovered());
+    float t = available ? ease(GetID("on"), on) : 0.f;
+    float hover = ease(GetID("hover"), IsItemHovered());
     auto d = GetWindowDrawList();
     float x = pos.x + width - 32, y = pos.y + 3;
     if (!power) {
@@ -541,6 +554,62 @@ extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
         io.AddKeyEvent(k, msg == WM_KEYDOWN);
     return typing;
 }
+const char *unavailableReason(unsigned bit) {
+    if (bit == 4)
+        return tr("Переводчик не смог подключиться к отрисовке реплик над игроками.",
+                  "The translator could not access the way this client draws chat bubbles.",
+                  "Перекладач не зміг підключитися до відображення реплік над гравцями.",
+                  "翻译器无法访问此客户端的聊天气泡绘制功能。");
+    if (bit == 8)
+        return tr("Переводчик не смог подключиться к отрисовке 3D-надписей.",
+                  "The translator could not access the way this client draws 3D labels.",
+                  "Перекладач не зміг підключитися до відображення 3D-написів.",
+                  "翻译器无法访问此客户端的 3D 标识绘制功能。");
+    if (bit == 256 || bit == 512)
+        return tr("В этой сборке не удалось подключиться к полю ввода. Отправка работает как обычно.",
+                  "The translator could not access this client's input field. You can still send the original text.",
+                  "У цій збірці не вдалося підключитися до поля введення. Надсилання працює як завжди.",
+                  "翻译器无法访问此客户端的输入框。你仍然可以发送原文。");
+    return tr("Переводчик не смог подключиться к отрисовке этого текста в вашей сборке.",
+              "The translator could not access this client's text renderer for this feature.",
+              "Перекладач не зміг підключитися до відображення цього тексту у вашій збірці.",
+              "翻译器无法访问此客户端中绘制这类文字的功能。");
+}
+
+void featureTip(unsigned bit, bool available, bool toggle, const char *help) {
+    using namespace ImGui;
+    if (toggle && available && enabled)
+        return;
+    const int probe = !toggle && bit == screenTextOff ? 3 :
+                      !available && !toggle && bit == 8 ? 4 :
+                      !available && toggle && bit == 4 ? 5 : -1;
+    if (probe >= 0 && tipProbe.item == probe)
+        hoverTip(probe);
+    if (!IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayNormal))
+        return;
+    const char *text = available ? help : unavailableReason(bit);
+    if (probe >= 0 && tipProbe.item == probe)
+        tipProbe.shown = text;
+    BeginTooltip();
+    PushTextWrapPos(300);
+    if (!available)
+        TextColored(accent, "%s", tr("Недоступно в этой сборке", "Unavailable in this client",
+                                     "Недоступно в цій збірці", "此客户端无法使用"));
+    TextUnformatted(text);
+    if (!available)
+        TextUnformatted(tr("Проверьте SAMPTranslator/startup.log или попробуйте другую сборку клиента.",
+                           "Check SAMPTranslator/startup.log or try another client build.",
+                           "Перевірте SAMPTranslator/startup.log або спробуйте іншу збірку клієнта.",
+                           "请查看 SAMPTranslator/startup.log 或尝试其他客户端版本。"));
+    else if (!enabled)
+        TextUnformatted(tr("Перевод на паузе. Нажмите «Включить перевод» вверху.",
+                           "Translation is paused. Click Enable translation at the top.",
+                           "Переклад призупинено. Натисніть «Увімкнути переклад» угорі.",
+                           "翻译已暂停。点击上方的“启用翻译”。"));
+    PopTextWrapPos();
+    EndTooltip();
+}
+
 void settings(const Frame &f, bool demo) {
     using namespace ImGui;
     const int oldSrc = src, oldDst = dst, oldCodec = codec, oldLocale = locale;
@@ -567,7 +636,7 @@ void settings(const Frame &f, bool demo) {
     menuOffset = {left + expectedWidth * .5f - centerX, upper + menuMeasured.y * .5f - size.y * .5f};
     SetNextWindowPos({centerX + menuOffset.x, size.y * .5f + menuOffset.y},
                      ImGuiCond_Always, {.5f, .5f});
-    const bool tight = size.y < 490 || (enabled && f.status != 0 && size.y < 550);
+    const bool tight = size.y < 522 || (enabled && f.status != 0 && size.y < 582);
     const float pad = tight ? 13.f : 20.f;
     PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, tight ? 10.f : 16.f});
     PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, tight ? 5.f : 8.f});
@@ -602,9 +671,11 @@ void settings(const Frame &f, bool demo) {
     const auto cap = heading->FindGlyph('M');
     const float titleY = std::round(titleMid - (cap->Y0 + cap->Y1) * .5f);
     d->AddText(heading, heading->FontSize, {x + 42, titleY}, IM_COL32_WHITE, "SAMP Translator");
-    const auto credit = GetFont()->FindGlyph('b');
-    d->AddText({x + 42, std::round(mid + 8 - (credit->Y0 + credit->Y1) * .5f)},
-               IM_COL32(183, 162, 217, 255), "by moreveal");
+    if (enabled) {
+        const auto credit = GetFont()->FindGlyph('b');
+        d->AddText({x + 42, std::round(mid + 8 - (credit->Y0 + credit->Y1) * .5f)},
+                   IM_COL32(183, 162, 217, 255), "by moreveal");
+    }
     constexpr float localeWidth = 80;
     const float headerControls = 26 + 32 + localeWidth + 26 + 4 * GetStyle().ItemSpacing.x;
     {
@@ -629,25 +700,49 @@ void settings(const Frame &f, bool demo) {
             d->AddText({badge + inset - left, textY}, IM_COL32(221, 202, 255, 255), version);
         }
     }
+    const char *resume = tr("Включить перевод", "Enable translation", "Увімкнути переклад", "启用翻译");
+    const float actionTop = std::round(mid + 1);
     SetCursorScreenPos({x, top});
-    InvisibleButton("##move-settings", {w - headerControls, bottom - top});
+    InvisibleButton("##move-settings", {w - headerControls, (enabled ? bottom : actionTop) - top});
     menuDragging = IsItemActive() && GetIO().MouseDown[0];
-    SameLine();
-    SetCursorPosY(mid - GetWindowPos().y - 12);
+    if (!enabled) {
+        // The second header line is a separate hit target. Keep the title draggable.
+        const ImVec2 start{x + 39, actionTop};
+        const float width = CalcTextSize(resume).x + 25;
+        const float height = std::min(21.f, bottom - actionTop - 1);
+        SetCursorScreenPos(start);
+        if (InvisibleButton("##resume", {width, height}))
+            enabled = true;
+        if (resumeProbe.check)
+            resumeProbe.remember(resumeProbe.action);
+        const bool hover = IsItemHovered();
+        d->AddRectFilled(start, {start.x + width, start.y + height},
+                         hover ? IM_COL32(139, 86, 240, 255) : IM_COL32(108, 61, 205, 255), 5);
+        const float cy = std::round(start.y + height * .5f);
+        d->AddTriangleFilled({start.x + 7, cy - 4}, {start.x + 7, cy + 4},
+                             {start.x + 13, cy}, IM_COL32_WHITE);
+        d->AddText({start.x + 17, std::round(cy - GetFontSize() * .5f)}, IM_COL32_WHITE, resume);
+        if (hover)
+            SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
+    SetCursorScreenPos({x + w - headerControls + GetStyle().ItemSpacing.x, mid - 12});
     auto eye = GetCursorScreenPos();
-    BeginDisabled(!(f.flags >> 16 & 32));
+    const bool canHover = (f.flags >> 16 & 32) != 0;
+    BeginDisabled(!canHover);
     if (InvisibleButton("##original", {26, 24}))
         options ^= 32;
     centeredIcon(d, {eye.x + 13, mid}, options & 32 ? 0xe890 : 0xed1a,
                  IsItemHovered() ? IM_COL32_WHITE : GetColorU32(options & 32 ? accent : muted));
-    if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    EndDisabled();
+    if (!canHover)
+        featureTip(32, false, false, nullptr);
+    else if (IsItemHovered())
         SetTooltip("%s", options & 32
             ? tr("Оригинал при наведении включён. Нажмите, чтобы выключить.",
                  "Original on hover is on. Click to turn it off.",
                  "Оригінал при наведенні увімкнено. Натисніть, щоб вимкнути.", "悬停显示原文已开启，点击关闭。")
             : tr("Показывать оригинал при наведении", "Show original on hover",
                  "Показувати оригінал при наведенні", "悬停显示原文"));
-    EndDisabled();
     SameLine(0, 8);
     SetCursorPosY(mid - GetWindowPos().y - 12);
     if (enabled)
@@ -657,7 +752,9 @@ void settings(const Frame &f, bool demo) {
     toggleRow("##power", 16, 32);
     if (hoverTip(0))
         showTip(0, enabled ? tr("Выключить перевод", "Turn off translation", "Вимкнути переклад", "关闭翻译")
-                                 : tr("Включить перевод", "Enable translation", "Увімкнути переклад", "启用翻译"));
+                           : tr("Перевод на паузе. Нажмите, чтобы включить.",
+                                "Translation is paused. Click to enable it.",
+                                "Переклад призупинено. Натисніть, щоб увімкнути.", "翻译已暂停。点击启用。"));
     enabled = (options & 16) != 0;
     options &= ~16u;
     SameLine();
@@ -763,32 +860,27 @@ void settings(const Frame &f, bool demo) {
     };
     online_hub(&hub, false);
     auto feature = [&](const char *label, unsigned bit, int path, const char *help) {
-        BeginDisabled(!(f.flags >> 16 & bit));
+        const bool available = (f.flags >> 16 & bit) != 0;
+        BeginDisabled(!available);
         PushID(int(bit));
         auto origin = GetCursorScreenPos();
         if (InvisibleButton("##label", {cell - 62, 24}))
             options ^= bit;
-        const bool on = ((options ^ (screenTextOff | cefTextOff)) & bit) != 0;
+        if (resumeProbe.check && bit == 4)
+            resumeProbe.remember(resumeProbe.bubble);
         d->AddText({origin.x, origin.y + 3},
-                   GetColorU32(on || IsItemHovered() ? ImGuiCol_Text : ImGuiCol_TextDisabled), label);
-        if (bit == screenTextOff && tipProbe.item == 3)
-            hoverTip(3);
-        if (IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-            if (bit == screenTextOff && tipProbe.item == 3)
-                tipProbe.shown = help;
-            BeginTooltip();
-            PushTextWrapPos(300);
-            TextUnformatted(help);
-            PopTextWrapPos();
-            EndTooltip();
-        }
+                   GetColorU32(available ? ImGuiCol_Text : ImGuiCol_TextDisabled), label);
         EndDisabled();
+        featureTip(bit, available, false, help);
         SameLine(0, 2);
         pathSettings(label, unsigned(path));
         SameLine(0, 4);
-        BeginDisabled(!(f.flags >> 16 & bit));
-        toggleRow(nullptr, bit, 32);
+        BeginDisabled(!available);
+        toggleRow(nullptr, bit, 32, nullptr, available);
+        if (resumeProbe.check && bit == 8)
+            resumeProbe.remember(resumeProbe.label);
         EndDisabled();
+        featureTip(bit, available, true, help);
         PopID();
     };
     section(tr("Входящие сообщения", "Incoming translation", "Переклад із сервера", "接收时翻译"), false);
@@ -815,6 +907,11 @@ void settings(const Frame &f, bool demo) {
             tr("Переводить текст веб-интерфейсов в кастомных лаунчерах. Совместимость зависит от реализации CEF: работа поддерживается не во всех сборках.",
                "Translate text in web interfaces used by custom launchers. Compatibility depends on the CEF implementation. Support varies between game builds.",
                "Перекладати текст вебінтерфейсів у кастомних лаунчерах. Сумісність залежить від реалізації CEF: підтримуються не всі збірки.", "翻译自定义启动器中的网页界面文字。兼容性取决于 CEF 实现，不同游戏版本支持程度不同。"));
+    feature(tr("На объектах", "Object text", "На об’єктах", "物体文字"), objectText, 8,
+            tr("Переводить текст на вывесках, табличках и других объектах. Надписи на картинках останутся без изменений.",
+               "Translate text on signs and other objects. Text embedded in images stays unchanged.",
+               "Перекладати текст на вивісках, табличках та інших об’єктах. Написи на зображеннях залишаться без змін.",
+               "翻译招牌、告示牌等物体上的文字。图片中的文字保持不变。"));
     section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням", "发送时翻译"), true);
     feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат", "我的聊天消息"), 256, 6,
             tr("Enter — отправить перевод\nAlt+Enter — отправить без перевода",
@@ -1342,9 +1439,22 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         toggle = menu;
     if (toggle)
         menu = !menu;
+    const bool checkResume = check == 53 || check == 54;
+    if (checkResume) {
+        if (resumeProbe.check != check) {
+            resumeProbe = {};
+            resumeProbe.check = check;
+        }
+        menu = true;
+        panel = false;
+        menuOffset = {};
+    } else {
+        resumeProbe = {};
+    }
     const bool switchChinese = check == 47;
     const bool restoreChinese = check == 48 || check == 49;
-    if (toggle || (menu && menuProfile != f.profile) || (switchChinese && chineseMenuTest < 0) ||
+    if (toggle || (menu && menuProfile != f.profile) || (checkResume && resumeProbe.pass == 0) ||
+        (switchChinese && chineseMenuTest < 0) ||
         restoreChinese) {
         menuProfile = f.profile;
         SecureZeroMemory(&form, sizeof form);
@@ -1417,7 +1527,9 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     auto &io = GetIO();
     // A very small viewport scales the entire settings canvas and its hit targets together.
-    const float scale = menu ? std::min({1.f, vp.Width / 464.f, vp.Height / (panel ? onlineHeight() + 12.f : 440.f)}) : 1.f;
+    // A short Connections panel still shares the canvas with all five switch rows.
+    const float menuHeight = panel ? std::max(440.f, onlineHeight() + 12.f) : 440.f;
+    const float scale = menu ? std::min({1.f, vp.Width / 464.f, vp.Height / menuHeight}) : 1.f;
     io.DisplaySize = {vp.Width / scale, vp.Height / scale};
     POINT p{};
     GetCursorPos(&p);
@@ -1500,21 +1612,28 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         moveTest = -1;
     }
     const bool screenTip = check >= 33 && check <= 35;
-    const bool checkTip = check >= 18 && check <= 35;
+    const bool unavailableTip = check == 51 || check == 52;
+    const bool checkTip = (check >= 18 && check <= 35) || unavailableTip;
     const int tipCase = (check - 18) % 5;
     if (checkTip) {
         menu = true;
         panel = false;
-        enabled = screenTip || tipCase != 3;
-        locale = screenTip ? check - 33 : (check - 18) / 5;
+        enabled = unavailableTip || screenTip || tipCase != 3;
+        locale = unavailableTip ? (check == 51 ? englishLocale : 0) : screenTip ? check - 33 : (check - 18) / 5;
         hint = {};
-        tipProbe.item = screenTip ? 3 : tipCase == 3 ? 0 : tipCase == 4 ? 2 : tipCase;
+        tipProbe.item = unavailableTip ? check - 47 : screenTip ? 3 : tipCase == 3 ? 0 : tipCase == 4 ? 2 : tipCase;
         tipProbe.shown = nullptr;
         // Dismiss the previous language list outside the settings panel.
         io.MousePos = tipProbe.step < 2 ? ImVec2(12, 12) : tipProbe.point;
         io.MouseDown[0] = tipProbe.step++ == 0;
     } else {
         tipProbe = {};
+    }
+    if (checkResume) {
+        const int pass = resumeProbe.pass++;
+        io.MousePos = check == 53 || pass < 2 || pass > 15 ? ImVec2(2, 2)
+                    : pass < 7 ? resumeProbe.action : pass < 12 ? resumeProbe.bubble : resumeProbe.label;
+        io.MouseDown[0] = check == 54 && (pass == 3 || pass == 8 || pass == 13);
     }
     static int onlineTest = 0;
     static int pasteReads=0;
@@ -1566,7 +1685,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     io.DeltaTime = std::clamp(std::chrono::duration<float>(now - previousFrame).count(), .00001f, .1f);
     previousFrame = now;
     if (check)
-        io.DeltaTime = screenTip ? .1f : 1.f / 60.f;
+        io.DeltaTime = screenTip || unavailableTip || checkResume ? .1f : 1.f / 60.f;
+    previewAnimation = check != 0;
     NewFrame();
     if (check == 4 || check == 5) {
         menu = false;
@@ -1647,7 +1767,14 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         draw->AddRectFilled({left - 12, 16}, {left + size.x + 12, 32 + size.y}, IM_COL32(29, 22, 43, 242), 7);
         draw->AddText(GetFont(), GetFontSize(), {left, 24}, IM_COL32(239, 230, 255, 255), label, nullptr, wrap);
     }
-    if (check == 6 || check == 11) {
+    if (unavailableTip) {
+        Frame sample = f;
+        sample.flags &= ~((4u | 8u) << 16);
+        const unsigned saved = options;
+        options &= ~(4u | 8u);
+        settings(sample, false);
+        options = saved;
+    } else if (check == 6 || check == 11) {
         panel = false;
         Frame sample = f;
         sample.status = check == 6 ? 68 : 0;
@@ -1673,8 +1800,13 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         pendingTip=draws;
     else
         ImGui_ImplDX9_RenderDrawData(draws);
+    if (check == 54 && resumeProbe.pass == 22)
+        menu = false;
     settingsVisible.store(menu);
     updateWheel(menu);
+    if (checkResume)
+        return check == 53 ? !enabled && !(options & 12) && resumeProbe.action.x > 0
+                           : enabled && (options & 15) == 15 && choice == f.mode;
     if (pathPreview)
         return pathOpen && pathPreview >= 17;
     if (checkTip) {

@@ -168,6 +168,7 @@ fn only_effective_routes_invalidate_their_direction() {
     check(&cfg, &next, false, false);
 
     cfg.paths[..6].fill(3);
+    cfg.object_text.provider = 3;
     next = cfg.clone();
     next.input = 0;
     next.profiles[3].format = 1;
@@ -222,6 +223,7 @@ fn catalog_refresh_ignores_saved_model_and_busy_status() {
         },
     );
     let mut session = Session {
+        object_text: false,
         cfg,
         checks: vec![],
         mode: 1,
@@ -287,6 +289,7 @@ fn saving_unused_profile_keeps_the_active_route_and_usage() {
         ..Default::default()
     };
     let mut session = Session {
+        object_text: false,
         cfg: cfg.clone(),
         checks: vec![],
         mode: 1,
@@ -333,6 +336,7 @@ fn paths_inherit_types_and_keep_one_local_family() {
     assert_eq!(cfg.local_backup, [true; 8]);
     cfg.local_backup.fill(false);
     let session = Session {
+        object_text: false,
         cfg: cfg.clone(),
         checks: vec![],
         mode: 1,
@@ -342,11 +346,69 @@ fn paths_inherit_types_and_keep_one_local_family() {
     assert!(session.owner(true) == Owner::Installed);
     cfg.local_backup[6] = true;
     let session = Session {
+        object_text: false,
         cfg,
         checks: vec![],
         mode: 1,
     };
     assert!(!session.enabled(true));
+}
+
+#[test]
+fn object_text_migrates_as_an_independent_incoming_route() {
+    let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+    legacy.as_object_mut().unwrap().remove("object_text");
+    legacy["input"] = 10.into();
+    legacy["output"] = 2.into();
+    legacy["paths"][3] = 16.into();
+    let cfg: Settings = serde_json::from_value(legacy).unwrap();
+    assert!(cfg.valid());
+    assert_eq!(cfg.selected(OBJECT_TEXT), 10);
+    assert_eq!(cfg.selected(3), 16);
+    assert_eq!(cfg.selected(7), 2);
+    assert!(cfg.object_text.local_backup);
+
+    let mut next = cfg.clone();
+    next.object_text = ObjectRoute { provider: 0, local_backup: false };
+    let changed = cfg.changes(&next);
+    assert_eq!(changed, Changes(256));
+    assert!(changed.incoming() && !changed.outgoing());
+    let saved = serde_json::to_value(&next).unwrap();
+    assert_eq!(saved["paths"].as_array().unwrap().len(), 8);
+    assert_eq!(saved["local_backup"].as_array().unwrap().len(), 8);
+    let mut cfg: Settings = serde_json::from_value(saved).unwrap();
+    assert_eq!(cfg.path(OBJECT_TEXT), (0, false));
+    cfg.local_backup.fill(false);
+    let mut session = Session { object_text: false, cfg, checks: vec![], mode: 1 };
+    assert!(session.owner(false) == Owner::Network);
+    session.set_object_text(true);
+    assert_eq!(session.local_paths(), Changes(256));
+    assert!(session.owner(false) == Owner::Cpu);
+    assert!(session.enabled(true));
+    session.cfg.object_text.provider = 15;
+    assert!(!session.cfg.valid());
+    session.cfg.object_text.provider = 100;
+    assert!(!session.cfg.valid());
+}
+
+#[test]
+fn object_provider_round_trips_through_the_menu_and_can_be_removed() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let old = std::mem::take(&mut *STATE.lock().unwrap());
+    let mut hub: Hub = unsafe { std::mem::zeroed() };
+    assert!(unsafe { online_hub(&mut hub, false) });
+    hub.path[OBJECT_TEXT] = 10;
+    hub.backup[OBJECT_TEXT] = 0;
+    hub.path[7] = 2;
+    assert!(unsafe { online_hub(&mut hub, true) });
+    let mut copy: Hub = unsafe { std::mem::zeroed() };
+    assert!(unsafe { online_hub(&mut copy, false) });
+    online_remove(10);
+    let shown = std::mem::replace(&mut *STATE.lock().unwrap(), old);
+    assert_eq!(copy.path, hub.path);
+    assert_eq!(copy.backup, hub.backup);
+    assert_eq!(shown.settings.path(OBJECT_TEXT), (usize::MAX, false));
+    assert_eq!(shown.settings.path(7), (2, true));
 }
 
 #[test]
@@ -358,7 +420,7 @@ fn old_gpu_setting_keeps_cpu_and_online_routes() {
     saved["local_backup"][7] = false.into();
     let cfg: Settings = serde_json::from_value(saved).unwrap();
     assert!(cfg.valid());
-    let session = Session { cfg, checks: vec![], mode: 1 };
+    let session = Session { object_text: false, cfg, checks: vec![], mode: 1 };
     assert!(session.owner(false) == Owner::Cpu);
     assert!(session.owner(true) == Owner::Installed);
     assert_eq!(session.cfg.selected(6), 2);
@@ -433,6 +495,26 @@ fn per_path_api_and_local_fallback() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!local.paths.contains_key(&2));
+
+    // Object text can override a cached local answer without changing other routes.
+    let (profile, task) = endpoint("Как добраться до аэропорта?", 200);
+    let mut cfg = Settings::default();
+    cfg.profiles[10] = profile;
+    cfg.object_text = ObjectRoute { provider: 10, local_backup: false };
+    PATH_CONTEXT.with(|c| *c.borrow_mut() = Some((std::rc::Rc::new(cfg), root.clone(), 1)));
+    let began = Instant::now();
+    loop {
+        assert!(local.poll() && began.elapsed() < Duration::from_secs(20));
+        if let Some(text) = render(&doc, &mut local, 256, false).tagged(0xffffff) {
+            assert_eq!(text, "Как добраться до аэропорта?");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(task.join().unwrap(), "Where is the airport?");
+    local.invalidate_paths(256);
+    assert!(!local.paths.contains_key(&256));
+    assert!(render(&doc, &mut local, 2, false).tagged(0xffffff).unwrap().contains("аэропорт"));
 
     // A typing pause must never reach the provider, even after a previous final.
     for source in [64, 128] {

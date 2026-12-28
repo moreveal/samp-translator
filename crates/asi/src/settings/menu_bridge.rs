@@ -127,14 +127,8 @@ unsafe extern "thiscall" fn lookup<const LINE: usize>(
 }
 
 fn layout(base: usize, p: crate::profiles::Screen) -> Result<(), &'static str> {
-    let call = |site: usize, target: usize| {
-        copy::<5>(base + site).is_some_and(|b| {
-            b[0] == 0xe8
-                && (site + 5)
-                    .wrapping_add_signed(i32::from_le_bytes(b[1..].try_into().unwrap()) as isize)
-                    == target
-        })
-    };
+    use crate::compat::{calls, matches};
+    let call = |site, target| calls(base + site, base + target);
     // Show and Hide operate on the CMenu itself, not the pool's ID argument.
     let (columns, handle, stride) = match p.line {
         32 => (0x71, 0xb4, [0xc1, 0xe0, 5, 0x8d, 0x44, 8, 0x21]),
@@ -143,20 +137,20 @@ fn layout(base: usize, p: crate::profiles::Screen) -> Result<(), &'static str> {
     };
     if !call(p.lookup - 102, p.menu)
         || !call(p.lookup - 21, p.menu - 0xd0)
-        || copy::<6>(base + p.menu) != Some([0x51, 0x53, 0x55, 0x56, 0x8b, 0xf1])
-        || copy::<7>(base + p.menu + 24) != Some([0x0f, 0xb6, 0x86, columns, 3, 0, 0])
-        || copy::<6>(base + p.menu - 0xd0) != Some([0x8b, 0x81, handle, 3, 0, 0])
+        || !matches(base + p.menu, &[0x51, 0x53, 0x55, 0x56, 0x8b, 0xf1])
+        || !matches(base + p.menu + 24, &[0x0f, 0xb6, 0x86, columns, 3, 0, 0])
+        || !matches(base + p.menu - 0xd0, &[0x8b, 0x81, handle, 3, 0, 0])
     {
         return Err("Classic menu unavailable: show or hide layout mismatch\n");
     }
     // The resolver uses the current pool slot and returns a borrowed pointer.
     if !call(p.lookup_call, p.lookup)
-        || copy::<7>(base + p.lookup) != Some([0x51, 0x8a, 0x81, 0, 4, 0, 0])
+        || !matches(base + p.lookup, &[0x51, 0x8a, 0x81, 0, 4, 0, 0])
         || !call(p.lookup + 57, p.menu - 0x90)
         || !call(p.lookup + 310, p.menu - 0xb0)
         || !call(p.lookup + 338, p.menu - 0xb0)
-        || copy::<3>(base + p.menu - 0x90) != Some([0x8d, 0x41, 1])
-        || copy::<7>(base + p.menu - 0xb0 + 13) != Some(stride)
+        || !matches(base + p.menu - 0x90, &[0x8d, 0x41, 1])
+        || !matches(base + p.menu - 0xb0 + 13, &stride)
     {
         return Err("Classic menu unavailable: text lookup layout mismatch\n");
     }

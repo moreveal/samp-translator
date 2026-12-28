@@ -5,9 +5,30 @@ pub(super) struct Diagnostics {
     last_size: u32,
     recorded: u32,
     recorded_display: u32,
+    selection: Option<(bool, u32)>,
 }
 
 impl Diagnostics {
+    pub(super) fn selection(&mut self, root: &std::path::Path, state: &compat::Selection) {
+        use std::io::Write;
+        if self.selection == Some((state.active, state.frame)) {
+            return;
+        }
+        self.selection = Some((state.active, state.frame));
+        let label = |bit| {
+            if (state.frame >> 16) & bit == 0 { "unavailable" }
+            else if state.flags & bit == 0 { "off" }
+            else if !state.active { "paused" }
+            else { "on" }
+        };
+        if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(root.join("startup.log")) {
+            let _ = writeln!(log,
+                "Translation {}. Chat {}, bubbles {}, labels {}, object text {}. Enabled features: {:#x}",
+                if state.active { "enabled" } else { "paused" },
+                label(1), label(4), label(8), label(OBJECT_TEXT), state.enabled);
+        }
+    }
+
     pub(super) fn record(&mut self, root: &std::path::Path, demo: bool) -> u32 {
         let events = CHAT_EVENTS.load(Ordering::Relaxed);
         let display = DISPLAY_EVENTS.load(Ordering::Relaxed);
@@ -19,7 +40,10 @@ impl Diagnostics {
             {
                 use DisplayEvent::*;
                 for stage in [MenuShow, MenuHide, MenuLookup, MenuOwnedField, MenuReplacement,
-                              HudShow, HudOwnedMessage, HudPrint, HudTranslated, HudFit] {
+                              HudShow, HudOwnedMessage, HudPrint, HudTranslated, HudFit,
+                              MaterialObserved, MaterialTranslated, MaterialBound,
+                              MaterialDeviceLost, MaterialRejected,
+                              WorldLabelDrawn, WorldBubbleDrawn] {
                     if (display & !self.recorded_display) & (1 << stage as u32) != 0 {
                         let _ = writeln!(log, "display: {stage:?}");
                     }

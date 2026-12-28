@@ -57,9 +57,9 @@ pub struct Service {
     llm: Option<batch::Queue>,
     pub hub_owner: bool,
     pub local_unavailable: bool,
-    pub paths: std::collections::HashMap<u8, Box<Service>>,
-    pub path_errors: std::collections::HashMap<u8, Instant>,
-    pub selected: u8,
+    pub paths: std::collections::HashMap<u16, Box<Service>>,
+    pub path_errors: std::collections::HashMap<u16, Instant>,
+    pub selected: u16,
     pub local_fallback: bool,
     pub shared: bool,
     pub remote: Option<usize>,
@@ -78,7 +78,7 @@ pub struct Service {
     pub history: crate::view::History,
     pub revision: u64,
     pub structure: crate::structure::Observer,
-    boundaries: std::collections::HashMap<String, (u8, usize)>,
+    boundaries: std::collections::HashMap<String, (u16, usize)>,
     pending: Option<String>,
     obsolete: bool,
     started: Instant,
@@ -390,7 +390,7 @@ impl Service {
         }
     }
     // A worker and its pending request belong to one source. Preserve siblings.
-    pub fn invalidate_paths(&mut self, mask: u8) {
+    pub fn invalidate_paths(&mut self, mask: u16) {
         self.paths.retain(|source, _| source & mask == 0);
         self.path_errors.retain(|source, _| source & mask == 0);
         if mask & 1 != 0 {
@@ -534,7 +534,7 @@ impl Service {
     }
     // Segmentation evidence belongs to the source that observed it.
     // Retain the first segmentation only while its aligned key is resident.
-    pub fn plan_boundary(&mut self, source: u8, doc: &samp_text::Document) -> Option<usize> {
+    pub fn plan_boundary(&mut self, source: u16, doc: &samp_text::Document) -> Option<usize> {
         let proposed = self.structure.observe(source, doc);
         let text = doc.text();
         // The aligned key drops outer whitespace. Never retain a boundary
