@@ -281,6 +281,43 @@ fn client_layout() {
             let profile = &detected;
             let callbacks = callbacks(profile);
             assert_ne!(detected.rpc, 0);
+            // Verify the live RakClient owner against the native dialog send,
+            // independently of the RPC entry signature and callback creation.
+            let send = crate::client::copy::<768>(module as usize + profile.methods[9]).unwrap();
+            let mut owner = vec![0x8b, 0x0d]; // mov ecx, [CNetGame global]
+            owner.extend_from_slice(&((module as usize + profile.net.0) as u32).to_le_bytes());
+            match profile.rpc_offset {
+                0 => owner.extend_from_slice(&[0x8b, 0x09]),
+                offset @ 1..=127 => owner.extend_from_slice(&[0x8b, 0x49, offset as u8]),
+                offset => {
+                    owner.extend_from_slice(&[0x8b, 0x89]);
+                    owner.extend_from_slice(&(offset as u32).to_le_bytes());
+                }
+            }
+            owner.extend_from_slice(&[0x8b, 0x11]); // mov edx, [RakClient vtable]
+            assert!(
+                send.windows(owner.len()).any(|bytes| bytes == owner),
+                "{} RPC owner", profile.id
+            );
+            // R2's host begins at +28, independently of its +24 RakClient.
+            // These native connect instructions load the port and host passed
+            // to RakClient::Connect. The R2 code has separated basic blocks.
+            if let Some((port, host)) = match profile.id {
+                "R2" => Some((0x230e41, 0x230e5a)),
+                "R4" => Some((0x8952, 0x8959)),
+                _ => None,
+            } {
+                let mut load_port = vec![0x8b, 0x8e];
+                load_port.extend_from_slice(&((profile.net.1 + 517) as u32).to_le_bytes());
+                assert!(
+                    compat::matches(module as usize + port, &load_port),
+                    "{} port", profile.id
+                );
+                assert!(
+                    compat::matches(module as usize + host, &[0x8d, 0x56, profile.net.1 as u8]),
+                    "{} host", profile.id
+                );
+            }
             let rpc = module as usize + detected.rpc;
             assert!(crate::interfaces::rpc_entry(&crate::client::copy::<98>(rpc).unwrap()));
             MinHook::create_hook(rpc as *mut c_void, st_callback(7)).unwrap();

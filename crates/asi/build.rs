@@ -137,7 +137,7 @@ fn verify_clients() {
         .unwrap_or_else(|| PathBuf::from("../../target/clients"));
     let dir = dir
         .canonicalize()
-        .expect("Set SAMP_CLIENTS to a folder containing R1/R3/R5/DL subdirectories");
+        .expect("Set SAMP_CLIENTS to a folder containing R1/R2/R3/R4/R5/DL subdirectories");
     let mut images = Vec::new();
     let mut entry_points = Vec::new();
     let mut signatures = String::from("const METHODS: [&[(usize, u8)]; 20] = [");
@@ -191,8 +191,8 @@ fn verify_clients() {
         }
         images.push(code);
     }
-    // Derive a common masked signature from the four independently pinned
-    // SDK layouts. Keep only bytes shared by all clients. Never guess at runtime.
+    // Derive a common masked signature from the independently pinned
+    // fixture layouts. Keep only bytes shared by all clients. Never guess at runtime.
     for index in 0..20 {
         let entries: Vec<_> = images
             .iter()

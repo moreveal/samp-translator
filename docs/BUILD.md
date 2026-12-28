@@ -16,12 +16,14 @@ The [Dear ImGui](https://github.com/ocornut/imgui/tree/cb16be3a3fc1f9cd146ae24d5
 
 ## Client matrix
 
-Supply your own legally obtained client libraries under target/clients. Each subdirectory must contain samp.dll. The repository and release archives exclude these libraries.
+Supply your own legally obtained client libraries under target/clients. Each subdirectory must contain samp.dll. The repository and release archives exclude these libraries. See [client fixture sources and R2/R4 validation](CLIENTS.md) for provenance, installer checksums and extraction steps.
 
 | Directory | Client | Fixture checks |
 | --- | --- | --- |
 | R1 | 0.3.7 R1 | 20 signatures, 13 callback sites |
+| R2 | 0.3.7 R2 | 20 signatures, 13 callback sites |
 | R3 | 0.3.7 R3-1 | 20 signatures, 13 callback sites |
+| R4 | 0.3.7 R4 | 20 signatures, 13 callback sites |
 | R5 | 0.3.7 R5-1 | 20 signatures, 13 callback sites |
 | DL | 0.3.DL-1 | 20 signatures, 13 callback sites |
 

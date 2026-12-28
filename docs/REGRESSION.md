@@ -4,7 +4,7 @@ For unavailable incoming features, inspect fixture cases 51 and 52 (`disabled-la
 
 For available but deselected features, run DX9 cases 53–55. Start with saved flags 4947, click **Enable translation**, click the bubble label and then the 3D label switch. Expect 4931, 4935 and 4943 with both outgoing choices preserved. Compare `chat-before` and `chat-after` after the worker responds. Run `room_and_world_resume_on_legacy_server` for the reverse direction with UTF-8 room and world text on a Windows-1251 connection. Check that pause admits no requests, both chat lines translate and disabling the world switches leaves the chat working.
 
-Run the [one-session player checklist](R3-SESSION.md) separately on R1, R3-1, R5-1 and DL. Check global and player TextDraws with a bound key, timed GameText, and both columns of a classic menu with translation on and off. Record each adapter status from `startup.log` and confirm unrelated GTA text stays unchanged.
+Run the [one-session player checklist](R3-SESSION.md) separately on R1, R2, R3-1, R4, R5-1 and DL. Check global and player TextDraws with a bound key, timed GameText, and both columns of a classic menu with translation on and off. Record each adapter status from `startup.log` and confirm unrelated GTA text stays unchanged.
 
 The [author's published changelog](https://www.blast.hk/threads/132971/#post-1040673) begins at 1.1 and ends at 1.5. Later entries below combine dated author replies with matching Git changes and the [1.9 release](https://github.com/moreveal/samp-translator/releases/tag/stable). Version labels on replies are inferred from the corresponding source revision unless the author gives a version. No complete 1.0 or 1.6–1.9 change lists were found. Record fixture and live results separately.
 
@@ -45,7 +45,7 @@ The [author confirmed Lithuanian and Turkish](https://www.blast.hk/threads/13297
 
 ## Local release checks
 
-Run the x86 release tests with the embedded worker and installed test models as described in [BUILD.md](BUILD.md). The build saves `target/preview/regression.log` and runs `tests/check-regression.ps1`. Every named Rust case in the release table must appear as passed, including the ignored offline tests. The editor callback runs in the DX9 check. After staging, `tests/check-preview.ps1` collects 100 frame timings and checks for remaining preview workers. Record manual results separately for R1, R3-1, R5-1 and DL. Leave an unavailable result open.
+Run the x86 release tests with the embedded worker and installed test models as described in [BUILD.md](BUILD.md). The build saves `target/preview/regression.log` and runs `tests/check-regression.ps1`. Every named Rust case in the release table must appear as passed, including the ignored offline tests. The editor callback runs in the DX9 check. After staging, `tests/check-preview.ps1` collects 100 frame timings and checks for remaining preview workers. Record manual results separately for R1, R2, R3-1, R4, R5-1 and DL. Leave an unavailable result open.
 
 ## Object text
 

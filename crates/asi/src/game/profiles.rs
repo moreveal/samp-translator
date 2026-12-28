@@ -26,7 +26,7 @@ pub struct Profile {
     pub net: (usize, usize),
     pub globals: [usize; 4],
 }
-pub static PROFILES: [Profile; 4] = [
+pub static PROFILES: [Profile; 6] = [
     Profile {
         id: "R1",
         dxut: (0x88a30, 0x5f90),
@@ -130,5 +130,57 @@ pub static PROFILES: [Profile; 4] = [
             0x67a90, 0x67be0,
         ],
         globals: [0x2aca10, 0x2aca14, 0x2ac9e0, 0x2aca3c],
+    },
+    Profile {
+        id: "R2",
+        dxut: (0x88ad0, 0x5f90),
+        rpc_offset: 24,
+        screen: Screen {
+            pool: 0x1ae20,
+            draw: 0xacf60,
+            print: 0x9b520,
+            menu: 0xa2760,
+            lookup: 0x7cd0,
+            lookup_call: 0x9f4b2,
+            line: 32,
+            show: 0x9c370,
+            args: 0x9c39c,
+            slot: 0x13befc,
+        },
+        rpc: 0,
+        net: (0x21a100, 28),
+        sha256: "de07a850590a43d83a40f9251741c07d3d0d74a217d5a09cb498a32982e8315b",
+        methods: [
+            0x63970, 0x64300, 0x66b70, 0x1350, 0x633e0, 0x6b2f0, 0x66ed0, 0x65e00, 0x810d0,
+            0x6c0f0, 0x65b20, 0x9bdd0, 0x65b40, 0x65ba0, 0x658b0, 0x97970, 0x80ef0, 0x804b0,
+            0x64520, 0x64670,
+        ],
+        globals: [0x21a0ec, 0x21a0f0, 0x21a0c0, 0x21a114],
+    },
+    Profile {
+        id: "R4",
+        dxut: (0x8d090, 0x5fa0),
+        rpc_offset: 44,
+        screen: Screen {
+            pool: 0x1e7e0,
+            draw: 0xb3490,
+            print: 0x9fe70,
+            menu: 0xa7750,
+            lookup: 0x8050,
+            lookup_call: 0xa40c2,
+            line: 33,
+            show: 0xa0d10,
+            args: 0xa0d49,
+            slot: 0x1501ac,
+        },
+        rpc: 0,
+        net: (0x26ea0c, 48),
+        sha256: "15db80c5c9e02e011f16509d081d1ce7c8526238200814ebc16ba1f4f9ff12ab",
+        methods: [
+            0x67430, 0x67dc0, 0x6b140, 0x1350, 0x66e90, 0x6f860, 0x6b4a0, 0x69990, 0x85680,
+            0x70660, 0x696b0, 0xa0720, 0x696d0, 0x69730, 0x69440, 0x9bf50, 0x854a0, 0x84a60,
+            0x67fe0, 0x68130,
+        ],
+        globals: [0x26e9f8, 0x26e9fc, 0x26e9c8, 0x26ea24],
     },
 ];
