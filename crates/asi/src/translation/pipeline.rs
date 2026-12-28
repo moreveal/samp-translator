@@ -2,6 +2,8 @@
 //! only decoded natural text or a structured alignment request.
 #[path = "pipeline/authoring_style.rs"]
 mod authoring_style;
+#[path = "pipeline/context.rs"]
+mod context;
 
 use crate::{service::Service, structure::Observer};
 use samp_text::{Document, Kind, conversation::Turn};
@@ -21,6 +23,10 @@ pub enum Answer<'a> {
     Failed,
 }
 pub trait Engine {
+    // Engines without explicit language metadata keep the original result.
+    fn languages(&self) -> (&str, &str) {
+        ("", "")
+    }
     fn surface(&mut self, _source: u8) {}
     fn query(&mut self, text: &str, live: bool) -> Answer<'_>;
     /// Only engines with a validated single-reply context input may opt in.
@@ -42,6 +48,18 @@ pub trait Engine {
     }
 }
 impl Engine for Service {
+    fn languages(&self) -> (&str, &str) {
+        // A per-surface provider can temporarily coexist with a fallback.
+        // Do not infer the direction of a mixed result from its script.
+        if self
+            .paths
+            .get(&self.selected)
+            .is_some_and(|p| p.languages != self.languages)
+        {
+            return ("", "");
+        }
+        self.languages
+    }
     fn surface(&mut self, source: u8) {
         crate::online::prepare_path(self, source);
     }
@@ -110,8 +128,9 @@ pub enum Output {
     Final(Vec<Part>),
 }
 impl Output {
-    fn with_authoring_style(mut self, doc: &Document) -> Self {
+    fn finish(mut self, doc: &Document, engine: &impl Engine) -> Self {
         if let Self::Final(parts) = &mut self {
+            context::apply(engine.languages(), doc, parts);
             authoring_style::transfer(doc, parts);
         }
         self
@@ -142,12 +161,12 @@ pub fn local_draft(doc: &Document, service: &mut Service, source: u8) -> Output 
         return Output::Failed;
     }
     service.selected = 0;
-    render_with(doc, service, source, true, None).with_authoring_style(doc)
+    render_with(doc, service, source, true, None).finish(doc, service)
 }
 
 pub fn render(doc: &Document, engine: &mut impl Engine, source: u8, live: bool) -> Output {
     engine.surface(if live && source == 0 { 64 } else { source });
-    render_with(doc, engine, source, live, None).with_authoring_style(doc)
+    render_with(doc, engine, source, live, None).finish(doc, engine)
 }
 
 /// One complete unstyled utterance can carry separate conditioning data.
@@ -173,7 +192,7 @@ pub fn incoming(doc: &Document, engine: &mut impl Engine, turn: &Turn<'_>) -> Ou
             Answer::Failed => Output::Failed,
             _ => Output::Pending,
         }
-        .with_authoring_style(doc);
+        .finish(doc, engine);
     }
     render(doc, engine, 1, false)
 }

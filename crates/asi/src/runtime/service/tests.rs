@@ -11,6 +11,7 @@ pub(super) fn ready_service(
     let (tx, requests) = mpsc::sync_channel(4);
     let (replies, rx) = mpsc::channel();
     let service = Service {
+        languages: ("", ""),
         llm: None,
         hub_owner: false,
         local_unavailable: false,

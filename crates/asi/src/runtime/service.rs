@@ -53,6 +53,7 @@ use cache::ANSWER_BYTES;
 mod batch;
 
 pub struct Service {
+    pub(crate) languages: (&'static str, &'static str),
     llm: Option<batch::Queue>,
     pub hub_owner: bool,
     pub local_unavailable: bool,
@@ -349,6 +350,7 @@ impl Service {
             })
             .ok()?;
         let mut make = |rx, reverse| Self {
+            languages: if reverse { (dst, src) } else { (src, dst) },
             llm: llm.take(),
             hub_owner: false,
             local_unavailable: false,
