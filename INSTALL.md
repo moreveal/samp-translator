@@ -1,3 +1,9 @@
+<div align="center">
+
+**English** · [Русский](INSTALL.ru.md) · [简体中文](INSTALL.zh-CN.md)
+
+</div>
+
 # SAMP Translator 2.2
 
 Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.

@@ -1,6 +1,6 @@
 <div align="center">
 
-**English** · [Русский](README.ru.md)
+**English** · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
 
 # SAMP Translator 2.2
 
@@ -114,7 +114,7 @@ Turn on **Object text** to translate signs that the server draws on objects. Thi
 
 For four seconds after you send a message, the plugin shows your original wording when the sent text appears in chat, speech bubbles or other incoming translations. This works even if the server leaves out a command like `/ask` or a numeric ID. The surrounding text still gets translated. For edited or split messages, the plugin keeps the part you sent. Identical text from another player can also match during those four seconds.
 
-[Player guide](docs/USAGE.md) · [Models and benchmarks](docs/MODELS.md)
+[Player guide](docs/USAGE.md) · [Translation models](docs/MODELS.md)
 
 ## Compatibility
 
@@ -122,6 +122,6 @@ Targets **SA-MP 0.3.7 R1, R3-1, R5-1 and 0.3.DL-1**. All four have fixture check
 
 [Validation status](docs/VALIDATION.md) · [Report an issue](https://github.com/moreveal/samp-translator/issues)
 
-<sub>[Build & test](docs/BUILD.md) · [Benchmarks](bench/GPU.md) · [Third-party notices](THIRD-PARTY.txt)</sub>
+<sub>[Build & test](docs/BUILD.md) · [Third-party notices](THIRD-PARTY.txt)</sub>
 
 <sub>[Lobe Icons](https://github.com/lobehub/lobe-icons) · [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate)</sub>
