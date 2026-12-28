@@ -25,6 +25,14 @@ The session hands backend selection and ownership changes to [translators.rs](..
 3. The service admits work when capacity is available. The next available result updates the service revision. The session sees that change and rebuilds the chat view from the cached answer.
 4. The chat frame publishes temporary buffers to C++. The C++ consumer copies them during the call. The native renderer still checks that a prepared row belongs to the current draw.
 
+## Documents and pending work
+
+A verified DXUT draw copies the static list body before observing controls. The session waits for that draw to finish, then orders the caption, headings and buttons ahead of data. A tab stop remains a native column even if an earlier column is empty. Duplicate strings can share inference. The display checks the live subscription again when publishing. Changing the dialog ID, style or table header discards its online context. An unverified list still uses independently owned native draws. The original prompt, selection and hit testing stay in the client.
+
+The common renderer offers every missing independent field before yielding. Colors within a phrase use source links when supported. Authored list markers remain outside the request. The source supplies numeric values and their formatting for each presentation. An integer with linguistic material on both sides can require contextual alignment. Failed links, unrecognized fields or changed controls must never authorize positional edits to a previous translation.
+
+The CPU service sends the first miss immediately. While it runs, subsequent misses accumulate in a bounded queue. Each parallel wave carries a sequence number and returns indexed answers independently. The worker shares one model across lanes. A reset discards the queued keys and drains the old sequence. A draft keeps its own revision and pipe. See [measurements and limits](../bench/documents.md) and [online protocols](ONLINE.md).
+
 ## Replacement chat and world text
 
 The [compatibility layer](../crates/asi/src/game/compat.rs) combines independently verified native and replacement capabilities. The same selection supplies the settings frame, workers, screen text and browser adapter. A paused session retains selected switches. A missing renderer retains the saved display choice but cannot admit work. The startup log records availability separately from enabled features. Browser documents can appear later, so their opt-out stays accessible.

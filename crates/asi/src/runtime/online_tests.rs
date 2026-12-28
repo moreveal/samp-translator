@@ -56,6 +56,50 @@ fn translate(s: &mut Service, input: &str, live: bool) -> Option<String> {
 }
 #[test]
 #[ignore = "requires the embedded worker"]
+fn dialog_keeps_fields_and_color_links_in_one_request() {
+    use crate::contract::{Field, Role};
+    use serde_json::json;
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
+        .join(format!("online-document-{}", std::process::id()));
+    let (profile, listener) = local_profile();
+    let task = std::thread::spawn(move || {
+        respond(&listener, 200, json!({"translations":[
+            {"id":2,"translation":[{"source":1,"text":"Blue "},{"source":0,"text":"door"}]},
+            {"id":0,"translation":[{"source":0,"text":"General Help"}]},
+            {"id":1,"translation":[{"source":0,"text":"Jobs"}]}
+        ]}))
+    });
+    let route = Route { profile, pair: "pt-en".into(), fallback: None, probe: false, catalog: false, cpu: false };
+    let mut s = Service::network(root, "pt-en", route).unwrap();
+    let start = Instant::now();
+    while !s.ready {
+        assert!(s.poll() && start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let fields = [(Role::Title,"Ajuda geral"), (Role::Cell, "{FFFF00}2. {FFFFFF}Empregos"),
+        (Role::Cell, "{00FF00}Porta {0000FF}azul")];
+    let mut values = Vec::new();
+    loop {
+        values.clear();
+        for (row, (role, raw)) in fields.iter().enumerate() {
+            s.field = Some(Field { document: 0, role: *role, row, column: 0 });
+            let doc = Document::new(raw.as_bytes(), Page::Utf8, &[]).unwrap();
+            if let Some(value) = render(&doc, &mut s, 2, false).tagged(0) { values.push(value); }
+        }
+        if values.len() == fields.len() { break; }
+        assert!(s.poll() && start.elapsed() < Duration::from_secs(15));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let body: serde_json::Value = serde_json::from_str(&task.join().unwrap()).unwrap();
+    assert_eq!(body[0]["field"]["role"], "title");
+    assert_eq!(body[1]["text"], "Empregos");
+    assert_eq!(body[2]["runs"], json!(["Porta ", "azul"]));
+    assert_eq!(values, ["General Help", "{FFFF00}2. {FFFFFF}Jobs", "{0000FF}Blue {00FF00}door"]);
+    assert!(!s.busy());
+}
+
+#[test]
+#[ignore = "requires the embedded worker"]
 fn partial_batch_retries_only_the_rejected_fragment_over_http() {
     use serde_json::json;
     let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())

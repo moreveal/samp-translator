@@ -70,7 +70,7 @@ fn reply(model: &ChatModel, text: &str, prior: &[f32], weight: f32) -> (String, 
     decode_field(model, text, source, &[prior], weight)
 }
 
-fn decode_field(
+pub(super) fn decode_field(
     model: &ChatModel,
     text: &str,
     mut source: Vec<f32>,

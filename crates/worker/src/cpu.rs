@@ -308,7 +308,11 @@ impl ChatModel {
                 emit(snapshot);
             }
         }
-        String::from_utf8(paths.remove(0).bytes).unwrap_or_default()
+        let best = paths.remove(0);
+        if best.last != eos {
+            return String::new();
+        }
+        String::from_utf8(best.bytes).unwrap_or_default()
     }
 }
 
@@ -431,6 +435,82 @@ fn test_models() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
         .join("models")
+}
+
+#[test]
+#[ignore = "requires installed offline pt-en model"]
+fn document_cpu_comparison() {
+    use std::time::Instant;
+    let rows = ["Ajuda geral", "Comandos importantes", "Informacoes de empregos",
+        "Postos de gasolina", "Documentos", "Informacoes da conta", "Selecionar",
+        "Onde posso comprar um carro?", "Voltar", "Sair", "Primeiro emprego", "Licencas"];
+    let mut fetch = Transfer { net: NetworkFetch::new(), done: 0, total: 0 };
+    let start = Instant::now();
+    let model = load(&test_models(), "pt-en", &mut fetch, true).unwrap();
+    println!("PT-EN load {:?}", start.elapsed());
+    let serial = || rows.iter().map(|s| model.decode(s, 1, None)).collect::<Vec<_>>();
+    let expected = serial();
+    assert!(expected.iter().all(|s| !s.is_empty()));
+    let lanes = std::thread::available_parallelism().unwrap().get().div_ceil(2);
+    for mode in ["serial", "two_lanes", "parallel", "greedy_batch", "context", "whole"] {
+        let lanes = if mode == "two_lanes" { 2.min(lanes) } else { lanes };
+        let mut first = Vec::new();
+        let mut times = Vec::new();
+        for i in 0..=20 {
+            let start = Instant::now();
+            let out: Vec<String> = match mode {
+                "serial" => rows.iter().enumerate().map(|(index, source)| {
+                    let result = model.decode(source, 1, None);
+                    if index == 0 && i > 0 { first.push(start.elapsed().as_micros()); }
+                    result
+                }).collect(),
+                "two_lanes" | "parallel" => rows.chunks(lanes).flat_map(|group| {
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = group.iter().map(|s|
+                            scope.spawn(|| (model.decode(s, 1, None), start.elapsed().as_micros()))).collect();
+                        let group: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+                        if i > 0 && first.len() < i {
+                            first.push(group.iter().map(|r| r.1).min().unwrap());
+                        }
+                        group.into_iter().map(|r| r.0).collect::<Vec<_>>()
+                    })
+                }).collect(),
+                "context" => {
+                    let ids = rows.iter().map(|s| model.engine.src_ids(s)).collect::<Vec<_>>();
+                    let batch = model.engine.encode_batch(&ids);
+                    rows.iter().enumerate().map(|(index, source)| {
+                        let neighbors: Vec<_> = (0..rows.len()).filter(|&j| j != index)
+                            .map(|j| batch.sentence(j)).collect();
+                        let (result, _) = context_test::decode_field(&model, source,
+                            batch.sentence(index).to_vec(), &neighbors, 0.1);
+                        if index == 0 && i > 0 { first.push(start.elapsed().as_micros()); }
+                        if i == 0 && result != expected[index] {
+                            println!("PT-EN context fixture field {index}: {:?} -> {:?}", expected[index], result);
+                        }
+                        result
+                    }).collect()
+                }
+                "greedy_batch" => {
+                    let ids = rows.iter().map(|s| model.engine.src_ids(s)).collect::<Vec<_>>();
+                    model.engine.greedy_batch(&ids).iter().map(|tokens| {
+                        let mut bytes = vec![];
+                        for &t in tokens { append_piece(&mut bytes, model.output.piece(t)); }
+                        String::from_utf8(bytes).unwrap_or_default()
+                    }).collect()
+                }
+                _ => model.decode(&rows.join("\n"), 1, None).lines().map(str::to_owned).collect(),
+            };
+            if i > 0 { times.push(start.elapsed().as_micros()); }
+            if matches!(mode, "parallel" | "two_lanes") { assert_eq!(out, expected); }
+            if i == 0 { println!("{mode}: fields={} exact={}", out.len(), out == expected); }
+        }
+        times.sort_unstable();
+        if !first.is_empty() {
+            first.sort_unstable();
+            println!("{mode} first median={}us p95={}us", first[9], first[18]);
+        }
+        println!("{mode} lanes={lanes} median={}us p95={}us", times[9], times[18]);
+    }
 }
 
 #[test]

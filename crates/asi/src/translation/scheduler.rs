@@ -61,7 +61,9 @@ impl Cycle<'_> {
         mut history: impl FnMut(Option<&mut crate::service::Service>, &mut crate::language::Router),
     ) {
         scheduler.run(|lane| {
-            let busy = self.service.as_ref().is_some_and(|s| s.busy());
+            let admitted = |s: &crate::service::Service| s.paths.values()
+                .fold(s.admitted, |sum, child| sum.wrapping_add(child.admitted));
+            let before = self.service.as_deref().map(admitted);
             let other_busy = self.router.busy();
             let svc = self.service.as_deref_mut();
             match lane {
@@ -82,7 +84,7 @@ impl Cycle<'_> {
                 }
                 History => history(svc, self.router),
             }
-            (!busy && self.service.as_ref().is_some_and(|s| s.busy()))
+            (before != self.service.as_deref().map(admitted))
                 || (!other_busy && self.router.busy())
         });
     }

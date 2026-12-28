@@ -13,7 +13,8 @@ bool executable(void *address) {
 
 // Packed DXUT arrays. Only inspect the element supplied by the renderer.
 // Edit controls (including IME), scroll bars and sliders are excluded.
-bool ownsElement(void *panel, void *element, void *list, bool *listCell = nullptr, void *edit = nullptr) {
+bool ownsElement(void *panel, void *element, void *list, bool *listCell = nullptr, void *edit = nullptr,
+                 bool *button = nullptr) {
     auto controls = field<void **>(panel, 0x15e);
     int count = field<int>(panel, 0x162);
     if (!controls || count <= 0 || count > 128)
@@ -33,6 +34,8 @@ bool ownsElement(void *panel, void *element, void *list, bool *listCell = nullpt
             if (elements[j] == element) {
                 if (listCell)
                     *listCell = type == 8;
+                if (button)
+                    *button = type == 1;
                 return true;
             }
     }
@@ -73,14 +76,15 @@ int cellWidth(void *list, const RECT &rect) {
     return rect.left == left ? rect.right - left : -1;
 }
 
-void *panelFont(void *panel, void *element, bool caption, const RECT *rect, int &width, bool &inlineTabs) {
+void *panelFont(void *panel, void *element, bool caption, const RECT *rect, int &width, bool &inlineTabs, int &kind) {
     __try {
         auto owner = field<void *>(base, api.dialog);
-        bool listCell = false;
+        bool listCell = false, button = false;
         if (!owner || field<void *>(owner, 28) != panel || !field<int>(owner, 40) ||
             (!caption && !ownsElement(panel, element, field<void *>(owner, 32), &listCell,
-                                      field<void *>(owner, 36))))
+                                      field<void *>(owner, 36), &button)))
             return nullptr;
+        kind = caption ? 0x202 : button ? 0x302 : 0x102;
         if (listCell && (!rect || (width = cellWidth(field<void *>(owner, 32), *rect)) < 0))
             return nullptr;
         inlineTabs = listCell && width == 0 && field<int>(owner, 44) == 2;
@@ -110,6 +114,7 @@ struct Row {
     int count;
     int width;
     bool inlineTabs;
+    int kind;
 };
 thread_local Row *row = nullptr;
 Narrow originalRow = nullptr;
@@ -153,7 +158,7 @@ int WINAPI drawRow(void *font, void *batch, const char *text, int count, RECT *r
         auto frame = current();
         char output[8192];
         unsigned n = frame && length && length <= 4096
-            ? surface_text(frame->page, 0x102, text, unsigned(length), output, sizeof output, color) : 0;
+            ? surface_text(frame->page, row->kind, text, unsigned(length), output, sizeof output, color) : 0;
         if (n) {
             RECT bounds = *rect;
             if (row->width > 0 && row->width < bounds.right - bounds.left)
@@ -185,7 +190,7 @@ HRESULT __fastcall panelText(void *panel, void *, const char *text, void *elemen
     auto previous = row;
     row = nullptr;
     if (panel && panel == activePanel && element && text && !previous && count >= -1) {
-        auto font = panelFont(panel, element, captionOf(panel, element), rect, scope.width, scope.inlineTabs);
+        auto font = panelFont(panel, element, captionOf(panel, element), rect, scope.width, scope.inlineTabs, scope.kind);
         if (font && observeRows(font)) {
             scope.font = font;
             row = &scope;

@@ -739,6 +739,36 @@ static void preparePrompt(void *owner, Prompt &p) {
     }
 }
 
+extern "C" void dialog_drawing(bool drawing);
+extern "C" void dialog_list(unsigned page, int id, int style, const char *body, unsigned len);
+
+// Only prefetch the server-owned list when the native control is live.
+// Replacement panels and edit buffers never supply document contents.
+static void observeList(void *owner, unsigned page) {
+    __try {
+        int style = field<int>(owner, 44);
+        if (style == 0 || style == 1 || style == 3) {
+            // Only observe the window identity. The editor is never inspected.
+            dialog_list(page, field<int>(owner, 48), style, nullptr, 0);
+            return;
+        }
+        if (style != 2 && style != 4 && style != 5)
+            return;
+        auto list = field<void *>(owner, 32);
+        if (!list || field<void *>(list, 0x18) != activePanel || field<int>(list, 0x30) != 8 ||
+            !field<unsigned char>(list, 4) || !field<void *>(list, 0x14c) || field<int>(list, 0x150) <= 0)
+            return;
+        auto body = field<const char *>(owner, 52);
+        if (!body)
+            return;
+        size_t length = strnlen_s(body, 4097);
+        if (length && length <= 4096)
+            dialog_list(page, field<int>(owner, 48), style, body, unsigned(length));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // An unavailable snapshot leaves the independently verified draws intact.
+    }
+}
+
 static void __fastcall drawDialog(void *self, void *) {
     // The small font draws the server prompt even in password dialogs.
     Scope guard(2);
@@ -747,10 +777,16 @@ static void __fastcall drawDialog(void *self, void *) {
                       ? field<void *>(self, 28) : nullptr;
     Prompt prompt;
     auto saved = activePrompt;
-    if (activePanel)
+    if (activePanel) {
+        dialog_drawing(true);
+        if (auto frame = current())
+            observeList(self, frame->page);
         preparePrompt(self, prompt);
+    }
     activePrompt = &prompt;
     dialog(self);
+    if (activePanel)
+        dialog_drawing(false);
     activePrompt = saved;
     activePanel = previous;
 }

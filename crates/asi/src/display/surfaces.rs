@@ -2,6 +2,10 @@
 //! No player objects, renderer pointers or dialog input buffers are retained.
 #[path = "surfaces/outgoing.rs"]
 mod outgoing;
+#[path = "surfaces/dialog.rs"]
+mod dialog;
+#[path = "surfaces/dynamic.rs"]
+pub(crate) mod dynamic;
 #[path = "surfaces/echo.rs"]
 mod echo;
 #[path = "surfaces/materials.rs"]
@@ -129,6 +133,8 @@ enum Ready {
 
 #[derive(Default)]
 struct Queue {
+    window: dialog::Window,
+    reset_dialog: bool,
     flags: u32,
     receipts: echo::Receipts,
     seen: VecDeque<echo::Seen>,
@@ -165,16 +171,20 @@ struct Work {
     pooled: bool,
 }
 impl Queue {
+    #[cfg(test)]
     fn front_work(&self) -> Option<Work> {
-        let job = self.pending.front()?;
+        Some(self.work(self.pending.front()?))
+    }
+
+    fn work(&self, job: &Job) -> Work {
         let pool = (job.view.is_none() && job.kind == Surface::Label).then(|| self.labels.ticket(&job.raw)).flatten();
-        Some(Work {
+        Work {
             view: job.view.clone(),
             pooled: pool.is_some(),
             raw: pool.unwrap_or_else(|| job.raw.clone()),
             kind: job.kind,
             epoch: job.kind.epoch(),
-        })
+        }
     }
 
     fn deliver(&mut self, work: Work, ready: Ready) -> bool {
@@ -236,11 +246,12 @@ impl Queue {
                 .retain(|j| now.saturating_duration_since(j.seen) < Duration::from_millis(750));
         }
         // Expired jobs must not reject the first draw of a new window.
-        if self.pending.len() >= 32 {
+        let capacity = 32 + self.window.len();
+        if self.pending.len() >= capacity {
             self.pending
                 .retain(|j| now.saturating_duration_since(j.seen) < Duration::from_millis(750));
         }
-        if self.pending.len() >= 32 {
+        if self.pending.len() >= capacity {
             // A slow worker can age the entire queue. Still admit a new window
             // or speaker by evicting the newest lowest-priority request.
             let urgent = matches!(kind, Surface::Dialog | Surface::Bubble | Surface::Utf8Bubble);
@@ -344,9 +355,9 @@ impl Queue {
             Some(Ready::RetryAt(deadline)) if Instant::now() < *deadline => return None,
             _ => {}
         }
-        if kind.is_label()
+        if (kind.is_label() || matches!(kind, Surface::Dialog | Surface::Material))
             && let Some(&(page, _)) = crate::view::PAGES.get(self.page as usize)
-            && let Some(result) = labels::replay(kind, page, bytes)
+            && let Some(result) = dynamic::replay(kind, page, bytes)
             && let Some(text) = result.tagged(base).filter(|s| s.len() < 8192)
         {
             // Install the exact current revision before the pool or the
@@ -378,7 +389,7 @@ impl Queue {
             *slot = value;
             return;
         }
-        if self.ready_order.len() >= 256
+        if self.ready_order.len() >= crate::service::ANSWER_COUNT
             && let Some((source, old)) = self.ready_order.pop_front()
             && let Some(cache) = self.ready.get_mut(&source)
         {
@@ -430,7 +441,7 @@ pub fn configure(flags: u32, page: u32) {
         DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel);
         CEF_EPOCH.fetch_add(1, Ordering::AcqRel);
         OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
-        labels::clear_replay();
+        dynamic::clear_replay();
         *q = Queue {
             flags,
             page,
@@ -460,17 +471,21 @@ unsafe extern "C" fn surface_text(
     };
     let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
     // DXUT measures the final UTF-8 string before replacing a native call.
-    let panel = kind == 0x102;
+    let control = kind;
+    let panel = matches!(kind, 0x102 | 0x202 | 0x302);
     let kind = match kind {
-        2 | 0x102 => Surface::Dialog,
+        2 | 0x102 | 0x202 | 0x302 => Surface::Dialog,
         4 => Surface::Bubble,
         8 => Surface::Label,
         _ => return 0,
     };
     let translated = match QUEUE.try_lock() {
-        Ok(mut q) if q.page == page => q.presentation(kind, bytes, base),
+        Ok(mut q) if q.page == page => {
+            if panel && q.flags & 2 != 0 { q.note_control(bytes, control); }
+            q.presentation(kind, bytes, base)
+        }
         // A transient queue lock must not flash the original for a warm timer.
-        Err(_) if kind == Surface::Label => labels::replay(kind, codec, bytes).and_then(|v| v.tagged(base)),
+        Err(_) if kind.is_label() || kind == Surface::Dialog => dynamic::replay(kind, codec, bytes).and_then(|v| v.tagged(base)),
         _ => None,
     };
     if translated.is_none() && (Some(codec) == local || bytes.is_ascii()) {
@@ -508,8 +523,12 @@ unsafe extern "C" fn world_text_utf8(
     };
     let bytes = unsafe { std::slice::from_raw_parts(text, len as usize) };
     let Ok(source) = std::str::from_utf8(bytes) else { return 0 };
-    let Ok(mut q) = QUEUE.try_lock() else { return 0 };
-    let Some(result) = q.presentation(kind, bytes, color) else { return 0 };
+    let output = match QUEUE.try_lock() {
+        Ok(mut q) => q.presentation(kind, bytes, color),
+        Err(_) if kind.is_label() => dynamic::replay(kind, Page::Utf8, bytes).and_then(|v| v.tagged(color)),
+        _ => None,
+    };
+    let Some(result) = output else { return 0 };
     if result == source || result.contains(['\n', '\r', '\t']) { return 0; }
     unsafe { write_display(result.as_bytes(), out, cap) }
 }
@@ -581,6 +600,8 @@ pub fn invalidate_translations() {
 pub fn update_flags(flags: u32) {
     if let Ok(mut q) = QUEUE.lock() {
         let disabled = q.flags & !flags;
+        if disabled & (2 | 8 | OBJECT_TEXT) != 0 { dynamic::clear_replay(); }
+        if disabled & 2 != 0 { q.window = Default::default(); }
         if (q.flags ^ flags) & OBJECT_TEXT != 0 {
             materials::invalidate(flags);
         }
@@ -602,15 +623,16 @@ pub fn invalidate_routes(routes: crate::online::Changes) {
     let mask = routes.0;
     if mask == 0 { return; }
     if let Ok(mut q) = QUEUE.lock() {
+        if mask & 2 != 0 { q.window = Default::default(); }
         if routes.outgoing() && (q.outgoing_path == 0 || q.outgoing_path & mask != 0) {
             OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
             q.outgoing = None;
             q.reply = None;
             q.preview = None;
         }
+        if mask & (2 | 8 | Surface::Material.route()) != 0 { dynamic::clear_replay(); }
         if mask & 8 != 0 {
             EPOCH.fetch_add(1, Ordering::AcqRel);
-            labels::clear_replay();
             q.labels = Default::default();
         }
         if mask & 16 != 0 { DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel); }
@@ -676,10 +698,8 @@ pub fn tick(
     }) {
         *reverse = None;
     }
-    let (draft, task, epoch) = {
-        let Ok(mut q) = QUEUE.lock() else {
-            return;
-        };
+    let (draft, mut tasks, reset_dialog) = {
+        let Ok(mut q) = QUEUE.lock() else { return };
         let now = Instant::now();
         q.receipts.expire(now);
         if q.revision != DRAFT.load(Ordering::Acquire) {
@@ -687,17 +707,22 @@ pub fn tick(
             q.reply = None;
             q.preview = None;
         }
-        let task = svc.as_ref().and_then(|_| q.next(now)).and_then(|_| {
-            let job = q.pending.front()?;
-            if job.kind == Surface::Label
-                && now.saturating_duration_since(job.born) < Duration::from_secs(2)
-            {
-                return None;
+        let mut tasks = Vec::new();
+        if svc.is_some() && q.next(now).is_some() {
+            let drawing = dialog::DRAWING.load(Ordering::Acquire);
+            for job in &q.pending {
+                if drawing && job.kind == Surface::Dialog { continue; }
+                if job.kind == Surface::Label && now.saturating_duration_since(job.born) < Duration::from_secs(2) {
+                    continue;
+                }
+                let field = (job.kind == Surface::Dialog).then(|| q.window.field(&job.raw)
+                    .unwrap_or(crate::contract::Field {
+                        document: 0, role: crate::contract::Role::Body, row: 0, column: 0,
+                    }));
+                tasks.push((q.work(job), field));
             }
-            q.front_work()
-        });
+        }
         let draft_text = q.outgoing.clone();
-        let epoch = translation_epoch();
         let draft_epoch = outgoing_epoch();
         let draft = draft_text.map(|text| outgoing::DraftRequest {
             text,
@@ -706,13 +731,24 @@ pub fn tick(
             path: q.outgoing_path,
             local_preview: q.local_preview,
         });
-        (draft, task, epoch)
+        (draft, tasks, std::mem::take(&mut q.reset_dialog))
     };
     outgoing::tick_draft(page, mode, svc.as_deref(), root, reverse, draft);
-    if let (Some(task), Some(svc)) = (task, svc) {
+    let Some(svc) = svc else { return };
+    if reset_dialog && let Some(path) = svc.paths.get_mut(&Surface::Dialog.route()) {
+        path.reset_decoder();
+    }
+    // Put the shared context first, even when the response budget requires
+    // splitting a long table. Keep the native order of ordinary fields.
+    tasks.sort_by_key(|(_, field)| match field.map(|f| f.role) {
+        Some(crate::contract::Role::Title) => 0,
+        Some(crate::contract::Role::Header) => 1,
+        Some(crate::contract::Role::Button) => 2,
+        _ => 3,
+    });
+    for (task, field) in tasks {
         let surface = task.kind;
-        if matches!(surface, Surface::Chat | Surface::Bubble | Surface::Utf8Bubble)
-        {
+        if matches!(surface, Surface::Chat | Surface::Bubble | Surface::Utf8Bubble) {
             let parsed;
             let doc = if let Some(view) = task.view.as_deref() {
                 view
@@ -721,24 +757,31 @@ pub fn tick(
                 &parsed
             } else {
                 publish(Output::Failed, task);
-                return;
+                continue;
             };
             use crate::language::Route;
             let output = match router.route_for(root, mode, doc, svc) {
-                Route::Translate(worker) => render(doc, worker, surface.route(), false),
+                Route::Translate(worker) => {
+                    worker.fresh = surface != Surface::Chat;
+                    let result = render(doc, worker, surface.route(), false);
+                    worker.fresh = false;
+                    result
+                },
                 Route::Original => Output::Failed,
                 Route::RetryAt(deadline) => {
                     if let Ok(mut q) = QUEUE.lock()
-                        && epoch == translation_epoch()
+                        && task.epoch == translation_epoch()
                     {
                         q.deliver(task, Ready::RetryAt(deadline));
                     }
-                    return;
+                    continue;
                 }
             };
             publish(output, task);
         } else {
-            run_surface(page, svc, task)
+            svc.field = field;
+            run_surface(page, svc, task);
+            svc.field = None;
         }
     }
 }
@@ -747,63 +790,23 @@ pub fn labels_tick(page: Page, svc: Option<&mut Service>) {
     // The global scheduler already reserves time for labels. Within this
     // lane, keep the incremental pool moving even with constant visible work.
     background(page, svc, true);
-    // This loop runs on the worker thread. A 16–32 ms sleep per cache hit
-    // would leave thirty simultaneous clocks out of date for up to a second.
-    // Only the first item may start inference. Stop at a miss or urgent work.
+    // Visit each visible ticket once within the existing scheduler budget.
+    // A pending key does not prevent other labels joining the same request.
     let start = Instant::now();
-    for index in 0..8 {
-        let task = QUEUE.lock().ok().and_then(|q| {
-            q.pending.front().filter(|j| j.kind == Surface::Label
-                && j.seen.elapsed() < Duration::from_millis(750))?;
-            q.front_work()
-        });
-        let Some(task) = task else {
-            if index == 0 {
-                background(page, svc, false);
-            }
-            break;
-        };
-        if index == 0 {
-            run_surface(page, svc, task);
-        } else if task.view.is_some() || svc.paths.contains_key(&Surface::Label.route()) {
-            break;
-        } else {
-            let Ok(doc) = Document::new(&task.raw, page, &[]) else { break };
-            if !publish(render(&doc, &mut Cached(svc), Surface::Label.route(), false), task) {
-                break;
-            }
-        }
-        if !svc.available() || start.elapsed() >= Duration::from_micros(250) {
-            break;
-        }
+    let tasks = QUEUE.lock().map(|q| {
+        q.pending.iter().filter(|j| j.kind == Surface::Label
+            && j.seen.elapsed() < Duration::from_millis(750))
+            .map(|j| q.work(j)).collect::<Vec<_>>()
+    }).unwrap_or_default();
+    if tasks.is_empty() {
+        background(page, svc, false);
+    }
+    for task in tasks {
+        run_surface(page, svc, task);
+        if start.elapsed() >= Duration::from_micros(250) { break; }
     }
 }
 
-struct Cached<'a>(&'a Service);
-impl crate::pipeline::Engine for Cached<'_> {
-    fn languages(&self) -> (&str, &str) {
-        crate::pipeline::Engine::languages(self.0)
-    }
-    fn query(&mut self, key: &str, _: bool) -> crate::pipeline::Answer<'_> {
-        use crate::pipeline::Answer;
-        if self.0.failed.contains(key) {
-            return if key.starts_with(crate::alignment::ALIGNED) {
-                Answer::Failed
-            } else {
-                Answer::Pending
-            };
-        }
-        self.0.cache.get(key).map_or(Answer::Pending, |v| Answer::Final(v))
-    }
-
-    fn preserve_styles(&self) -> bool {
-        crate::pipeline::Engine::preserve_styles(self.0)
-    }
-
-    fn alignment(&self) -> crate::pipeline::Alignment {
-        crate::pipeline::Engine::alignment(self.0)
-    }
-}
 fn background(page: Page, svc: &mut Service, reserved: bool) {
     if !svc.available() {
         return;
@@ -823,8 +826,8 @@ fn run_surface(page: Page, svc: &mut Service, task: Work) {
         return;
     }
     let result = match task.kind.document(&task.raw, page) {
-        Ok(doc) if task.kind.is_label() => {
-            render_label(&doc, svc, task);
+        Ok(doc) if task.kind.is_label() || matches!(task.kind, Surface::Dialog | Surface::Material) => {
+            render_dynamic(&doc, svc, task);
             return;
         }
         Ok(doc) => render(&doc, svc, task.kind.route(), false),
@@ -832,14 +835,14 @@ fn run_surface(page: Page, svc: &mut Service, task: Work) {
     };
     publish(result, task);
 }
-fn render_label(doc: &Document, engine: &mut impl crate::pipeline::Engine, task: Work) -> bool {
-    if doc.raw().len() > labels::MAX_DYNAMIC || !doc.spans().any(|(kind, _)| kind == samp_text::Kind::Number) {
-        return publish(render(doc, engine, Surface::Label.route(), false), task);
+fn render_dynamic(doc: &Document, engine: &mut impl crate::pipeline::Engine, task: Work) -> bool {
+    if doc.raw().len() > dynamic::MAX_DYNAMIC || !doc.spans().any(|(kind, _)| kind == samp_text::Kind::Number) {
+        return publish(render(doc, engine, task.kind.route(), false), task);
     }
-    let mut capture = labels::Capture::new(engine);
-    let result = render(doc, &mut capture, Surface::Label.route(), false);
+    let mut capture = dynamic::Capture::new(engine);
+    let result = render(doc, &mut capture, task.kind.route(), false);
     let epoch = task.epoch;
-    capture.commit(epoch);
+    capture.commit(task.kind, epoch);
     publish(result, task)
 }
 fn publish(result: Output, task: Work) -> bool {

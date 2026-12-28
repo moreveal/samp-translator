@@ -47,10 +47,16 @@ use cache::ANSWER_BYTES;
 
 #[path = "service/batch.rs"]
 mod batch;
+#[path = "service/local.rs"]
+mod local;
 
 pub struct Service {
     pub(crate) languages: (&'static str, &'static str),
     llm: Option<batch::Queue>,
+    cpu: Option<local::Local>,
+    pub(crate) fresh: bool,
+    pub(crate) field: Option<crate::contract::Field>,
+    pub(crate) admitted: u64,
     pub hub_owner: bool,
     pub local_unavailable: bool,
     pub paths: std::collections::HashMap<u16, Box<Service>>,
@@ -318,6 +324,14 @@ impl Service {
                     }
                     writeln!(input, "{msg}").ok()?;
                     input.flush().ok()?;
+                    if !shared && remote.is_none() && !live
+                        && let Some(group) = msg.strip_prefix('\x1d')
+                    {
+                        for _ in serde_json::from_str::<(u64, Vec<String>)>(group).ok()?.1 {
+                            results.send(output.next()?.ok()?).ok()?;
+                        }
+                        continue;
+                    }
                     loop {
                         let line = output.next()?.ok()?;
                         if let Some(snapshot) = line.strip_prefix('\t') {
@@ -348,6 +362,10 @@ impl Service {
         let mut make = |rx, reverse| Self {
             languages: if reverse { (dst, src) } else { (src, dst) },
             llm: llm.take(),
+            cpu: (!shared && remote.is_none()).then(local::Local::default),
+            fresh: false,
+            field: None,
+            admitted: 0,
             hub_owner: false,
             local_unavailable: false,
             path_errors: Default::default(),
@@ -405,6 +423,7 @@ impl Service {
     // Keep an installed model loaded across an encoding change. A pending
     // request still occupies the worker until its one final response arrives.
     pub fn reset_decoder(&mut self) {
+        if let Some(cpu) = &mut self.cpu { cpu.reset(); }
         if let Some(queue) = &mut self.llm {
             queue.reset();
         }
@@ -474,60 +493,75 @@ impl Service {
         if self.ready && self.llm.is_some() {
             return self.poll_llm();
         }
-        match self.rx.try_recv() {
-            Ok(value) if !self.ready => {
-                if value != "READY" {
-                    return false;
-                }
-                self.ready = true;
-            }
-            Ok(value) => {
-                if let Some(key) = self.pending.take() {
-                    if std::mem::take(&mut self.obsolete) {
-                        self.revision = self.revision.wrapping_add(1);
-                        return true;
+        loop {
+            match self.rx.try_recv() {
+                Ok(value) if !self.ready => {
+                    if value != "READY" {
+                        return false;
                     }
-                    let value = if let Some(id) = self.remote {
-                        let Ok(mut report) = serde_json::from_str::<crate::contract::Reply>(&value)
-                        else {
-                            return false;
+                    self.ready = true;
+                }
+                Ok(value) => {
+                    if self.pending.is_some() {
+                        let (key, value) = if let Some(cpu) = self.cpu.as_mut().filter(|c| c.grouped()) {
+                            let Some((sequence, index, text)) = value.strip_prefix('\x1d')
+                                .and_then(|line| serde_json::from_str::<(u64, usize, String)>(line).ok())
+                                else { return false };
+                            let Some(key) = cpu.take(sequence, index) else { return false };
+                            if !cpu.grouped() { self.pending = None; }
+                            (key, text)
+                        } else {
+                            (self.pending.take().unwrap(), value)
                         };
-                        let text = std::mem::take(&mut report.text);
-                        if report.status == 2 && !crate::contract::valid_online_text(&key, &text) {
-                            report.status = 12;
+                        if self.obsolete {
+                            self.obsolete = self.pending.is_some();
+                            self.revision = self.revision.wrapping_add(1);
+                            return true;
                         }
-                        crate::online::observe(id, &report);
-                        self.report = Some(report);
-                        text
-                    } else {
-                        value
-                    };
-                    let ok = self.accept(&key, &value);
-                    if !ok {
-                        if self.remote.is_some() && self.retry_at.is_none() {
-                            self.retry_at = Some(Instant::now() + Duration::from_secs(60));
+                        let value = if let Some(id) = self.remote {
+                            let Ok(mut report) = serde_json::from_str::<crate::contract::Reply>(&value)
+                            else {
+                                return false;
+                            };
+                            let text = std::mem::take(&mut report.text);
+                            if report.status == 2 && !crate::contract::valid_online_text(&key, &text) {
+                                report.status = 12;
+                            }
+                            crate::online::observe(id, &report);
+                            self.report = Some(report);
+                            text
+                        } else {
+                            value
+                        };
+                        let ok = self.accept(&key, &value);
+                        if !ok {
+                            if self.remote.is_some() && self.retry_at.is_none() {
+                                self.retry_at = Some(Instant::now() + Duration::from_secs(60));
+                            }
+                            self.failed.insert(key.clone());
                         }
-                        self.failed.insert(key.clone());
-                    }
-                    let result = if ok { value } else { key.clone() };
-                    self.revision = self.revision.wrapping_add(1);
-                    for old in self.cache.insert(key, result) {
-                        self.evict(&old);
+                        let result = if ok { value } else { key.clone() };
+                        self.revision = self.revision.wrapping_add(1);
+                        for old in self.cache.insert(key, result) {
+                            self.evict(&old);
+                        }
                     }
                 }
+                Err(mpsc::TryRecvError::Disconnected) if self.hub_owner => {
+                    self.ready = true;
+                    self.local_unavailable = true;
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return false,
+                _ => break,
             }
-            Err(mpsc::TryRecvError::Disconnected) if self.hub_owner => {
-                self.ready = true;
-                self.local_unavailable = true;
-                return true;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => return false,
-            _ => {}
+            if !self.cpu.as_ref().is_some_and(local::Local::grouped) { break; }
         }
         if !self.ready {
             return self.started.elapsed()
                 < Duration::from_secs(if self.shared { 7200 } else { 180 });
         }
+        self.start_wave();
         self.pending.is_none()
             || self.started.elapsed()
                 < Duration::from_secs(if self.remote.is_some() { 26 } else { 4 })
@@ -580,9 +614,13 @@ impl Service {
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some() || self.llm.as_ref().is_some_and(batch::Queue::busy)
+            || self.cpu.as_ref().is_some_and(local::Local::waiting)
     }
     pub fn available(&self) -> bool {
         self.ready && self.pending.is_none()
+    }
+    pub(crate) fn supports_runs(&self) -> bool {
+        self.llm.is_some() && matches!(self.remote, Some(2..=10))
     }
     pub fn request(&mut self, key: &str) {
         self.enqueue(key, false)
@@ -617,7 +655,16 @@ impl Service {
     }
 
     fn enqueue(&mut self, key: &str, live: bool) {
-        if !self.available() || self.cache.contains_key(key) {
+        if !self.ready || self.cache.contains_key(key) {
+            return;
+        }
+        if self.pending.is_some() {
+            if !live && self.pending.as_deref() != Some(key)
+                && let Some(cpu) = &mut self.cpu
+                && cpu.enqueue(key, self.fresh)
+            {
+                self.admitted = self.admitted.wrapping_add(1);
+            }
             return;
         }
         if self.cache.contains_slot(key) {
@@ -642,6 +689,7 @@ impl Service {
             }
         }
         if self.tx.try_send((message, live, self.reverse)).is_ok() {
+            self.admitted = self.admitted.wrapping_add(1);
             self.pending = Some(key.to_owned());
             self.started = Instant::now();
         }

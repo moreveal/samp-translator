@@ -77,14 +77,40 @@ pub struct Reply {
     pub backup: bool,
 }
 
-pub const BATCH_SIZE: usize = 8;
+// Output budget includes the JSON object, integer ID and translated text.
+// The worker's absolute ceiling follows the maximum configurable completion.
+pub const ROW_OVERHEAD: usize = 16;
+pub const BATCH_SIZE: usize = 4096 / ROW_OVERHEAD;
+pub const RESPONSE_BYTES: usize = 64 * 1024;
+const FIELD_BYTES: usize = 1024;
+
+// Native arrays have positional results. Reserve space for two-byte JSON
+// escaping and an object wrapper for every accepted field.
+pub fn array_field(provider: usize) -> Option<&'static str> {
+    match provider {
+        1 => Some("texts"),
+        11 | 12 => Some("text"),
+        13 | 14 => Some("q"),
+        _ => None,
+    }
+}
+pub fn group_limit(provider: usize) -> usize {
+    if array_field(provider).is_some() {
+        RESPONSE_BYTES / (2 * FIELD_BYTES + 64)
+    } else if (2..=10).contains(&provider) {
+        BATCH_SIZE
+    } else {
+        1
+    }
+}
+// Two background requests, one foreground translation and one explicit send.
 pub const PARALLEL: usize = 4;
 
 // A slash between letters or digits can be ordinary text (a unit or ratio).
 // A leading slash, a command after whitespace or punctuation, and markup
 // must never enter a translated field. Use the same rule on both IPC ends.
 pub fn valid_online_text(source: &str, text: &str) -> bool {
-    if text.len() > 1024 || text.trim().is_empty() {
+    if text.len() > FIELD_BYTES || text.trim().is_empty() {
         return false;
     }
     if (source.contains(['{', '}']) || text.contains(['{', '}']))
@@ -131,10 +157,27 @@ fn brace_labels(mut text: &str) -> Option<Vec<&str>> {
     Some(labels)
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct Field {
+    #[serde(default)]
+    pub document: u32,
+    pub role: Role,
+    pub row: usize,
+    pub column: usize,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Title, Button, Header, Cell, Body,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
     pub id: u64,
     pub items: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Option<Field>>,
 }
 
 #[derive(Serialize, Deserialize)]

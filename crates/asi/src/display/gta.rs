@@ -4,7 +4,7 @@ use crate::{
     language::{Route, Router},
     pipeline::{Output, render},
     service::Service,
-    surfaces::display_epoch,
+    surfaces::{display_epoch, dynamic::{Capture, Warm}},
     view::MODES,
 };
 use samp_text::{
@@ -26,7 +26,36 @@ struct Source {
     until: Option<Instant>,
 }
 
+// Keep a verified reading per native field. A different font, word, key,
+// control, or contextual number requires a new worker-side observation.
+struct Replay {
+    request: samp_text::presentation::Request,
+    page: Page,
+    input: Option<samp_text::glyphs::Profile>,
+    output: Option<samp_text::glyphs::Profile>,
+    answers: Warm,
+}
+
+impl Replay {
+    fn present(&self, source: &Source, now: Instant) -> Option<Vec<u8>> {
+        let mut display = Display::default();
+        let request = display.replace(Snapshot {
+            field: source.field, surface: source.surface, raw: &source.raw,
+            page: self.page, profile: self.input, until: source.until,
+        }, |candidate| candidate.russian_reading()).ok()??;
+        let doc = request.document();
+        let shape = |(kind, value)| (kind, if kind == samp_text::Kind::Number { "" } else { value });
+        if !doc.spans().map(shape).eq(self.request.document().spans().map(shape)) {
+            return None;
+        }
+        let text = render(doc, &mut &self.answers, 16, false).tagged(0xffffff)?;
+        if !display.complete(&request, text, now) { return None; }
+        encode_native(doc, display.replacement(source.field, now, |_| true)?, self.output, 800).ok()
+    }
+}
+
 struct Live {
+    replay: Option<Box<Replay>>,
     frame: u32,
     seen: Instant,
     source: Arc<Source>,
@@ -75,7 +104,8 @@ impl Draws {
             }
             return item.result.as_deref();
         }
-        if self.fields.remove(&field).is_some() {
+        let previous = self.fields.remove(&field);
+        if previous.is_some() {
             self.waiting.retain(|v| v.field != field);
         }
         if raw.is_empty()
@@ -90,6 +120,16 @@ impl Draws {
             raw: raw.into(),
             until,
         });
+        if let Some(replay) = previous.filter(|live| live.source.surface == surface)
+            .and_then(|live| live.replay)
+            && let Some(bytes) = replay.present(&source, now)
+        {
+            let item = self.fields.entry(field).or_insert(Live {
+                replay: Some(replay), frame, seen: now, source,
+                result: Some(bytes), retry: None,
+            });
+            return item.result.as_deref();
+        }
         // Preserve the request currently running, then serve timed HUD messages
         // ahead of additional persistent fields.
         if surface == Surface::GameText && !self.waiting.is_empty() {
@@ -106,6 +146,7 @@ impl Draws {
         self.fields.insert(
             field,
             Live {
+                replay: None,
                 frame,
                 seen: now,
                 source,
@@ -119,6 +160,7 @@ impl Draws {
     fn redecode(&mut self) {
         self.waiting.clear();
         for live in self.fields.values_mut() {
+            live.replay = None;
             live.result = None;
             live.retry = None;
             self.waiting.push_back(live.source.clone());
@@ -260,6 +302,23 @@ impl Worker {
         router: &mut Router,
         service: &mut Service,
     ) {
+        let count = DRAWS.try_lock().map_or(0, |q| q.waiting.len());
+        let start = Instant::now();
+        for _ in 0..count {
+            self.visit(page, mode, root, router, service);
+            // Share the existing background admission time budget with labels.
+            if start.elapsed() >= Duration::from_micros(250) { break; }
+        }
+    }
+
+    fn visit(
+        &mut self,
+        page: Page,
+        mode: usize,
+        root: &Path,
+        router: &mut Router,
+        service: &mut Service,
+    ) {
         if !service.ready {
             return;
         }
@@ -321,7 +380,15 @@ impl Worker {
             return;
         };
         let doc = view.as_ref().unwrap_or_else(|| request.document());
+        let mut answers = None;
         let result = match router.route_for(root, mode, doc, service) {
+            Route::Translate(worker) if view.is_none()
+                && doc.spans().any(|(kind, _)| kind == samp_text::Kind::Number) => {
+                let mut capture = Capture::new(worker);
+                let result = render(doc, &mut capture, 16, false);
+                if matches!(result, Output::Final(_)) { answers = Some(capture.freeze()); }
+                result
+            }
             Route::Translate(worker) => render(doc, worker, 16, false),
             Route::Original => return finish(None),
             Route::RetryAt(deadline) => {
@@ -332,6 +399,12 @@ impl Worker {
             }
         };
         if matches!(result, Output::Pending | Output::Preview(_)) {
+            if let Ok(mut draws) = DRAWS.lock()
+                && draws.waiting.len() > 1
+                && draws.waiting.front().is_some_and(|head| Arc::ptr_eq(head, &source))
+            {
+                draws.waiting.rotate_left(1);
+            }
             return;
         }
         let Some(text) = result.tagged(0xffffff) else {
@@ -348,7 +421,18 @@ impl Worker {
             .display
             .replacement(source.field, now, |_| true)
             .and_then(|s| encode_native(request.document(), s, output, 800).ok());
-        finish(bytes);
+        if let Ok(mut draws) = DRAWS.lock() {
+            draws.finish(&source, bytes);
+            if let Some(answers) = answers
+                && let Some(live) = draws.fields.get_mut(&source.field)
+                && Arc::ptr_eq(&live.source, &source) && live.result.is_some()
+            {
+                live.replay = Some(Box::new(Replay {
+                    request: request.clone(), page, output, answers,
+                    input: MODES[mode].0.starts_with("ru-").then(|| self.fonts.fallback()),
+                }));
+            }
+        }
         self.active = None;
     }
 }
@@ -606,6 +690,45 @@ pub fn check_layout(base: usize, p: crate::profiles::Screen) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn document_textdraw_replays_values_with_native_controls() {
+        use crate::pipeline::{Answer, Engine};
+        struct Offline;
+        impl Engine for Offline {
+            fn query(&mut self, key: &str, _: bool) -> Answer<'_> {
+                match key {
+                    "Entrega" => Answer::Final("Delivery"),
+                    "Distancia:" => Answer::Final("Distance:"),
+                    "metros" => Answer::Final("meters"),
+                    _ => panic!("unexpected field"),
+                }
+            }
+        }
+        let mut draws = Draws::default();
+        let now = Instant::now();
+        let field = Field::Global(2);
+        let surface = Surface::TextDraw { font: 1 };
+        let raw = b"~g~Entrega~n~Distancia: 898 metros";
+        draws.observe(field, surface, raw, 1, now, None);
+        let mut display = Display::default();
+        let request = display.replace(Snapshot {
+            field, surface, raw, page: Page::Utf8, profile: None, until: None,
+        }, |c| c.russian_reading()).unwrap().unwrap();
+        let mut engine = Offline;
+        let mut capture = Capture::new(&mut engine);
+        let translated = render(request.document(), &mut capture, 16, false).tagged(0).unwrap();
+        let first = draws.next(now).unwrap();
+        draws.finish(&first, Some(translated.into_bytes()));
+        draws.fields.get_mut(&field).unwrap().replay = Some(Box::new(Replay {
+            request, page: Page::Utf8, input: None, output: None, answers: capture.freeze(),
+        }));
+        let shown = draws.observe(field, surface, b"~g~Entrega~n~Distancia: 569 metros", 3, now, None);
+        assert_eq!(shown, Some(b"~g~Delivery~n~Distance: 569 meters".as_slice()));
+        assert!(draws.waiting.is_empty());
+        assert!(draws.observe(field, surface, b"~r~Entrega~n~Distancia: 123 metros", 4, now, None).is_none());
+        assert_eq!(draws.waiting.len(), 1);
+    }
+
     #[test]
     fn font_change_replays_original_fields_without_extending_deadlines() {
         let mut draws = Draws::default();

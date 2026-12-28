@@ -165,3 +165,13 @@ fn git_and_checkout_agree() {
         assert!(a.spans().eq(b.spans()));
     }
 }
+
+#[test]
+fn formatted_values_preserve_exact_digits_and_field_boundaries() {
+    for number in ["−€1\u{202f}203,04", "+500₽", "01:07:22", "٠١٢٫٥٪", "１２３", "9'500", "7.0%"] {
+        let raw = format!("{number}.\tValue");
+        let doc = Document::new(raw.as_bytes(), Utf8, &[]).unwrap();
+        assert_eq!(doc.spans().collect::<Vec<_>>(),
+            [(Number, number), (Text, "."), (Tab, "\t"), (Text, "Value")]);
+    }
+}

@@ -243,20 +243,18 @@ pub(crate) fn tick(service: Option<&mut Service>) {
     let Some(service) = service.filter(|value| value.ready) else {
         return;
     };
-    // Complete a bounded batch of cache hits even while another request runs.
-    for _ in 0..16 {
-        let job = HUB.try_lock().ok().and_then(|hub| {
-            if hub.enabled {
-                hub.pending.front().cloned()
-            } else {
-                None
-            }
-        });
-        let Some(job) = job else { break };
+    // Each pending DOM node already carries a document and revision. Offer
+    // every independent key before waiting for a slow sibling.
+    let jobs = {
+        let Ok(hub) = HUB.try_lock() else { return };
+        if !hub.enabled { return; }
+        hub.pending.clone()
+    };
+    for job in jobs {
         let parsed = job.view.is_none().then(|| Document::new(job.text.as_bytes(), Page::Utf8, &[]).ok()).flatten();
         let text = match job.view.as_deref().or(parsed.as_ref()) {
             Some(document) => match pipeline::render(document, service, 32, false) {
-                pipeline::Output::Pending | pipeline::Output::Preview(_) => break,
+                pipeline::Output::Pending | pipeline::Output::Preview(_) => continue,
                 pipeline::Output::Final(parts) => {
                     Some(parts.into_iter().map(|part| part.text).collect::<String>())
                 }
@@ -268,15 +266,13 @@ pub(crate) fn tick(service: Option<&mut Service>) {
         if !hub.enabled || hub.epoch != job.epoch {
             break;
         }
-        if !hub.pending.front().is_some_and(|value| {
+        let Some(index) = hub.pending.iter().position(|value| {
             value.browser == job.browser
                 && value.document == job.document
                 && value.id == job.id
                 && value.revision == job.revision
-        }) {
-            continue;
-        }
-        hub.pending.pop_front();
+        }) else { continue };
+        hub.pending.remove(index);
         if let Some(text) = text {
             if let Some(browser) = hub
                 .browsers

@@ -713,7 +713,7 @@ fn countdown_first_draw_uses_current_bytes_even_during_queue_contention() {
     let _ = draw(seed);
     let task = QUEUE.lock().unwrap().front_work().unwrap();
     let doc = Document::new(&task.raw, Page::Cp1251, &[]).unwrap();
-    assert!(render_label(&doc, &mut Clock, task));
+    assert!(render_dynamic(&doc, &mut Clock, task));
     {
         // Before the next pool scan, including a busy worker queue.
         let _busy = QUEUE.lock().unwrap();
@@ -727,6 +727,41 @@ fn countdown_first_draw_uses_current_bytes_even_during_queue_contention() {
     invalidate_translations();
     let _ = draw(seed);
     assert_eq!(QUEUE.lock().unwrap().pending.len(), 1);
+    configure(0, 0);
+}
+
+#[test]
+#[ignore = "requires installed offline pt-en model"]
+fn live_delivery_reuses_fields_across_irregular_updates() {
+    let _models = crate::service::MODEL_FIXTURE.lock().unwrap();
+    let _lock = FIXTURE.lock().unwrap();
+    configure(2 | 8 | OBJECT_TEXT, 3);
+    let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+    let mut service = Service::installed(root, "pt-en").unwrap();
+    let start = Instant::now();
+    let seed = b"Entrega\nDistancia: 898 metros";
+    for kind in [Surface::Label, Surface::Dialog, Surface::Material] {
+        let first = loop {
+            assert!(service.poll() && start.elapsed() < Duration::from_secs(30));
+            let mut q = QUEUE.lock().unwrap();
+            if let Some(value) = q.cached_presentation(kind, seed, 0) { break value; }
+            let task = q.front_work().unwrap();
+            drop(q);
+            run_surface(Page::Utf8, &mut service, task);
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(first.contains("898") && !first.contains("Entrega"));
+        let before = (service.admitted, service.revision);
+        for (delay, value) in [(0, "879"), (1, "857"), (0, "597"), (80, "569"), (0, "569"), (0, "2,75")] {
+            std::thread::sleep(Duration::from_millis(delay));
+            let raw = format!("Entrega\nDistancia: {value} metros");
+            let mut q = QUEUE.lock().unwrap();
+            assert_eq!(q.cached_presentation(kind, raw.as_bytes(), 0), Some(first.replace("898", value)));
+            assert!(q.pending.is_empty());
+        }
+        assert!(service.poll() && !service.busy());
+        assert_eq!(before, (service.admitted, service.revision));
+    }
     configure(0, 0);
 }
 
@@ -1125,14 +1160,14 @@ fn visible_work_and_eviction() {
         Ready::Text(String::new()),
     );
     assert!(q.next(now + Duration::from_secs(1)).is_none());
-    for i in 0u32..256 {
+    for i in 0u32..crate::service::ANSWER_COUNT as u32 {
         q.complete(
             Surface::Dialog,
             i.to_le_bytes().to_vec(),
             Ready::Text("1".into()),
         );
     }
-    assert_eq!(q.ready_order.len(), 256);
+    assert_eq!(q.ready_order.len(), crate::service::ANSWER_COUNT);
     assert!(q.result(Surface::Bubble, b"speech").is_none());
     assert!(q.result(Surface::Dialog, &0u32.to_le_bytes()).is_some());
 }

@@ -460,6 +460,7 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
     };
     let batch = Batch {
         id: 57,
+        fields: vec![],
         items: vec!["Один".into(), "Два".into(), "Три".into()],
     };
     let result = batch::translate(&Client::new(addr), &route, batch);
@@ -572,7 +573,8 @@ fn online_labels_must_match_their_own_source() {
 
 #[test]
 fn llm_batches_reject_bad_ids_and_unsafe_output() {
-    assert_eq!((BATCH_SIZE, PARALLEL), (8, 4));
+    assert!(PARALLEL >= 3);
+    assert_eq!(BATCH_SIZE * ROW_OVERHEAD, 4096);
     for content in [
         r#"{"translations":[]}"#,
         r#"{"translations":[{"id":0,"translation":"Hello"},{"id":0,"translation":"Again"}]}"#,
@@ -582,6 +584,19 @@ fn llm_batches_reject_bad_ids_and_unsafe_output() {
     ] {
         assert!(batch::parse(content, &["first".into(), "second".into()]).is_none());
     }
+}
+
+#[test]
+fn styled_document_requires_source_links_and_preserves_valid_siblings() {
+    let items = vec!["\x1ePorta \x1fazul".into(), "Sair".into()];
+    let parse = |index: usize| {
+        batch::parse(&json!({"translations":[
+            {"id":1,"translation":[{"source":0,"text":"Exit"}]},
+            {"id":0,"translation":[{"source":index,"text":"Blue "},{"source":0,"text":"door"}]}
+        ]}).to_string(), &items).unwrap()
+    };
+    assert_eq!(parse(1), [Some("1:Blue \x1f0:door".into()), Some("Exit".into())]);
+    assert_eq!(parse(2), [None, Some("Exit".into())]);
 }
 
 #[test]
@@ -691,5 +706,29 @@ fn effort_retries_require_explicit_rejection() {
         json!({"error":{"param":"max_tokens","code":"unsupported_parameter"}}),
     ] {
         assert!(!unsupported_effort(400, &response));
+    }
+}
+
+#[test]
+fn positional_batches_require_complete_arrays_and_validate_each_field() {
+    for id in [1, 11, 12, 13, 14] {
+        let body = match id {
+            13 => json!({"data":{"translations":[{"translatedText":"door"},{"translatedText":"/command"}]}}),
+            14 => json!({"translatedText":["door","/command"]}),
+            _ => json!({"translations":[{"text":"door"},{"text":"/command"}]}),
+        };
+        assert!(group_limit(id) >= 2);
+        assert!(batch::positional(id, &body, 3).is_none());
+        let (addr, received) = server(200, body.to_string());
+        let route = Route {
+            profile: fixture(id), pair: "pt-en".into(), fallback: None,
+            cpu: false, probe: false, catalog: false,
+        };
+        let request = Batch { id: 33, items: vec!["porta".into(),"rua".into()], fields: vec![] };
+        let result = batch::translate(&Client::new(addr), &route, request);
+        let (_, payload) = received.join().unwrap();
+        assert_eq!(payload[array_field(id).unwrap()], json!(["porta","rua"]));
+        assert_eq!(result.replies[0].text, "door");
+        assert_eq!(result.replies[1].status, 12);
     }
 }

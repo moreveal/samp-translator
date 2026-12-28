@@ -1,4 +1,55 @@
 use super::*;
+
+#[test]
+fn document_collects_all_missing_cells_and_keeps_colored_markers() {
+    struct Online(Vec<String>, bool);
+    impl Engine for Online {
+        fn preserve_styles(&self) -> bool { true }
+        fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+            self.0.push(text.to_string());
+            if !self.1 { return Answer::Pending; }
+            match text {
+                "Comandos" => Answer::Final("Commands"),
+                "Comandos importantes" => Answer::Final("Important commands"),
+                "Sair" => Answer::Final("Exit"),
+                _ => panic!("Unexpected field: {text}"),
+            }
+        }
+    }
+    let raw = "{FFFF00}2. {FFFFFF}Comandos\t{555555}— {BBBBBB}Comandos importantes\nSair";
+    let doc = Document::new(raw.as_bytes(), Page::Utf8, &[]).unwrap();
+    let mut engine = Online(vec![], false);
+    assert!(matches!(render(&doc, &mut engine, 2, false), Output::Pending));
+    assert_eq!(engine.0, ["Comandos", "Comandos importantes", "Sair"]);
+    engine.1 = true;
+    assert_eq!(render(&doc, &mut engine, 2, false).tagged(0).unwrap(),
+        "{FFFF00}2. {FFFFFF}Commands\t{555555}— {BBBBBB}Important commands\nExit");
+}
+
+#[test]
+fn document_distance_keeps_value_out_of_reusable_fields() {
+    struct Local;
+    impl Engine for Local {
+        fn languages(&self) -> (&str, &str) { ("pt", "en") }
+        fn alignment(&self) -> Alignment { Alignment::ColorsAndIntegers }
+        fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+            match text {
+                "Entrega" => Answer::Final("Delivery"),
+                "Distancia:" => Answer::Final("Distance:"),
+                "metros" => Answer::Final("meters"),
+                _ => panic!("Unexpected query {text:?}"),
+            }
+        }
+    }
+    for surface in [1,2,4,8,16,32,256] {
+        for n in ["898","879","569","-2.5","3,75","001","15%","00:27","$5,000","1–20"] {
+            let raw = format!("Entrega\nDistancia: {n} metros");
+            let doc = Document::new(raw.as_bytes(), Page::Utf8, &[]).unwrap();
+            assert_eq!(render(&doc, &mut Local, surface, false).tagged(0).unwrap(),
+                format!("Delivery\nDistance: {n} meters"));
+        }
+    }
+}
 #[test]
 fn refused_alignment_falls_back_and_stops_probing() {
     #[derive(Default)]

@@ -95,7 +95,7 @@ After building, use the same environment variables and target as build-preview.p
 
 The saturation tests fill 32 pending slots, age the queue past two seconds and submit a dialog and speech. A second test changes 30 labels for 60 ticks. The tests check admission and progress without classifying personal messages from their content.
 
-Each queued subscription now retains one shared immutable byte buffer. An expired or evicted request cannot complete a later subscription with the same bytes. Label updates can serve up to eight ready translations per worker pass with a 250 µs admission budget. Only the first item can start a model request. The 30-clock replay checks 1,800 label updates, including slot reuse and distinct color runs. A local run used 240 worker passes and no further model completions after warmup. This timing excludes the game renderer.
+Each queued subscription now retains one shared immutable byte buffer. An expired or evicted request cannot complete a later subscription with the same bytes. The [document scheduler](../bench/documents.md) visits visible label subscriptions within a 250 µs admission budget. Each missing key can join the next worker group. The 30-clock replay checks 1,800 label updates, including slot reuse and distinct color runs. The earlier single-admission run used 240 worker passes and no further model completions after warmup. This timing excludes the game renderer.
 
 The isolated burst used 30 lines from bench/rp.tsv, installed RU→EN and EN→RU workers and a 16 ms sleep between polls. The control explicitly delays admission until all 30 entries finish. It does not measure a previous shipped version. One run gave the following times in milliseconds.
 

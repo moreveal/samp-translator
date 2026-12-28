@@ -274,22 +274,29 @@ fn token(s: &str, boundary: bool, names: &[&str]) -> Option<(Kind, usize)> {
     {
         return Some((Kind::Name, n));
     }
-    let bytes = s.as_bytes();
-    let mut i = usize::from(matches!(first, '-' | '+' | '$'));
-    if bytes.get(i).is_some_and(u8::is_ascii_digit) {
-        while i < bytes.len()
-            && (bytes[i].is_ascii_digit()
-                || (matches!(bytes[i], b'.' | b',' | b':')
-                    && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)))
-        {
-            i += 1;
-        }
-        if matches!(bytes.get(i), Some(b'$' | b'%')) {
-            i += 1;
-        }
-        return Some((Kind::Number, i));
+    if first.is_ascii() && !first.is_ascii_digit() && !matches!(first, '-' | '+' | '$') {
+        return None;
     }
-    None
+    numeric_len(s).map(|len| (Kind::Number, len))
+}
+
+// No numeric conversion or locale guess. Preserve sign, precision and
+// separators exactly. A bare separator belongs to the surrounding text.
+fn numeric_len(text: &str) -> Option<usize> {
+    let digit = |c: char| c.is_numeric() && !c.is_alphabetic();
+    let currency = |c| matches!(c, '$' | '€' | '£' | '¥' | '₽' | '₴' | '₩' | '₹');
+    let mut rest = text;
+    if let Some(s) = rest.strip_prefix(['+', '-', '−']) { rest = s; }
+    if let Some(s) = rest.strip_prefix(currency) { rest = s; }
+    if !rest.starts_with(digit) { return None; }
+    loop {
+        rest = rest.trim_start_matches(digit);
+        let Some(tail) = rest.strip_prefix(['.', ',', ':', '٫', '٬', '\u{a0}', '\u{202f}', '\''])
+            .filter(|tail| tail.starts_with(digit)) else { break };
+        rest = tail;
+    }
+    rest = rest.strip_prefix(currency).or_else(|| rest.strip_prefix(['%', '‰', '٪'])).unwrap_or(rest);
+    Some(text.len() - rest.len())
 }
 
 fn parse(text: &str, names: &[&str]) -> Vec<Span> {

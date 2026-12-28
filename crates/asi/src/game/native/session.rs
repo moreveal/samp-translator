@@ -298,6 +298,7 @@ pub(crate) fn session(
             chat_event(1 << 26);
         }
         let refresh = last != Some(state) || previous != rows;
+        let mut fresh_from = rows.len();
         if refresh && !demo && visible {
             // Start a fresh observation when the history provider changes.
             let old = if last.is_some_and(|s| !s.visible || s.replacement_history != external) {
@@ -305,7 +306,7 @@ pub(crate) fn session(
             } else {
                 &previous[..]
             };
-            echoes.update(old, &rows, codec);
+            fresh_from = echoes.update(old, &rows, codec);
         }
         let mut items: Vec<Prepared> = Vec::new();
         crate::scheduler::Cycle {
@@ -330,11 +331,7 @@ pub(crate) fn session(
                         } else {
                             None
                         };
-                        prepare(
-                            r.clone(),
-                            &doc,
-                            echo,
-                            if !visible {
+                        let mut worker = if !visible {
                                 None
                             } else if effective & CHAT_TRANSLATION != 0
                                 && !demo
@@ -345,9 +342,11 @@ pub(crate) fn session(
                                 service.as_deref_mut()
                             } else {
                                 None
-                            },
-                            demo,
-                        )
+                            };
+                        if let Some(s) = &mut worker { s.fresh = i >= fresh_from; }
+                        let item = prepare(r.clone(), &doc, echo, worker.as_deref_mut(), demo);
+                        if let Some(s) = worker { s.fresh = false; }
+                        item
                     })
                     .collect();
             }

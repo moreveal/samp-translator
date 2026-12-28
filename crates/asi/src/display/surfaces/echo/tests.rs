@@ -241,17 +241,17 @@ fn echo_follows_one_native_row_across_refresh_and_scroll() {
         body: Page::Cp1251.encode_chat("Мне нужна машина", 128).unwrap(),
     };
     let old = [row(99, 1)];
-    echoes.update(&[], &old, Page::Cp1251);
+    assert_eq!(echoes.update(&[], &old, Page::Cp1251), old.len());
     send(outgoing_epoch());
     echoes.update(&old, &old, Page::Cp1251);
     let rows = [row(97, 1), row(98, 2), row(99, 2)];
-    echoes.update(&old, &rows, Page::Cp1251);
+    assert_eq!(echoes.update(&old, &rows, Page::Cp1251), 1);
     assert!(echoes.get(0).is_none());
     assert_eq!(echoes.get(2).unwrap().text(), "I need a car");
     assert_eq!(echoes.get(1).unwrap().text(), "I need a car");
     let next = [row(97, 2), row(98, 2), row(99, 3)];
     QUEUE.lock().unwrap().receipts.expire(Instant::now() + TTL);
-    echoes.update(&rows, &next, Page::Cp1251);
+    assert_eq!(echoes.update(&rows, &next, Page::Cp1251), 2);
     assert_eq!(echoes.get(0).unwrap().text(), "I need a car");
     assert_eq!(echoes.get(1).unwrap().text(), "I need a car");
     assert!(echoes.get(2).is_none());

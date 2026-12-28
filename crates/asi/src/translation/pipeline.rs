@@ -28,6 +28,8 @@ pub trait Engine {
         ("", "")
     }
     fn surface(&mut self, _source: u16) {}
+    fn field(&self) -> Option<crate::contract::Field> { None }
+    fn set_field(&mut self, _field: Option<crate::contract::Field>) {}
     fn query(&mut self, text: &str, live: bool) -> Answer<'_>;
     /// Only engines with a validated single-reply context input may opt in.
     /// A contextual cache includes the scope and the current source text.
@@ -60,6 +62,8 @@ impl Engine for Service {
         }
         self.languages
     }
+    fn field(&self) -> Option<crate::contract::Field> { self.field }
+    fn set_field(&mut self, field: Option<crate::contract::Field>) { self.field = field; }
     fn surface(&mut self, source: u16) {
         crate::online::prepare_path(self, source);
     }
@@ -69,7 +73,9 @@ impl Engine for Service {
     }
     fn query(&mut self, key: &str, live: bool) -> Answer<'_> {
         if self.path_errors.contains_key(&self.selected) && !self.local_fallback {
-            return Answer::Failed;
+            // A worker startup failure is temporary. Keep the current draw
+            // eligible for the route cooldown without replaying an editor action.
+            return if live { Answer::Failed } else { Answer::Pending };
         }
         let use_path = self
             .paths
@@ -79,7 +85,11 @@ impl Engine for Service {
             return Answer::Pending;
         }
         if use_path {
-            return self.paths.get_mut(&self.selected).unwrap().query(key, live);
+            let worker = self.paths.get_mut(&self.selected).unwrap();
+            worker.selected = self.selected;
+            worker.fresh = self.fresh;
+            worker.field = self.field;
+            return worker.query(key, live);
         }
         if self.local_unavailable {
             return Answer::Failed;
@@ -105,8 +115,11 @@ impl Engine for Service {
         Some(&mut self.structure)
     }
     fn alignment(&self) -> Alignment {
-        if self.paths.contains_key(&self.selected) || self.remote.is_some() {
-            return Alignment::None;
+        if let Some(worker) = self.paths.get(&self.selected) {
+            return worker.alignment();
+        }
+        if self.remote.is_some() {
+            return if self.supports_runs() { Alignment::Colors } else { Alignment::None };
         }
         if self.shared {
             Alignment::Colors
@@ -164,9 +177,28 @@ pub fn local_draft(doc: &Document, service: &mut Service, source: u16) -> Output
     render_with(doc, service, source, true, None).finish(doc, service)
 }
 
+fn field_break(kind: Kind, value: &str) -> bool {
+    matches!(kind, Kind::Tab | Kind::Newline) || kind == Kind::Control && value.eq_ignore_ascii_case("~n~")
+}
+
 pub fn render(doc: &Document, engine: &mut impl Engine, source: u16, live: bool) -> Output {
     engine.surface(if live && source == 0 { 64 } else { source });
-    render_with(doc, engine, source, live, None).finish(doc, engine)
+    let saved = engine.field();
+    if !live && saved.is_none() && engine.preserve_styles()
+        && doc.spans().any(|(kind, value)| field_break(kind, value))
+    {
+        // Only group fields inside this observed document. Never transmit
+        // client identifiers, pointers or an inferred chat relationship.
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        engine.set_field(Some(crate::contract::Field {
+            document: NEXT.fetch_add(1, Ordering::Relaxed),
+            role: crate::contract::Role::Body, row: 0, column: 0,
+        }));
+    }
+    let result = render_with(doc, engine, source, live, None).finish(doc, engine);
+    engine.set_field(saved);
+    result
 }
 
 /// One complete unstyled utterance can carry separate conditioning data.
@@ -248,6 +280,7 @@ fn render_with(
     let mut pos = 0;
     let mut end = 0;
     let mut protected_until = 0;
+    let mut pending = false;
     while pos < spans.len() {
         // A cell may contain several styles. Protected nodes terminate the
         // model request and retain the source color regardless of reordering.
@@ -264,6 +297,25 @@ fn render_with(
         }
         if pos >= end {
             end = pos;
+            // A separately styled list marker is decoration, including the
+            // dot after a protected ordinal. Keep its native paint and space.
+            if !live && engine.preserve_styles() {
+                let mut i = pos;
+                let mut paint = color;
+                while let Some(&(Kind::Color(c), _)) = spans.get(i) {
+                    paint = Some(c);
+                    i += 1;
+                }
+                if let Some(&(Kind::Text, marker)) = spans.get(i)
+                    && !marker.chars().any(char::is_alphanumeric)
+                    && matches!(spans.get(i+1), Some((Kind::Color(_), _)))
+                {
+                    parts.push(Part { kind: Kind::Text, color: paint, text: marker.into() });
+                    color = paint;
+                    pos = i + 1;
+                    continue;
+                }
+            }
             while end < spans.len()
                 && (matches!(spans[end].0, Kind::Text | Kind::Color(_))
                     || (integers
@@ -307,7 +359,11 @@ fn render_with(
                 && let Some(runs) = crate::alignment::styled(doc, engine, group, color, split)
             {
                 if runs.is_empty() {
-                    return Output::Pending;
+                    if live { return Output::Pending; }
+                    pending = true;
+                    pos = end;
+                    color = last;
+                    continue;
                 }
                 color = last;
                 parts.extend(runs);
@@ -348,6 +404,12 @@ fn render_with(
                             continue;
                         }
                         Answer::Failed => return Output::Failed,
+                        Answer::Pending if !live => {
+                            pending = true;
+                            pos = end;
+                            color = last;
+                            continue;
+                        }
                         _ => return Output::Pending,
                     };
                     if (mixed || numbered)
@@ -390,6 +452,15 @@ fn render_with(
             }
         }
         let (kind, part) = spans[pos];
+        if field_break(kind, part) && let Some(mut field) = engine.field() {
+            if kind != Kind::Tab {
+                field.row += 1;
+                field.column = 0;
+            } else {
+                field.column += 1;
+            }
+            engine.set_field(Some(field));
+        }
         pos += 1;
         if let Kind::Color(c) = kind {
             color = Some(c);
@@ -408,6 +479,10 @@ fn render_with(
                     return Output::Preview(out);
                 }
                 Answer::Failed => return Output::Failed,
+                Answer::Pending if !live => {
+                    pending = true;
+                    continue;
+                }
                 _ => return Output::Pending,
             }
         } else {
@@ -419,7 +494,7 @@ fn render_with(
             text: value,
         });
     }
-    Output::Final(parts)
+    if pending { Output::Pending } else { Output::Final(parts) }
 }
 
 #[cfg(test)]

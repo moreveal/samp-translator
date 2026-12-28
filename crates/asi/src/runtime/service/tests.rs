@@ -13,6 +13,10 @@ pub(super) fn ready_service(
     let service = Service {
         languages: ("", ""),
         llm: None,
+        cpu: None,
+        fresh: false,
+        field: None,
+        admitted: 0,
         hub_owner: false,
         local_unavailable: false,
         path_errors: Default::default(),

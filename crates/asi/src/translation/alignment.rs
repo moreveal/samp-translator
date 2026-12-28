@@ -96,7 +96,13 @@ pub fn contextual_integer(spans: &[(Kind, &str)], i: usize) -> bool {
         return false;
     }
     fn language(mut chars: impl Iterator<Item = char>) -> bool {
-        chars.next().is_some_and(char::is_whitespace) && chars.any(char::is_alphabetic)
+        if !chars.next().is_some_and(char::is_whitespace) {
+            return false;
+        }
+        // A field separator ends the preceding caption. Its letters do not
+        // make an isolated value part of a sentence across that separator.
+        chars.take_while(|c| !matches!(c, ':' | '：' | '=' | '|' | '\n' | '\t'))
+            .any(char::is_alphabetic)
     }
     let adjacent = |v: &&(Kind, &str)| matches!(v.0, Kind::Text | Kind::Color(_));
     fn visible<'a>(v: &(Kind, &'a str)) -> Option<&'a str> {

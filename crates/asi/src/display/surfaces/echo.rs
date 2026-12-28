@@ -167,9 +167,11 @@ unsafe extern "C" fn chat_sent(epoch: u32, text: *const u8, len: u32, source: *c
 pub(crate) struct ChatRows(VecDeque<Option<Document>>);
 
 impl ChatRows {
-    pub(crate) fn update(&mut self, old: &[Row], rows: &[Row], page: Page) {
+    // Return the boundary of the new suffix for scheduling. The initial
+    // snapshot is history, even if it fills the whole client ring.
+    pub(crate) fn update(&mut self, old: &[Row], rows: &[Row], page: Page) -> usize {
         if old == rows {
-            return;
+            return rows.len();
         }
         // The native array shifts toward slot zero as new rows arrive.
         // Compare whole observations, ignoring only the moving slot.
@@ -187,7 +189,7 @@ impl ChatRows {
             .unwrap_or(0);
         self.0.drain(..self.0.len().saturating_sub(retained));
         self.0.resize_with(retained, || None);
-        let Ok(mut q) = QUEUE.lock() else { return };
+        let Ok(mut q) = QUEUE.lock() else { return rows.len() };
         let now = Instant::now();
         for row in &rows[retained..] {
             let view = q
@@ -195,6 +197,7 @@ impl ChatRows {
                 .protect_bytes(&row.body, page, now, || Document::new(&row.body, page, &[]));
             self.0.push_back(view);
         }
+        if old.is_empty() { rows.len() } else { retained }
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<&Document> {

@@ -1,11 +1,9 @@
-//! Bounded LLM work per connection. Only the session thread touches the queue.
+//! Bounded online work per connection. Only the session thread touches the queue.
 use super::*;
-use crate::contract::{BATCH_SIZE, Batch, BatchResult, PARALLEL, Route};
+use crate::contract::{Batch, BatchResult, PARALLEL, Route};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-
-const WINDOW: Duration = Duration::from_millis(12);
 
 #[derive(Default)]
 struct Limit {
@@ -48,11 +46,14 @@ struct Sent {
 }
 
 pub(super) struct Queue {
-    waiting: VecDeque<(String, Instant)>,
+    waiting: VecDeque<(String, bool)>,
+    fields: HashMap<String, crate::contract::Field>,
+    reserve_foreground: bool,
     retries: VecDeque<Vec<String>>,
     sent: HashMap<u64, Sent>,
     limit: Arc<Mutex<Limit>>,
     next: u64,
+    provider: usize,
     tokens: usize,
     paused: Option<Instant>,
 }
@@ -68,16 +69,19 @@ impl Queue {
         if route.probe
             || route.cpu
             || route.fallback.is_some()
-            || !(2..=10).contains(&route.profile.id)
+            || !matches!(route.profile.id, 1..=14 | 16)
         {
             return None;
         }
         Some(Self {
             waiting: Default::default(),
+            fields: Default::default(),
+            reserve_foreground: false,
             retries: Default::default(),
             sent: Default::default(),
             limit: limit(route),
             next: 0,
+            provider: route.profile.id,
             tokens: route.profile.tokens as usize,
             paused: None,
         })
@@ -85,6 +89,7 @@ impl Queue {
 
     pub fn reset(&mut self) {
         self.waiting.clear();
+        self.fields.clear();
         self.retries.clear();
         for job in self.sent.values_mut() {
             job.obsolete = true;
@@ -106,10 +111,36 @@ impl Queue {
 
     // Cap the whole completion at the player's limit, including the JSON envelope.
     fn group(&self) -> usize {
+        let limit = crate::contract::group_limit(self.provider);
         let mut budget = self.tokens;
         let mut count = 0;
-        for (text, _) in self.waiting.iter().take(BATCH_SIZE) {
-            let estimate = 16 + text.chars().count().div_ceil(2);
+        let mut bytes = 0;
+        let mut chars = 0;
+        // An urgent reply should not wait for another history-sized response.
+        let urgent = self.waiting.front().is_some_and(|entry| entry.1);
+        for (text, fresh) in self.waiting.iter().take(limit) {
+            if urgent && !fresh {
+                break;
+            }
+            if crate::contract::array_field(self.provider).is_some() {
+                chars += text.chars().count();
+                bytes += serde_json::to_string(text).unwrap().len() + 1;
+                // Bound input to one response buffer as well. Yandex Cloud
+                // measures the combined source in characters.
+                if (self.provider == 1 && chars > 10_000) || bytes > crate::contract::RESPONSE_BYTES
+                {
+                    break;
+                }
+                count += 1;
+                continue;
+            }
+            let runs = if text.starts_with(crate::alignment::ALIGNED) {
+                text.split('\x1f').count()
+            } else {
+                0
+            };
+            let estimate =
+                crate::contract::ROW_OVERHEAD * (1 + runs) + text.chars().count().div_ceil(2);
             if estimate > budget {
                 break;
             }
@@ -127,12 +158,22 @@ impl Queue {
     ) -> bool {
         let mut limit = self.limit.lock().unwrap();
         // Keep one slot free for a draft even when chat history is full.
-        if limit.active >= PARALLEL - usize::from(attempt != Attempt::Draft) {
+        let background = self.reserve_foreground
+            && attempt != Attempt::Draft
+            && (attempt == Attempt::Retry || !self.waiting.front().is_some_and(|x| x.1));
+        if limit.active
+            >= PARALLEL - usize::from(attempt != Attempt::Draft) - usize::from(background)
+        {
             return false;
         }
         self.next = self.next.wrapping_add(1);
         let batch = Batch {
             id: self.next,
+            fields: if self.fields.is_empty() {
+                vec![]
+            } else {
+                keys.iter().map(|k| self.fields.get(k).copied()).collect()
+            },
             items: keys,
         };
         let Ok(line) = serde_json::to_string(&batch) else {
@@ -142,6 +183,9 @@ impl Queue {
             return false;
         }
         limit.active += 1;
+        for key in &batch.items {
+            self.fields.remove(key);
+        }
         self.sent.insert(
             batch.id,
             Sent {
@@ -160,17 +204,15 @@ impl Queue {
         }
         // Keep capacity for fresh chat when a malformed batch needs several
         // independent retries. Reuse the same connection budget as first attempts.
-        if let Some(keys) = self.retries.front()
+        if !self.waiting.front().is_some_and(|v| v.1)
+            && let Some(keys) = self.retries.front()
             && (self.waiting.is_empty() || !self.sent.values().any(|s| s.attempt == Attempt::Retry))
             && self.send(keys.clone(), tx, Attempt::Retry)
         {
             self.retries.pop_front();
         }
-        while let Some((_, since)) = self.waiting.front() {
+        while !self.waiting.is_empty() {
             let count = self.group();
-            if count < BATCH_SIZE && count == self.waiting.len() && since.elapsed() < WINDOW {
-                break;
-            }
             let keys = self
                 .waiting
                 .iter()
@@ -217,6 +259,15 @@ impl Service {
     pub(super) fn enqueue_llm(&mut self, key: &str, live: bool) {
         let queue = self.llm.as_mut().unwrap();
         if queue.contains(key) {
+            if self.fresh
+                && let Some(index) = queue
+                    .waiting
+                    .iter()
+                    .position(|(k, fresh)| !fresh && k == key)
+                && let Some((key, _)) = queue.waiting.remove(index)
+            {
+                queue.waiting.push_front((key, true));
+            }
             return;
         }
         if live {
@@ -227,11 +278,17 @@ impl Service {
                 queue.send(vec![key.to_owned()], &self.tx, Attempt::Draft);
             }
         } else if queue.waiting.len() + queue.retries.iter().map(Vec::len).sum::<usize>()
-            < PARALLEL * BATCH_SIZE
+            < ANSWER_COUNT
         {
-            queue.waiting.push_back((key.to_owned(), Instant::now()));
-            if queue.waiting.len() == BATCH_SIZE {
-                queue.flush(&self.tx);
+            self.admitted = self.admitted.wrapping_add(1);
+            queue.reserve_foreground = self.selected != 0;
+            if let Some(field) = self.field {
+                queue.fields.insert(key.to_owned(), field);
+            }
+            if self.fresh {
+                queue.waiting.push_front((key.to_owned(), true));
+            } else {
+                queue.waiting.push_back((key.to_owned(), false));
             }
         }
     }
@@ -271,7 +328,7 @@ impl Service {
             let mut transient = Vec::new();
             for (key, mut report) in job.keys.into_iter().zip(batch.replies) {
                 let text = std::mem::take(&mut report.text);
-                if report.status == 2 && !crate::contract::valid_online_text(&key, &text) {
+                if report.status == 2 && !self.accept(&key, &text) {
                     report.status = 12;
                 }
                 if report.status == 2 {
@@ -317,6 +374,8 @@ mod tests {
 
     fn route() -> Route {
         let mut profile = Profile::preset(10);
+        // Eight 9-character fixture rows including the per-row envelope.
+        profile.tokens = 8 * (crate::contract::ROW_OVERHEAD as u32 + 5);
         profile.url = "https://queue.invalid/v1".into();
         Route {
             profile,
@@ -360,6 +419,7 @@ mod tests {
             chat.request(&text);
             chat.request(&text);
         }
+        assert!(chat.poll());
         let jobs: Vec<Batch> = requests
             .try_iter()
             .map(|(line, _, _)| serde_json::from_str(&line).unwrap())
@@ -399,6 +459,7 @@ mod tests {
         for i in 0..8 {
             chat.request(&format!("row{i}"));
         }
+        assert!(chat.poll());
         let first = next();
         let mut partial: BatchResult = serde_json::from_str(&result(&first, "км/ч", 2)).unwrap();
         partial.replies[1].status = 12;
@@ -421,6 +482,7 @@ mod tests {
         for i in 0..8 {
             chat.request(&format!("fresh{i}"));
         }
+        assert!(chat.poll());
         let fresh = next();
         assert_eq!(
             fresh.items,
@@ -449,6 +511,7 @@ mod tests {
         for i in 0..8 {
             chat.request(&format!("row{i}"));
         }
+        assert!(chat.poll());
         let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
         chat.request("waiting");
         let mut limited: BatchResult = serde_json::from_str(&result(&batch, "", 9)).unwrap();
@@ -471,7 +534,6 @@ mod tests {
         assert!(queue.blocked());
         queue.paused = None;
         queue.limit.lock().unwrap().resume = None;
-        queue.waiting[0].1 -= WINDOW;
         assert!(chat.poll());
         let retry: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
         let waiting: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
@@ -487,14 +549,70 @@ mod tests {
     }
 
     #[test]
+    fn document_over_eight_items_is_limited_by_budget_and_live_chat_can_overtake_history() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let (mut s, requests, replies) = super::super::tests::ready_service(false);
+        let mut settings = route();
+        settings.profile.tokens = 512;
+        s.remote = Some(10);
+        s.llm = Queue::new(&settings);
+        s.selected = 1;
+        for i in 0..100 {
+            s.request(&format!("message{i}"));
+        }
+        assert!(s.poll());
+        let batch = || serde_json::from_str::<Batch>(&requests.try_recv().unwrap().0).unwrap();
+        let first = batch();
+        assert!(first.items.len() > 8);
+        let _second = batch();
+        assert!(requests.try_recv().is_err());
+        s.fresh = true;
+        s.request("message99");
+        s.fresh = false;
+        assert!(s.poll());
+        let now = batch();
+        assert_eq!(now.items, ["message99"]);
+        replies.send(result(&now, "fresh", 2)).unwrap();
+        assert!(s.poll());
+        assert_eq!(s.cache["message99"], "fresh");
+        assert!(!s.cache.contains_key("message0"));
+    }
+
+    #[test]
+    fn single_text_provider_keeps_parallel_ids_and_never_joins_fields() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let (mut s, requests, replies) = super::super::tests::ready_service(false);
+        let mut settings = route();
+        settings.profile.id = 16;
+        s.remote = Some(16);
+        s.llm = Queue::new(&settings);
+        for key in ["one", "two", "one"] {
+            s.request(key);
+        }
+        assert!(s.poll());
+        let mut jobs: Vec<Batch> = requests
+            .try_iter()
+            .map(|r| serde_json::from_str(&r.0).unwrap())
+            .collect();
+        assert_eq!(jobs.len(), 2);
+        for job in jobs.drain(..).rev() {
+            assert_eq!(job.items.len(), 1);
+            replies
+                .send(result(&job, &format!("translated {}", job.items[0]), 2))
+                .unwrap();
+        }
+        assert!(s.poll());
+        assert_eq!(s.cache["one"], "translated one");
+        assert_eq!(s.cache["two"], "translated two");
+    }
+
+    #[test]
     fn low_token_limits_and_long_messages_shrink_batches() {
         let mut route = route();
         route.profile.tokens = 32;
         let mut queue = Queue::new(&route).unwrap();
         for _ in 0..8 {
-            queue
-                .waiting
-                .push_back(("Hello".to_owned(), Instant::now()));
+            queue.waiting.push_back(("Hello".to_owned(), false));
         }
         assert_eq!(queue.group(), 1);
         queue.tokens = 256;

@@ -394,7 +394,7 @@ impl Client {
     fn complete(&self, p: &Profile, pair: &str, text: &str, probe: bool, batch: &[String]) -> Reply {
         let start = Instant::now();
         if probe || !(2..=10).contains(&p.id) {
-            return self.attempt(p, pair, text, probe, &[], false).0;
+            return self.attempt(p, pair, text, probe, batch, false).0;
         }
         let key = format_id(p);
         let path = self.format_dir.as_ref().map(|dir| dir.join(&key));
@@ -460,8 +460,10 @@ impl Client {
             if effort {
                 req.body["reasoning_effort"] = json!("none");
             }
-            if !batch.is_empty() {
-                batch::configure(&mut req.body, p, pair);
+            if !batch.is_empty() && let Some(field) = array_field(p.id) {
+                req.body[field] = json!(batch);
+            } else if !batch.is_empty() {
+                batch::configure(&mut req.body, p, pair, batch);
             }
             #[cfg(test)]
             let url = {
@@ -549,10 +551,10 @@ impl Client {
             }
             let mut buf = Vec::new();
             res.into_reader()
-                .take(65537)
+                .take((RESPONSE_BYTES + 1) as u64)
                 .read_to_end(&mut buf)
                 .map_err(|_| 13u32)?;
-            if buf.len() > 65536 {
+            if buf.len() > RESPONSE_BYTES {
                 return Err(12);
             }
             let v: Value = serde_json::from_slice(&buf).unwrap_or_default();
@@ -570,6 +572,10 @@ impl Client {
                 .pointer("/usage/total_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or_default();
+            if !batch.is_empty() && array_field(p.id).is_some() {
+                reply.text = batch::positional(p.id, &v, batch.len()).ok_or(12u32)?;
+                return Ok(2);
+            }
             if !batch.is_empty() {
                 let content = batch::content(&v).ok_or(12u32)?;
                 batch::parse(content, batch).ok_or(12u32)?;

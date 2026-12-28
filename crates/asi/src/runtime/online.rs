@@ -802,18 +802,8 @@ pub fn prepare_path(service: &mut Service, source: u16) {
             service.path_errors.insert(source, Instant::now());
         }
     }
-    if let Some(worker) = service.paths.get_mut(&source) {
-        let before = worker.revision;
-        if !worker.poll() {
-            service.path_errors.insert(source, Instant::now());
-        }
-        if worker.revision != before {
-            service.revision = service.revision.wrapping_add(1);
-        }
-    }
-    if service.path_errors.contains_key(&source) {
-        service.paths.remove(&source);
-    }
+    // Service::poll drains children once per session pass. Polling on every
+    // field would flush a partially collected window before its siblings.
 }
 
 #[unsafe(no_mangle)]

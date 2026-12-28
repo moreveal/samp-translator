@@ -1,171 +1,13 @@
 //! Live subscriptions for one local label pool. Content is shared only inside
 //! the current decoder/model epoch. No client addresses leave the draw call.
-use super::{Ready, Surface, translation_epoch};
-use crate::pipeline::{self, Answer, Engine, Output};
-use samp_text::{Document, Kind, Page};
+use super::Ready;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
-    sync::{Arc, LazyLock, RwLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 pub const COUNT: usize = 2048;
-
-// Keep only completed model queries. The draw thread reruns the same typed
-// renderer with no worker access, so the current document supplies all values
-// and colors. An unseen phrase or contextual number still takes the full path.
-const QUERIES: usize = 128;
-pub(super) const MAX_DYNAMIC: usize = 1024;
-static WARM: LazyLock<RwLock<Warm>> = LazyLock::new(Default::default);
-
-pub(super) fn clear_replay() {
-    if let Ok(mut warm) = WARM.write() {
-        *warm = Warm::default();
-    }
-}
-
-#[derive(Default)]
-struct Warm {
-    epoch: u32,
-    preserve_styles: bool,
-    languages: (String, String),
-    align: pipeline::Alignment,
-    // None records a rejected alignment. A warm replay must reach the
-    // successful whole-phrase fallback without waiting for another probe.
-    answers: HashMap<Arc<str>, Option<String>>,
-    order: VecDeque<Arc<str>>,
-}
-
-impl Engine for &Warm {
-    fn query(&mut self, key: &str, _: bool) -> Answer<'_> {
-        match self.answers.get(key) {
-            Some(Some(value)) => Answer::Final(value),
-            Some(None) => Answer::Failed,
-            None => Answer::Pending,
-        }
-    }
-    fn alignment(&self) -> pipeline::Alignment {
-        self.align
-    }
-    fn preserve_styles(&self) -> bool {
-        self.preserve_styles
-    }
-    fn languages(&self) -> (&str, &str) {
-        (&self.languages.0, &self.languages.1)
-    }
-}
-
-pub(super) fn replay(kind: Surface, page: Page, bytes: &[u8]) -> Option<Output> {
-    if bytes.len() > MAX_DYNAMIC || !bytes.iter().any(u8::is_ascii_digit) {
-        return None;
-    }
-    let warm = WARM.try_read().ok()?;
-    if warm.epoch != translation_epoch() {
-        return None;
-    }
-    let doc = kind.document(bytes, page).ok()?;
-    if !doc.spans().any(|(kind, _)| kind == Kind::Number) {
-        return None;
-    }
-    let value = pipeline::render(&doc, &mut &*warm, Surface::Label.route(), false);
-    (matches!(value, Output::Final(_)) && warm.epoch == translation_epoch()).then_some(value)
-}
-
-pub(super) struct Capture<'a, E> {
-    engine: &'a mut E,
-    queries: Vec<(String, Option<String>)>,
-}
-
-impl<E: Engine> Engine for Capture<'_, E> {
-    fn languages(&self) -> (&str, &str) {
-        self.engine.languages()
-    }
-    fn surface(&mut self, source: u16) {
-        self.engine.surface(source)
-    }
-    fn preserve_styles(&self) -> bool {
-        self.engine.preserve_styles()
-    }
-    fn query(&mut self, key: &str, live: bool) -> Answer<'_> {
-        let answer = self.engine.query(key, live);
-        if self.queries.len() < 32 && key.len() <= 2048 {
-            let value = match &answer {
-                Answer::Final(text) if key.len() + text.len() <= 2048 => Some((*text).to_owned()),
-                Answer::Failed if key.starts_with(crate::alignment::ALIGNED) => None,
-                _ => return answer,
-            };
-            self.queries.push((key.to_owned(), value));
-        }
-        answer
-    }
-    fn boundary(&mut self, source: u16, doc: &Document) -> Option<usize> {
-        self.engine.boundary(source, doc)
-    }
-    fn observer(&mut self) -> Option<&mut crate::structure::Observer> {
-        self.engine.observer()
-    }
-    fn alignment(&self) -> pipeline::Alignment {
-        self.engine.alignment()
-    }
-}
-
-impl<'a, E: Engine> Capture<'a, E> {
-    pub fn new(engine: &'a mut E) -> Self {
-        Self {
-            engine,
-            queries: Vec::new(),
-        }
-    }
-    pub fn commit(self, epoch: u32) {
-        if self.queries.is_empty() {
-            return;
-        }
-        let align = self.engine.alignment();
-        let preserve_styles = self.engine.preserve_styles();
-        let languages = self.engine.languages();
-        if WARM.read().is_ok_and(|warm| {
-            warm.epoch == epoch
-                && warm.preserve_styles == preserve_styles
-                && (&*warm).languages() == languages
-                && warm.align == align
-                && self
-                    .queries
-                    .iter()
-                    .all(|(key, value)| warm.answers.get(key.as_str()) == Some(value))
-        }) {
-            return;
-        }
-        let Ok(mut warm) = WARM.write() else { return };
-        if epoch != translation_epoch() {
-            return;
-        }
-        if warm.epoch != epoch || warm.align != align
-            || warm.preserve_styles != preserve_styles || (&*warm).languages() != languages
-        {
-            *warm = Warm {
-                epoch,
-                preserve_styles,
-                languages: (languages.0.into(), languages.1.into()),
-                align,
-                ..Default::default()
-            };
-        }
-        for (key, value) in self.queries {
-            if let Some(old) = warm.answers.get_mut(key.as_str()) {
-                *old = value;
-                continue;
-            }
-            if warm.answers.len() >= QUERIES
-                && let Some(old) = warm.order.pop_front()
-            {
-                warm.answers.remove(&old);
-            }
-            let key: Arc<str> = key.into();
-            warm.order.push_back(key.clone());
-            warm.answers.insert(key, value);
-        }
-    }
-}
 
 // D3D9 uses row vectors. Reject orthographic HUD passes, identity/reset
 // views, shear and scaling before inverting the rigid camera transform.
@@ -360,6 +202,9 @@ impl Labels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::{self, Answer, Engine, Output};
+    use crate::surfaces::{Surface, translation_epoch, dynamic::{Capture, clear_replay, replay}};
+    use samp_text::{Document, Page};
     #[test]
     fn warm_label_reuses_a_refused_alignment_with_fresh_numbers() {
         struct Refused;
@@ -387,7 +232,7 @@ mod tests {
         let mut capture = Capture::new(&mut engine);
         let result = pipeline::render(&doc, &mut capture, Surface::Label.route(), false);
         assert_eq!(result.tagged(0).as_deref(), Some("Hours: Today: {FFCC00}0"));
-        capture.commit(translation_epoch());
+        capture.commit(Surface::Label, translation_epoch());
         let next = "{0099FF}Часы: {00FF00}Сегодня: 17";
         assert_eq!(
             replay(Surface::Label, Page::Utf8, next.as_bytes())
@@ -423,7 +268,7 @@ mod tests {
             pipeline::render(&doc, &mut capture, kind.route(), false),
             Output::Pending
         ));
-        capture.commit(translation_epoch());
+        capture.commit(Surface::Label, translation_epoch());
         let mut queue = crate::surfaces::Queue::default();
         assert_eq!(
             queue.cached_presentation(kind, b"20% progresso\n3.75 metros", 0).as_deref(),
