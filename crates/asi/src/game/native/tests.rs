@@ -256,6 +256,8 @@ unsafe fn check_material_sites(module: HMODULE, id: &str) {
 
 #[test]
 fn client_layout() {
+    // The inert image and standalone editor share the native input binding.
+    let _fixture = crate::surfaces::tests::FIXTURE.lock().unwrap();
     replacement::verify_delivery();
     let dir = std::env::var_os("SAMP_CLIENTS")
         .map(PathBuf::from)
@@ -357,6 +359,7 @@ fn client_layout() {
                     }
                 }
             }
+            st_bind(null_mut(), null_mut(), null_mut(), null_mut());
             FreeLibrary(module);
             println!(
                 "{} callback layouts verified: {}",

@@ -446,6 +446,40 @@ extern "C" int st_check_editor() {
 
 // Poll a real outgoing model through the room editor and capture the full
 // draft. The mock records host dispatches without a network connection.
+// Exercise the real submission path with an already completed translation.
+extern "C" bool st_check_command_echo(const char *source, const char *translated) {
+    if (inputBase || room::editor || room::submit || room::assign || draft.state != DraftState::Idle)
+        return false;
+    Frame frame{};
+    frame.flags = 257;
+    frame.mode = 1;
+    frame.page = 0;
+    room::Text editor{};
+    mockRoomAssign(&editor, nullptr, source, unsigned(strlen(source)));
+    room::editor = &editor;
+    room::updated = GetTickCount64();
+    room::assign = reinterpret_cast<room::Assign>(mockRoomAssign);
+    room::submit = mockRoomSend;
+    Field field{&editor, &editor, false, 1};
+    clear();
+    draft.field = field;
+    draft.mode = frame.mode;
+    draft.page = frame.page;
+    draft.source = field.value();
+    draft.body = draftBody(draft.source, false);
+    draft.translated = translated;
+    draft.state = DraftState::Ready;
+    const auto before = roomSends;
+    if (draft.body != std::string::npos)
+        submit(field, frame, field.value());
+    bool sent = roomSends == before + 1 && roomSent == translated;
+    clear();
+    room::forget();
+    room::submit = nullptr;
+    room::assign = nullptr;
+    return sent;
+}
+
 extern "C" int st_check_command_draft(unsigned sample, int mode) {
     if (inputBase || sample > 1) return -__LINE__;
     static room::Text editor;

@@ -41,6 +41,8 @@ Discovery costs a startup scan. It avoids per-frame searches and does not requir
 
 For outgoing chat, the editor separates the literal slash word and its surrounding spaces from the text. A draft revision covers the entire original line. Only the body goes to the ordinary translation path. Both live previews and final results include the original prefix. The arrow transfers the complete line. The editor checks the prefix again against the current input before submission. The client handles routing through its own command dispatcher. A translated command that exceeds 128 encoded bytes stays in the editor without splitting.
 
+The same validated boundary supplies the authored and sent bodies to the four-second echo window. Ordinary messages start at byte zero. Keep the complete pair for reordered sentences and index each nonempty `Text` span separately so a server can omit surrounding fields. If the protected structure differs, a partial match keeps the sent span. Resolve overlapping matches against the unmodified incoming document before restoring any text. This keeps repeated fragments independent and prevents a restored phrase from triggering another replacement.
+
 The adapter has no argument schema for custom commands. It excludes password dialogs and checks common authentication verbs before copying chat arguments. Other free-form command text may include server parameters. Check the preview and use the original when a parameter must stay literal. Never rely on a command name to identify every server's private fields.
 
 1. The C++ editor observes the active field and queues a preview or a final request. Online generation is reserved for an explicit send or edit action.

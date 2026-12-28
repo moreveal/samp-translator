@@ -2,6 +2,7 @@
 //! to its observation across redraws, independently of the window lifetime.
 use super::*;
 use crate::client::{KEEP, Row};
+use samp_text::Kind;
 
 #[cfg(test)]
 #[path = "echo/tests.rs"]
@@ -12,8 +13,39 @@ const MAX_SENDS: usize = 32;
 
 struct Sent {
     at: Instant,
-    text: String,
-    original: String,
+    fragments: Vec<(String, String)>,
+}
+
+// Keep a complete translation for reordered sentences. A renderer may
+// also show just one text span, without a number, tag or other separator.
+// Only pair individual spans when the protected structure agrees.
+fn fragments(text: &str, original: &str) -> Vec<(String, String)> {
+    let mut pairs = vec![(text.to_owned(), original.to_owned())];
+    let (Ok(sent), Ok(source)) = (
+        Document::new(text.as_bytes(), Page::Utf8, &[]),
+        Document::new(original.as_bytes(), Page::Utf8, &[]),
+    ) else {
+        return pairs;
+    };
+    let shape = |(kind, s): (Kind, &str)| (kind, kind == Kind::Text && s.trim().is_empty());
+    let paired = sent.spans().map(shape).eq(source.spans().map(shape))
+        && sent
+            .spans()
+            .filter(|(k, _)| *k != Kind::Text)
+            .eq(source.spans().filter(|(k, _)| *k != Kind::Text));
+    let mut authored = source.spans();
+    for (kind, span) in sent.spans() {
+        let counterpart = authored.next();
+        let value = span.trim();
+        if kind != Kind::Text || value.is_empty() || value == text {
+            continue;
+        }
+        let display = counterpart
+            .filter(|_| paired)
+            .map_or(value, |(_, s)| s.trim());
+        pairs.push((value.to_owned(), display.to_owned()));
+    }
+    pairs
 }
 
 #[derive(Default)]
@@ -44,8 +76,7 @@ impl Receipts {
         }
         self.0.push_back(Sent {
             at: now,
-            text: text.into(),
-            original: original.into(),
+            fragments: fragments(text, original),
         });
     }
 
@@ -63,7 +94,11 @@ impl Receipts {
         }
         if page == Page::Utf8 || bytes.is_ascii() {
             let text = std::str::from_utf8(bytes).ok()?;
-            if !self.0.iter().any(|sent| text.contains(&sent.text)) {
+            if !self
+                .0
+                .iter()
+                .any(|sent| sent.fragments.iter().any(|(s, _)| text.contains(s)))
+            {
                 return None;
             }
         }
@@ -72,23 +107,20 @@ impl Receipts {
 
     fn protect(&mut self, doc: &Document, now: Instant) -> Option<Document> {
         self.expire(now);
-        // Prefer the longest match. For identical wire text the latest
-        // draft wins. A match never consumes or extends the receipt.
-        let mut view = None;
-        let mut longest = 0;
-        for send in self.0.iter().rev() {
-            let n = send.text.len();
-            if n > longest
-                && let Some(protected) = doc
-                    .text()
-                    .match_indices(&send.text)
-                    .find_map(|(start, _)| doc.protect_echo(start..start + n, &send.original))
-            {
-                view = Some(protected);
-                longest = n;
-            }
-        }
-        view
+        let mut matches: Vec<_> = self
+            .0
+            .iter()
+            .rev()
+            .flat_map(|s| &s.fragments)
+            .filter(|(text, _)| doc.text().contains(text))
+            .collect();
+        // Stable ordering gives the latest send priority on equal lengths.
+        matches.sort_by_key(|(text, _)| std::cmp::Reverse(text.len()));
+        doc.protect_echoes(matches.into_iter().flat_map(|(text, original)| {
+            doc.text()
+                .match_indices(text)
+                .map(move |(start, s)| (start..start + s.len(), original.as_str()))
+        }))
     }
 }
 

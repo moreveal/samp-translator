@@ -88,53 +88,99 @@ impl Document {
     /// Make a display document for one exact chat echo. The source document
     /// remains available for hover and the transport bytes never change.
     pub fn protect_echo(&self, range: Range<usize>, original: &str) -> Option<Self> {
-        let sent = self.text.get(range.clone())?;
-        if sent.is_empty() || original.is_empty() || original.chars().any(char::is_control) {
-            return None;
+        self.protect_echoes([(range, original)])
+    }
+
+    /// Ranges refer to the unmodified decoded text, in priority order.
+    /// Resolve overlaps before copying so restored text is never matched again.
+    pub fn protect_echoes<'a>(
+        &self,
+        candidates: impl IntoIterator<Item = (Range<usize>, &'a str)>,
+    ) -> Option<Self> {
+        let mut candidates = candidates.into_iter().peekable();
+        candidates.peek()?;
+        let mut boundary = vec![false; self.text.len() + 1];
+        boundary[0] = true;
+        for g in graphemes(&self.text) {
+            boundary[g.end] = true;
         }
-        for edge in [range.start, range.end] {
-            if (edge != self.text.len() && !graphemes(&self.text).any(|g| g.start == edge))
-                || self.spans.iter().any(|s| {
-                    s.kind != Kind::Text && s.range.start < edge && edge < s.range.end
-                })
-            {
-                return None;
+        for span in &self.spans {
+            if span.kind != Kind::Text && !span.range.is_empty() {
+                boundary[span.range.start + 1..span.range.end].fill(false);
             }
         }
-        // Keep authored styles as real nodes. Never introduce a different
-        // color state into the suffix if the two versions disagree.
-        let mut inner = parse(original, &[]);
-        let is_color = |s: &&Span| matches!(s.kind, Kind::Color(_));
-        let colors = self.spans.iter().filter(is_color)
-            .filter(|s| range.contains(&s.range.start)).map(|s| s.kind);
-        let value = if colors.eq(inner.iter().filter(is_color).map(|s| s.kind)) {
-            original
-        } else {
-            inner = parse(sent, &[]);
-            sent
-        };
-        let mut text = self.text.clone();
-        text.replace_range(range.clone(), value);
+        let mut taken = vec![false; self.text.len()];
+        let mut selected = Vec::new();
+        let mut size = self.text.len();
+        for (range, original) in candidates {
+            if range.is_empty() || range.end > self.text.len()
+                || !boundary[range.start] || !boundary[range.end]
+                || taken[range.clone()].contains(&true)
+                || original.is_empty() || original.chars().any(char::is_control)
+            {
+                continue;
+            }
+            let next = size - range.len() + original.len();
+            if next > 8192 {
+                continue;
+            }
+            size = next;
+            taken[range.clone()].fill(true);
+            selected.push((range, original));
+        }
+        if selected.is_empty() {
+            return None;
+        }
+        selected.sort_unstable_by_key(|(r, _)| r.start);
+        let mut text = String::with_capacity(size);
         let mut spans = Vec::new();
-        for s in self.spans.iter().take_while(|s| s.range.start < range.start) {
-            spans.push(Span { kind: s.kind, range: s.range.start..s.range.end.min(range.start) });
-        }
-        for s in inner {
-            let kind = match s.kind {
-                Kind::Color(_) => s.kind,
-                _ => Kind::Echo,
+        let mut append = |kind, s: &str| {
+            let start = text.len();
+            text.push_str(s);
+            spans.push(Span { kind, range: start..text.len() });
+        };
+        let mut cursor = 0;
+        for (range, original) in selected {
+            for span in self.overlapping(cursor..range.start) {
+                let from = span.range.start.max(cursor);
+                let to = span.range.end.min(range.start);
+                append(span.kind, &self.text[from..to]);
+            }
+            // Never introduce a different color state into the suffix.
+            let mut inner = parse(original, &[]);
+            let colors = |s: &Span| match s.kind {
+                Kind::Color(c) => Some(c),
+                _ => None,
             };
-            spans.push(Span { kind, range: range.start + s.range.start..range.start + s.range.end });
+            let value = if self.overlapping(range.clone()).filter_map(colors)
+                .eq(inner.iter().filter_map(colors))
+            {
+                original
+            } else {
+                let sent = &self.text[range.clone()];
+                inner = parse(sent, &[]);
+                sent
+            };
+            for s in inner {
+                let kind = match s.kind {
+                    Kind::Color(_) => s.kind,
+                    _ => Kind::Echo,
+                };
+                append(kind, &value[s.range]);
+            }
+            cursor = range.end;
         }
-        let shift = |i: usize| range.start + value.len() + (i - range.end);
-        for s in self.spans.iter().filter(|s| s.range.end > range.end) {
-            spans.push(Span {
-                kind: s.kind,
-                range: shift(s.range.start.max(range.end))..shift(s.range.end),
-            });
+        for s in self.overlapping(cursor..self.text.len()) {
+            append(s.kind, &self.text[s.range.start.max(cursor)..s.range.end]);
         }
         Some(Self { raw: self.raw.clone(), page: self.page, text, spans })
     }
+
+    fn overlapping(&self, range: Range<usize>) -> impl Iterator<Item = &Span> {
+        let start = self.spans.partition_point(|s| s.range.end <= range.start);
+        self.spans[start..].iter().take_while(move |s| !range.is_empty() && s.range.start < range.end)
+    }
+
     /// Rebuild from original bytes. A failed switch leaves the old view intact.
     pub fn change_page(&mut self, page: Page, names: &[&str]) -> Result<(), Error> {
         let text = page.decode(&self.raw)?;

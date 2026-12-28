@@ -110,7 +110,7 @@ If **Enable translation** is visible, translation is paused for every feature. I
 
 Turn on **Object text** to translate signs that the server draws on objects. This experimental option starts disabled. Text baked into images stays unchanged. If the translation cannot fit or the font or Windows code page cannot display it, the original stays visible.
 
-For four seconds after you send a message, the plugin shows what you typed wherever the sent text appears in incoming translations, including chat and speech bubbles. It still translates the surrounding text. For edited or split messages, it keeps the part you sent. This also applies if another player sends the same text during those four seconds.
+For four seconds after you send a message, the plugin shows your original wording when the sent text appears in chat, speech bubbles or other incoming translations. This works even if the server leaves out a command like `/ask` or a numeric ID. The surrounding text still gets translated. For edited or split messages, the plugin keeps the part you sent. Identical text from another player can also match during those four seconds.
 
 [Player guide](docs/USAGE.md) · [Models and benchmarks](docs/MODELS.md)
 

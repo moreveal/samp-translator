@@ -1,10 +1,44 @@
 use super::*;
 use crate::pipeline::{Alignment, Answer, Engine};
 use crate::surfaces::tests::FIXTURE;
-use samp_text::Kind;
 
 fn document(s: &str) -> Document {
     Document::new(s.as_bytes(), Page::Utf8, &[]).unwrap()
+}
+
+#[test]
+fn echo_restores_authored_question_after_command_dispatch() {
+    unsafe extern "C" {
+        fn st_check_command_echo(source: *const u8, translated: *const u8) -> bool;
+    }
+    struct Wrapper;
+    impl Engine for Wrapper {
+        fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+            assert_eq!(text, "Question", "the sent body must never reach the model");
+            Answer::Final("Вопрос")
+        }
+    }
+    let _lock = FIXTURE.lock().unwrap();
+    configure(5, 0);
+    let source = "что за глупый сигнал каждый раз пока я еду в машине?";
+    let sent = "what's the stupid signal every time I go in the car?";
+    for prefix in ["/ask ", "  /MiXeD   152 "] {
+        let input = std::ffi::CString::new(format!("{prefix}{source}")).unwrap();
+        let wire = std::ffi::CString::new(format!("{prefix}{sent}")).unwrap();
+        assert!(unsafe { st_check_command_echo(input.as_ptr().cast(), wire.as_ptr().cast()) });
+        let line = format!("{{AA00FF}}[Question] {{FFFFFF}}{sent}");
+        let raw = Page::Cp1251.encode_display(&line, 144).unwrap();
+        let doc = Document::new(&raw, Page::Cp1251, &[]).unwrap();
+        let view = incoming_view(&doc).expect("missing command body");
+        assert_eq!(view.raw(), raw);
+        assert_eq!(
+            render(&view, &mut Wrapper, 1, false).tagged(0).unwrap(),
+            format!("{{AA00FF}}[Вопрос] {{FFFFFF}}{source}"),
+        );
+        assert_eq!(incoming_utf8(sent).unwrap().text(), source);
+        configure(5, 0);
+    }
+    configure(0, 0);
 }
 
 #[test]
@@ -83,11 +117,52 @@ fn echo_is_bounded_exact_and_reusable_for_four_seconds() {
             .protect(&document("да"), now + Duration::from_secs(4))
             .is_none()
     );
+    // Use distinct text spans. Changing a number alone leaves the same
+    // text eligible for protection in every remaining receipt.
     for i in 0..=MAX_SENDS {
-        receipts.record(&format!("message {i}"), "original", now);
+        receipts.record(&format!("message {}", "x".repeat(i + 1)), "original", now);
     }
     assert_eq!(receipts.0.len(), MAX_SENDS);
-    assert!(receipts.protect(&document("message 0"), now).is_none());
+    assert!(receipts.protect(&document("message x"), now).is_none());
+}
+
+#[test]
+fn echo_text_spans_survive_separate_draws_reordering_and_repetition() {
+    let now = Instant::now();
+    let mut receipts = Receipts::default();
+    receipts.record("152 come here | hurry", "152 иди сюда | быстрее", now);
+    receipts.record("later", "позже", now);
+    for (line, expected) in [
+        ("hurry", "быстрее"),
+        ("152 come here | hurry", "152 иди сюда | быстрее"),
+        (
+            "{00ff00}hurry [7] come here, hurry",
+            "{00ff00}быстрее [7] иди сюда, быстрее",
+        ),
+        ("later: come here", "позже: иди сюда"),
+    ] {
+        let doc = document(line);
+        let view = receipts.protect(&doc, now).unwrap();
+        assert_eq!(view.text(), expected);
+        assert_eq!(view.spans().map(|(_, s)| s).collect::<String>(), expected);
+        assert_eq!(view.raw(), line.as_bytes());
+    }
+    for unrelated in ["152", "come", "here", "Hurry"] {
+        assert!(receipts.protect(&document(unrelated), now).is_none());
+    }
+    // Do not match substituted text a second time.
+    receipts.record("быстрее", "faster", now);
+    assert_eq!(
+        receipts.protect(&document("hurry"), now).unwrap().text(),
+        "быстрее"
+    );
+    // A changed structure has no independent mapping for a partial echo.
+    receipts.record("5 passengers", "пассажиров 5", now);
+    let view = receipts.protect(&document("passengers"), now).unwrap();
+    assert_eq!(
+        view.spans().collect::<Vec<_>>(),
+        [(Kind::Echo, "passengers")]
+    );
 }
 
 #[test]
@@ -138,7 +213,8 @@ fn echo_records_only_accepted_chat_packets_and_editor_fallback() {
         .receipts
         .0
         .iter()
-        .map(|s| (s.text.as_str(), s.original.as_str()))
+        .flat_map(|s| &s.fragments)
+        .map(|(text, original)| (text.as_str(), original.as_str()))
         .collect();
     assert_eq!(
         pairs,

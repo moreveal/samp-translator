@@ -301,10 +301,13 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
         n = encode_draft(f.page, text.data(), unsigned(text.size()), sub.bytes, rest, field.dialog, first);
     }
     ChatSend receipt{draft.epoch};
-    if (!field.dialog && !isCommand && n > 0) {
-        receipt.text = first;
+    if (!field.dialog && n > 0) {
+        // The dispatcher needs the full line. A server can echo only the
+        // body, so reuse the exact prefix boundary checked above.
+        const auto body = isCommand ? draft.body : 0;
+        receipt.text = first + body;
         if (!rest[0] && draft.state == DraftState::Ready)
-            receipt.original = value;
+            receipt.original = value.substr(body);
     }
     if (field.hosted()) {
         if (!room::ready() || field.value() != value || !room::submit ||
@@ -401,9 +404,14 @@ bool routeEnter(const Frame &f, const Field &field, bool original, bool repeat =
     if (!f.mode || (f.flags & 16) || !field.edit)
         return false;
     const auto value = field.value();
-    if (draftBody(value, field.dialog) == std::string::npos ||
-        (command(value) && (original || (draft.state == DraftState::UseField && draft.field == field &&
-            draft.epoch == translation_epoch() && draft.mode == f.mode && draft.page == f.page)))) {
+    if (draftBody(value, field.dialog) == std::string::npos) {
+        clear();
+        return false;
+    }
+    if (command(value) && draft.state == DraftState::UseField && draft.field == field &&
+        draft.epoch == translation_epoch() && draft.mode == f.mode && draft.page == f.page)
+        return false; // Keep the accepted pair until the actual native submit.
+    if (command(value) && original) {
         clear();
         return false;
     }
@@ -417,6 +425,22 @@ bool routeEnter(const Frame &f, const Field &field, bool original, bool repeat =
     }
     return true;
 }
+// An edited or bypassed command keeps the submitted body, never an older
+// draft. Use the same eligibility and credential checks as the preview.
+ChatSend fieldReceipt(const Frame &frame, const Field &field, const std::string &value) {
+    ChatSend receipt{translation_epoch()};
+    if (command(value) && !(frame.flags & 256))
+        return receipt;
+    const auto body = draftBody(value, false);
+    if (body == std::string::npos)
+        return receipt;
+    receipt.text = value.substr(body);
+    if (draft.state == DraftState::UseField && draft.field == field &&
+        draft.epoch == receipt.epoch && draft.page == frame.page && draft.mode == frame.mode &&
+        draft.translated == value && draft.body == body && draft.source.size() > body)
+        receipt.original = draft.source.substr(body);
+    return receipt;
+}
 void dispatchRoom(const Frame *frame, const Field &field, unsigned char route, bool original) {
     if (frame && frame->mode && (frame->flags & 272) == 256 && room::ready() &&
         field.hosted() && !original && !(draft.state == DraftState::UseField && draft.field == field &&
@@ -426,7 +450,9 @@ void dispatchRoom(const Frame *frame, const Field &field, unsigned char route, b
             return;
     }
     // Preserve the host route for commands, Alt+Enter and accepted edits.
-    ChatSend receipt{translation_epoch(), field.hosted() ? field.value() : std::string{}};
+    ChatSend receipt{translation_epoch()};
+    if (frame && field.hosted())
+        receipt = fieldReceipt(*frame, field, field.value());
     clear();
     room::forget();
     submitChat(std::move(receipt), true, [&] { room::submit(route); });
@@ -443,17 +469,20 @@ void onEnter(void *owner, bool dialog, bool original = false) {
         const auto field = active(f->flags);
         if (field.owner == owner && field.dialog == dialog && routeEnter(*f, field, original))
             return;
-        if (!dialog && !rpcOriginal && f->mode && !(f->flags & 16)) {
+        if (!dialog && (!rpcOriginal || (f->flags & 256)) && f->mode && !(f->flags & 16)) {
             auto chat = active(f->flags | 256);
-            if (chat.owner == owner && chat.edit && !chat.dialog)
-                receipt.text = chat.value();
+            if (chat.owner == owner && chat.edit && !chat.dialog) {
+                auto value = chat.value();
+                if (!rpcOriginal || command(value))
+                    receipt = fieldReceipt(*f, chat, value);
+            }
         }
     }
     clear();
     if (dialog)
         closeDialog(owner, 1);
     else
-        submitChat(std::move(receipt), !rpcOriginal, [&] { process(owner); });
+        submitChat(std::move(receipt), true, [&] { process(owner); });
 }
 void __fastcall sendChat(void *owner, void *) { onEnter(owner, false, (GetKeyState(VK_MENU) & 0x8000) != 0); }
 void __fastcall confirm(void *owner, void *, char button) {
