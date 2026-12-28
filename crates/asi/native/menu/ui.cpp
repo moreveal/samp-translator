@@ -679,7 +679,7 @@ void settings(const Frame &f, bool demo) {
     constexpr float localeWidth = 80;
     const float headerControls = 26 + 32 + localeWidth + 26 + 4 * GetStyle().ItemSpacing.x;
     {
-        constexpr char version[] = "2.2";
+        constexpr char version[] = "2.3";
         // Center the visible digits, excluding the font's outer side bearings.
         const auto font = GetFont();
         const float scale = GetFontSize() / font->FontSize;

@@ -2,14 +2,14 @@
 
 [English](README.md) · [Русский](README.ru.md) · **简体中文**
 
-# SAMP Translator 2.2
+# SAMP Translator 2.3
 
 **用自己的语言看聊天，回复译文就在输入框下方，发出前先看一眼。**
 
 选择现成的翻译服务，接入自己的 OpenAI 兼容 API，<br>
 也可以使用 CPU 离线翻译。
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.2.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%202.2-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载 2.2"></a>&nbsp; <a href="#快速开始"><img src="https://img.shields.io/badge/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="快速开始"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E9%A1%B9%E7%9B%AE-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="支持项目"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.3.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%202.3-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载 2.3"></a>&nbsp; <a href="#快速开始"><img src="https://img.shields.io/badge/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="快速开始"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E9%A1%B9%E7%9B%AE-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="支持项目"></a>
 
 [在线服务与 API](#在线服务与-api) · [翻译模式](#翻译模式) · [操作方式](#操作方式) · [兼容性](#兼容性)
 
@@ -84,13 +84,15 @@
 
 菜单语言和翻译语言分别设置。离线中文使用简体中文；两个非英语语言之间的翻译会以英语为中转。上表的 31 MiB 是俄语 → 英语的示例，并非所有语言组合的总大小。
 
+插件可以通过一次请求将整个对话框发送给 Chat Completions 服务，包括标题、按钮和需要滚动才能看到的列表行。各部分翻译完成后就会显示。新消息优先处理，在聊天记录还没翻译完时可能会单独发起请求。
+
 使用 Chat Completions 服务时，插件会保留已完成的译文，只重试缺失或无效的片段。遇到请求限流时，排队中的消息会等到暂停结束后继续处理。重试也可能计入 API 用量。
 
 在线服务不可用时，本地备用会尝试使用已安装的模型。如果仍然无法翻译，收到的文字会保留原文，待发送的草稿不会发出。
 
 ## 快速开始
 
-1. [下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.2.0/SAMPTranslator.zip)，关闭 GTA，并移除旧版翻译器。
+1. [下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.3.0/SAMPTranslator.zip)，关闭 GTA，并移除旧版翻译器。
 2. 将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。
 3. 启动游戏，按 **Ctrl + Alt + T**。在菜单顶部的语言选择器中选择 **ZH**，然后检查 **服务器语言**、**你的语言** 和 **服务器编码**。选择翻译模式，再点击菜单顶部的 **启用翻译**。
 

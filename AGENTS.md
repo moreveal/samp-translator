@@ -6,7 +6,7 @@ Write all public repository material in English. This includes the main README, 
 
 ## Release naming
 
-Use SAMP Translator 2.2 for player-facing materials and 2.2.0 for package metadata. Identify historical test evidence by build hash or development checkpoint rather than numbered prerelease labels. Do not equate release naming with passing the remaining compatibility checks.
+Use SAMP Translator 2.3 for player-facing materials and 2.3.0 for package metadata. Identify historical test evidence by build hash or development checkpoint rather than numbered prerelease labels. Do not equate release naming with passing the remaining compatibility checks.
 
 ## Build outputs
 
