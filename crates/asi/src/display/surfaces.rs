@@ -37,6 +37,10 @@ enum Surface {
 }
 
 impl Surface {
+    fn is_label(self) -> bool {
+        matches!(self, Self::Label | Self::Utf8Label)
+    }
+
     fn route(self) -> u16 {
         match self {
             Self::Utf8Bubble => Self::Bubble as u16,
@@ -340,14 +344,14 @@ impl Queue {
             Some(Ready::RetryAt(deadline)) if Instant::now() < *deadline => return None,
             _ => {}
         }
-        if kind == Surface::Label
+        if kind.is_label()
             && let Some(&(page, _)) = crate::view::PAGES.get(self.page as usize)
-            && let Some(result) = labels::replay(page, bytes)
+            && let Some(result) = labels::replay(kind, page, bytes)
             && let Some(text) = result.tagged(base).filter(|s| s.len() < 8192)
         {
             // Install the exact current revision before the pool or the
             // visible queue can submit it to the worker a second time.
-            if self.labels.ticket(bytes).is_some() {
+            if kind == Surface::Label && self.labels.ticket(bytes).is_some() {
                 let _ = self.labels.complete(bytes, None, Ready::Styled(result));
                 self.finish(kind, bytes);
             } else {
@@ -466,7 +470,7 @@ unsafe extern "C" fn surface_text(
     let translated = match QUEUE.try_lock() {
         Ok(mut q) if q.page == page => q.presentation(kind, bytes, base),
         // A transient queue lock must not flash the original for a warm timer.
-        Err(_) if kind == Surface::Label => labels::replay(codec, bytes).and_then(|v| v.tagged(base)),
+        Err(_) if kind == Surface::Label => labels::replay(kind, codec, bytes).and_then(|v| v.tagged(base)),
         _ => None,
     };
     if translated.is_none() && (Some(codec) == local || bytes.is_ascii()) {
@@ -761,11 +765,11 @@ pub fn labels_tick(page: Page, svc: Option<&mut Service>) {
         };
         if index == 0 {
             run_surface(page, svc, task);
-        } else if task.view.is_some() {
+        } else if task.view.is_some() || svc.paths.contains_key(&Surface::Label.route()) {
             break;
         } else {
             let Ok(doc) = Document::new(&task.raw, page, &[]) else { break };
-            if !render_label(&doc, &mut Cached(svc), task) {
+            if !publish(render(&doc, &mut Cached(svc), Surface::Label.route(), false), task) {
                 break;
             }
         }
@@ -777,6 +781,9 @@ pub fn labels_tick(page: Page, svc: Option<&mut Service>) {
 
 struct Cached<'a>(&'a Service);
 impl crate::pipeline::Engine for Cached<'_> {
+    fn languages(&self) -> (&str, &str) {
+        crate::pipeline::Engine::languages(self.0)
+    }
     fn query(&mut self, key: &str, _: bool) -> crate::pipeline::Answer<'_> {
         use crate::pipeline::Answer;
         if self.0.failed.contains(key) {
@@ -787,6 +794,10 @@ impl crate::pipeline::Engine for Cached<'_> {
             };
         }
         self.0.cache.get(key).map_or(Answer::Pending, |v| Answer::Final(v))
+    }
+
+    fn preserve_styles(&self) -> bool {
+        crate::pipeline::Engine::preserve_styles(self.0)
     }
 
     fn alignment(&self) -> crate::pipeline::Alignment {
@@ -812,7 +823,7 @@ fn run_surface(page: Page, svc: &mut Service, task: Work) {
         return;
     }
     let result = match task.kind.document(&task.raw, page) {
-        Ok(doc) if task.kind == Surface::Label => {
+        Ok(doc) if task.kind.is_label() => {
             render_label(&doc, svc, task);
             return;
         }
@@ -828,11 +839,8 @@ fn render_label(doc: &Document, engine: &mut impl crate::pipeline::Engine, task:
     let mut capture = labels::Capture::new(engine);
     let result = render(doc, &mut capture, Surface::Label.route(), false);
     let epoch = task.epoch;
-    if publish(result, task) {
-        capture.commit(epoch, doc.page());
-        return true;
-    }
-    false
+    capture.commit(epoch);
+    publish(result, task)
 }
 fn publish(result: Output, task: Work) -> bool {
     if matches!(result, Output::Pending | Output::Preview(_)) {

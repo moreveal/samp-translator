@@ -27,7 +27,8 @@ pub(super) fn clear_replay() {
 #[derive(Default)]
 struct Warm {
     epoch: u32,
-    page: Option<Page>,
+    preserve_styles: bool,
+    languages: (String, String),
     align: pipeline::Alignment,
     // None records a rejected alignment. A warm replay must reach the
     // successful whole-phrase fallback without waiting for another probe.
@@ -46,17 +47,23 @@ impl Engine for &Warm {
     fn alignment(&self) -> pipeline::Alignment {
         self.align
     }
+    fn preserve_styles(&self) -> bool {
+        self.preserve_styles
+    }
+    fn languages(&self) -> (&str, &str) {
+        (&self.languages.0, &self.languages.1)
+    }
 }
 
-pub(super) fn replay(page: Page, bytes: &[u8]) -> Option<Output> {
+pub(super) fn replay(kind: Surface, page: Page, bytes: &[u8]) -> Option<Output> {
     if bytes.len() > MAX_DYNAMIC || !bytes.iter().any(u8::is_ascii_digit) {
         return None;
     }
     let warm = WARM.try_read().ok()?;
-    if warm.epoch != translation_epoch() || warm.page != Some(page) {
+    if warm.epoch != translation_epoch() {
         return None;
     }
-    let doc = Document::new(bytes, page, &[]).ok()?;
+    let doc = kind.document(bytes, page).ok()?;
     if !doc.spans().any(|(kind, _)| kind == Kind::Number) {
         return None;
     }
@@ -70,6 +77,9 @@ pub(super) struct Capture<'a, E> {
 }
 
 impl<E: Engine> Engine for Capture<'_, E> {
+    fn languages(&self) -> (&str, &str) {
+        self.engine.languages()
+    }
     fn surface(&mut self, source: u16) {
         self.engine.surface(source)
     }
@@ -106,14 +116,17 @@ impl<'a, E: Engine> Capture<'a, E> {
             queries: Vec::new(),
         }
     }
-    pub fn commit(self, epoch: u32, page: Page) {
+    pub fn commit(self, epoch: u32) {
         if self.queries.is_empty() {
             return;
         }
         let align = self.engine.alignment();
+        let preserve_styles = self.engine.preserve_styles();
+        let languages = self.engine.languages();
         if WARM.read().is_ok_and(|warm| {
             warm.epoch == epoch
-                && warm.page == Some(page)
+                && warm.preserve_styles == preserve_styles
+                && (&*warm).languages() == languages
                 && warm.align == align
                 && self
                     .queries
@@ -126,10 +139,13 @@ impl<'a, E: Engine> Capture<'a, E> {
         if epoch != translation_epoch() {
             return;
         }
-        if warm.epoch != epoch || warm.page != Some(page) || warm.align != align {
+        if warm.epoch != epoch || warm.align != align
+            || warm.preserve_styles != preserve_styles || (&*warm).languages() != languages
+        {
             *warm = Warm {
                 epoch,
-                page: Some(page),
+                preserve_styles,
+                languages: (languages.0.into(), languages.1.into()),
                 align,
                 ..Default::default()
             };
@@ -371,17 +387,51 @@ mod tests {
         let mut capture = Capture::new(&mut engine);
         let result = pipeline::render(&doc, &mut capture, Surface::Label.route(), false);
         assert_eq!(result.tagged(0).as_deref(), Some("Hours: Today: {FFCC00}0"));
-        capture.commit(translation_epoch(), Page::Utf8);
+        capture.commit(translation_epoch());
         let next = "{0099FF}Часы: {00FF00}Сегодня: 17";
         assert_eq!(
-            replay(Page::Utf8, next.as_bytes())
+            replay(Surface::Label, Page::Utf8, next.as_bytes())
                 .unwrap()
                 .tagged(0)
                 .as_deref(),
             Some("Hours: Today: {00FF00}17")
         );
         clear_replay();
-        assert!(replay(Page::Utf8, next.as_bytes()).is_none());
+        assert!(replay(Surface::Label, Page::Utf8, next.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn changing_utf8_label_values_reuses_completed_fragments() {
+        struct Model;
+        impl Engine for Model {
+            fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+                match text {
+                    "progresso" => Answer::Final("progress"),
+                    "metros" => Answer::Final("meters"),
+                    "aguarde" => Answer::Pending,
+                    _ => panic!("Unexpected request: {text}"),
+                }
+            }
+        }
+        let _lock = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        clear_replay();
+        let kind = Surface::Utf8Label;
+        let doc = kind.document(b"10% progresso\n2.5 metros\naguarde", Page::Utf8).unwrap();
+        let mut model = Model;
+        let mut capture = Capture::new(&mut model);
+        assert!(matches!(
+            pipeline::render(&doc, &mut capture, kind.route(), false),
+            Output::Pending
+        ));
+        capture.commit(translation_epoch());
+        let mut queue = crate::surfaces::Queue::default();
+        assert_eq!(
+            queue.cached_presentation(kind, b"20% progresso\n3.75 metros", 0).as_deref(),
+            Some("20% progress\n3.75 meters")
+        );
+        assert!(queue.pending.is_empty());
+        assert!(replay(kind, Page::Utf8, b"30% progresso\naguarde").is_none());
+        clear_replay();
     }
 
     #[test]
