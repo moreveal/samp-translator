@@ -5,36 +5,43 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
 
 fn endpoint(response: &'static str, code: u16) -> (Profile, std::thread::JoinHandle<String>) {
+    let (p, listener) = local_profile();
+    let task = std::thread::spawn(move || {
+        respond(&listener, code, serde_json::json!({"translation":response}))
+    });
+    (p, task)
+}
+fn local_profile() -> (Profile, std::net::TcpListener) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut p = Profile::preset(10);
     p.url = format!("http://{}/v1", listener.local_addr().unwrap());
     p.model = "fixture".into();
-    let task = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut input = BufReader::new(&socket);
-        let mut head = String::new();
-        while !head.ends_with("\r\n\r\n") {
-            assert!(input.read_line(&mut head).unwrap() > 0)
-        }
-        let n = head
-            .to_lowercase()
-            .lines()
-            .find_map(|s| {
-                s.strip_prefix("content-length: ")
-                    .and_then(|v| v.parse().ok())
-            })
-            .unwrap();
-        let mut bytes = vec![0; n];
-        input.read_exact(&mut bytes).unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let data=serde_json::json!({"choices":[{"finish_reason":"stop","message":{"content":serde_json::json!({"translation":response}).to_string()}}]}).to_string();
-        write!(socket,"HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
-        body["messages"][1]["content"].as_str().unwrap().to_string()
-    });
-    (p, task)
+    (p, listener)
+}
+fn respond(listener: &std::net::TcpListener, code: u16, content: serde_json::Value) -> String {
+    let (mut socket, _) = listener.accept().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut input = BufReader::new(&socket);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert!(input.read_line(&mut head).unwrap() > 0)
+    }
+    let n = head
+        .to_lowercase()
+        .lines()
+        .find_map(|s| {
+            s.strip_prefix("content-length: ")
+                .and_then(|v| v.parse().ok())
+        })
+        .unwrap();
+    let mut bytes = vec![0; n];
+    input.read_exact(&mut bytes).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let data=serde_json::json!({"choices":[{"finish_reason":"stop","message":{"content":content.to_string()}}]}).to_string();
+    write!(socket,"HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
+    body["messages"][1]["content"].as_str().unwrap().to_string()
 }
 fn translate(s: &mut Service, input: &str, live: bool) -> Option<String> {
     let doc = Document::new(input.as_bytes(), Page::Utf8, &[]).unwrap();
@@ -47,6 +54,72 @@ fn translate(s: &mut Service, input: &str, live: bool) -> Option<String> {
         }
     }
 }
+#[test]
+#[ignore = "requires the embedded worker"]
+fn partial_batch_retries_only_the_rejected_fragment_over_http() {
+    use serde_json::json;
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
+        .join(format!("online-partial-{}", std::process::id()));
+    let (profile, listener) = local_profile();
+    let task = std::thread::spawn(move || {
+        let batch = respond(
+            &listener,
+            200,
+            json!({"translations":[
+                {"id": 1, "translation": "/command"},
+                {"id": 0, "translation": "км/ч"},
+                {"id": 2, "translation": "Нажмите {E}"},
+                {"id": 3, "translation": "Шанс 50 на 50"}
+            ]}),
+        );
+        let retry = respond(&listener, 200, json!({"translation":"Скорость"}));
+        (batch, retry)
+    });
+    let route = Route {
+        profile,
+        pair: "en-ru".into(),
+        fallback: None,
+        probe: false,
+        catalog: false,
+        cpu: false,
+    };
+    let mut s = Service::network(root, "en-ru", route).unwrap();
+    let start = Instant::now();
+    while !s.ready {
+        assert!(start.elapsed() < Duration::from_secs(10) && s.poll());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    s.request("kmh");
+    s.request("Speed");
+    s.request("Press {E}");
+    s.request("Fifty-fifty chance");
+    assert_eq!(
+        translate(&mut s, "Speed", false).as_deref(),
+        Some("Скорость")
+    );
+    assert_eq!(translate(&mut s, "kmh", false).as_deref(), Some("км/ч"));
+    assert_eq!(
+        translate(&mut s, "Press {E}", false).as_deref(),
+        Some("Нажмите {E}")
+    );
+    for (input, expected) in [
+        ("[007] 14:30 Fifty-fifty chance $500", "[007] 14:30 Шанс 50 на 50 $500"),
+        ("[152] 21:05 Fifty-fifty chance $1,200", "[152] 21:05 Шанс 50 на 50 $1,200"),
+    ] {
+        assert_eq!(translate(&mut s, input, false).as_deref(), Some(expected));
+    }
+    let (batch, retry) = task.join().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&batch).unwrap(),
+        json!([
+            {"id":0,"text":"kmh"},{"id":1,"text":"Speed"},
+            {"id":2,"text":"Press {E}"},{"id":3,"text":"Fifty-fifty chance"}
+        ])
+    );
+    assert_eq!(retry, "Speed");
+    assert!(!s.busy() && s.failed.is_empty());
+}
+
 #[test]
 #[ignore = "requires the embedded worker"]
 fn online_embedded_loopback() {

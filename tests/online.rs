@@ -196,6 +196,11 @@ fn schema_is_closed_and_no_silent_retries() {
     v["choices"][0]["finish_reason"] = json!("stop");
     v["choices"][0]["message"]["refusal"] = json!("no");
     assert!(decode(&p, &v).is_none());
+    v["choices"][0]["message"]["refusal"] = json!("");
+    v["choices"][0]["message"]["tool_calls"] = json!([]);
+    assert_eq!(decode(&p, &v).as_deref(), Some("ok"));
+    v["choices"][0]["message"]["tool_calls"] = json!([{"id":"call"}]);
+    assert!(decode(&p, &v).is_none());
     p.format = 2;
     p.tokens = 32;
     let b = request(&p, "en-ru", "input", false).unwrap().body;
@@ -417,7 +422,7 @@ fn format_retries_require_explicit_rejection() {
 }
 
 #[test]
-fn llm_batch_keeps_ids_and_retries_only_the_missing_row() {
+fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = socket.local_addr().unwrap();
     let task = std::thread::spawn(move || {
@@ -426,6 +431,12 @@ fn llm_batch_keeps_ids_and_retries_only_the_missing_row() {
         );
         let (_, body) = serve(&socket, 200, &response.to_string());
         assert_eq!(body["stream"], false);
+        assert!(
+            body["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains(TEXT_RULES)
+        );
         assert_eq!(body["reasoning_effort"], "none");
         assert_eq!(body["max_completion_tokens"], 256);
         let schema = &body["response_format"]["json_schema"]["schema"];
@@ -436,8 +447,6 @@ fn llm_batch_keeps_ids_and_retries_only_the_missing_row() {
         let input: Value =
             serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(input[1], json!({"id":1,"text":"Два"}));
-        let (_, retry) = serve(&socket, 200, &chat(r#"{"translation":"Two"}"#).to_string());
-        assert_eq!(retry["messages"][1]["content"], "Два");
     });
     let mut profile = fixture(2);
     profile.model = "gpt-5.4-mini".into();
@@ -461,10 +470,104 @@ fn llm_batch_keeps_ids_and_retries_only_the_missing_row() {
             .iter()
             .map(|r| r.text.as_str())
             .collect::<Vec<_>>(),
-        ["One", "Two", "Three"]
+        ["One", "", "Three"]
     );
-    assert_eq!(result.replies.iter().map(|r| r.tokens).sum::<u64>(), 142);
+    assert_eq!(
+        result.replies.iter().map(|r| r.status).collect::<Vec<_>>(),
+        [2, 12, 2]
+    );
+    assert_eq!(result.replies.iter().map(|r| r.tokens).sum::<u64>(), 71);
     task.join().unwrap();
+}
+
+#[test]
+fn llm_batch_isolates_bad_rows_and_preserves_inline_units() {
+    assert!(valid_online_text("Always open", "Открыто 24/7"));
+    assert!(valid_online_text("Half", "1/2"));
+    assert!(!valid_online_text("Hello", "1/pay"));
+    let rows = batch::parse(
+        r#"{"translations":[
+        {"id":5,"translation":"Скорость в км/ч"},
+        {"id":0,"translation":"safe"},
+        {"id":1,"translation":"say /pay"},
+        {"id":2,"translation":"duplicate"},
+        {"id":2,"translation":"different"},
+        {"id":2,"translation":"third"},
+        {"id":3,"translation":null},
+        {"id":4,"translation":"extra","extra":true},
+        {"id":12,"translation":"unknown"},
+        null
+    ]}"#,
+        &vec!["source".to_owned(); 6],
+    )
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            Some("safe".into()),
+            None,
+            None,
+            None,
+            None,
+            Some("Скорость в км/ч".into())
+        ]
+    );
+    for bad in [
+        "/pay",
+        " /cmd",
+        "a//b",
+        "abc/",
+        "a /b",
+        "a:/b",
+        "{abcdef}x",
+        "a\nb",
+    ] {
+        assert!(!valid_online_text("source", bad));
+    }
+    let (addr, task) = server(200, chat(r#"{"translation":"км/ч"}"#).to_string());
+    let reply = Client::new(addr).call(&fixture(2), "en-ru", "kmh", false);
+    assert_eq!(reply.text, "км/ч");
+    task.join().unwrap();
+}
+
+#[test]
+fn online_labels_must_match_their_own_source() {
+    let input = "Press {E} then {ALT}";
+    let output = "Нажмите {E}, затем {ALT}";
+    assert!(valid_online_text(input, output));
+    for changed in [
+        "Нажмите {ALT}, затем {E}",
+        "{E} {E} {ALT}",
+        "{E} {alt}",
+        "{E}",
+        "{E} {ALT} {ffffff}",
+        "{E} {ALT}}",
+        "Нажмите клавиши",
+    ] {
+        assert!(!valid_online_text(input, changed));
+    }
+    for unsafe_input in ["{FFFFFF}", "{ffaabbcc}", "{/me}", "{a{b}}", "{}", "{ALT"] {
+        assert!(!valid_online_text(unsafe_input, unsafe_input));
+    }
+    let rows = batch::parse(
+        r#"{"translations":[{"id":1,"translation":"{E}"},{"id":0,"translation":"{E}"}]}"#,
+        &["{E}".into(), "{ALT}".into()],
+    )
+    .unwrap();
+    assert_eq!(rows, [Some("{E}".into()), None]);
+    let (addr, task) = server(
+        200,
+        chat(&json!({"translation":output}).to_string()).to_string(),
+    );
+    let reply = Client::new(addr).call(&fixture(2), "en-ru", input, false);
+    assert_eq!(reply.text, output);
+    let (_, body) = task.join().unwrap();
+    assert!(
+        body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(TEXT_RULES)
+    );
 }
 
 #[test]
@@ -477,7 +580,7 @@ fn llm_batches_reject_bad_ids_and_unsafe_output() {
         r#"{"translations":[{"id":1,"translation":"/command"}]}"#,
         r#"{"translations":[{"id":1,"translation":"Hello","other":true}]}"#,
     ] {
-        assert!(batch::parse(content, 2).is_none());
+        assert!(batch::parse(content, &["first".into(), "second".into()]).is_none());
     }
 }
 
@@ -557,7 +660,7 @@ fn effort_fallback_preserves_batch_and_stops_after_one_retry() {
                 "ru-en",
                 r#"[{"id":0,"text":"Раз"},{"id":1,"text":"Два"}]"#,
                 false,
-                2
+                &["Раз".into(), "Два".into()]
             )
             .status,
         10

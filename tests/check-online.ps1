@@ -12,5 +12,5 @@ function Invoke-OnlineCargo {
 }
 Invoke-OnlineCargo test --locked --release --target x86_64-pc-windows-msvc -p samp-worker --bin samp-worker online:: '--' --show-output
 Invoke-OnlineCargo build --locked --release --target x86_64-pc-windows-msvc -p samp-worker
-Invoke-OnlineCargo test --locked --release --target i686-pc-windows-msvc -p samp-asi --lib online:: '--' --include-ignored --show-output
+Invoke-OnlineCargo test --locked --release --target i686-pc-windows-msvc -p samp-asi --lib '--' online:: service::batch:: --include-ignored --show-output
 Get-FileHash $env:SAMP_WORKER | Format-List Hash

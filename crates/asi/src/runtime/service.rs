@@ -19,14 +19,10 @@ use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
 };
-// Bound integers are validated separately. A target word can include digits
-// (e.g. Korean month names). Reject standalone numbers and new markup.
+// The local decoder validates bound integers separately. Online requests
+// already exclude the original number spans and can return new digits.
 pub(crate) fn valid_translation(value: &str) -> bool {
-    if value.trim().is_empty()
-        || value.len() > 1024
-        || value.contains(['{', '}', '/'])
-        || value.chars().any(char::is_control)
-    {
+    if value.contains('/') || !crate::contract::valid_online_text("", value) {
         return false;
     }
     let mut chars = value.chars().peekable();
@@ -426,7 +422,11 @@ impl Service {
     }
     fn accept(&mut self, key: &str, value: &str) -> bool {
         let Some(fields) = key.strip_prefix(crate::alignment::ALIGNED) else {
-            return valid_translation(value);
+            return if self.remote.is_some() {
+                crate::contract::valid_online_text(key, value)
+            } else {
+                valid_translation(value)
+            };
         };
         if !self.shared {
             return crate::alignment::validate(key, value);
@@ -493,7 +493,7 @@ impl Service {
                             return false;
                         };
                         let text = std::mem::take(&mut report.text);
-                        if report.status == 2 && !valid_translation(&text) {
+                        if report.status == 2 && !crate::contract::valid_online_text(&key, &text) {
                             report.status = 12;
                         }
                         crate::online::observe(id, &report);

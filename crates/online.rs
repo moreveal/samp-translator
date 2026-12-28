@@ -80,6 +80,57 @@ pub struct Reply {
 pub const BATCH_SIZE: usize = 8;
 pub const PARALLEL: usize = 4;
 
+// A slash between letters or digits can be ordinary text (a unit or ratio).
+// A leading slash, a command after whitespace or punctuation, and markup
+// must never enter a translated field. Use the same rule on both IPC ends.
+pub fn valid_online_text(source: &str, text: &str) -> bool {
+    if text.len() > 1024 || text.trim().is_empty() {
+        return false;
+    }
+    if (source.contains(['{', '}']) || text.contains(['{', '}']))
+        && !brace_labels(source).is_some_and(|expected| brace_labels(text) == Some(expected))
+    {
+        return false;
+    }
+    let mut chars = text.chars().peekable();
+    let mut previous = ' ';
+    while let Some(c) = chars.next() {
+        if c.is_control() {
+            return false;
+        }
+        if c == '/'
+            && !chars.peek().is_some_and(|next| {
+                (previous.is_alphabetic() && next.is_alphabetic())
+                    || (previous.is_ascii_digit() && next.is_ascii_digit())
+            })
+        {
+            return false;
+        }
+        previous = c;
+    }
+    true
+}
+
+// Plain labels can occur inside a natural sentence. Accept them only when
+// the model copied each one exactly, without adding markup or changing order.
+fn brace_labels(mut text: &str) -> Option<Vec<&str>> {
+    let mut labels = Vec::new();
+    while let Some(start) = text.find(['{', '}']) {
+        let (label, rest) = text[start..].strip_prefix('{')?.split_once('}')?;
+        if label.is_empty()
+            || !label
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            || (matches!(label.len(), 6 | 8) && label.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return None;
+        }
+        labels.push(label);
+        text = rest;
+    }
+    Some(labels)
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
     pub id: u64,
