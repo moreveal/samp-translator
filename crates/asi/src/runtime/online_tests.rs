@@ -19,6 +19,12 @@ fn local_profile() -> (Profile, std::net::TcpListener) {
     (p, listener)
 }
 fn respond(listener: &std::net::TcpListener, code: u16, content: serde_json::Value) -> String {
+    let data = respond_input(listener, code, content);
+    assert!(data["context"]["surface"].is_string());
+    let target = &data["target"];
+    target.as_str().map(str::to_owned).unwrap_or_else(|| target.to_string())
+}
+fn respond_input(listener: &std::net::TcpListener, code: u16, content: serde_json::Value) -> serde_json::Value {
     let (mut socket, _) = listener.accept().unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -41,7 +47,34 @@ fn respond(listener: &std::net::TcpListener, code: u16, content: serde_json::Val
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let data=serde_json::json!({"choices":[{"finish_reason":"stop","message":{"content":content.to_string()}}]}).to_string();
     write!(socket,"HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
-    body["messages"][1]["content"].as_str().unwrap().to_string()
+    let raw = body["messages"][1]["content"].as_str().unwrap();
+    serde_json::from_str(raw).unwrap()
+}
+fn chat_row(body: &str) -> crate::client::Row {
+    crate::client::Row {
+        body: body.as_bytes().to_vec(), prefix: b"Private prefix".to_vec(),
+        stamp: 0, slot: 0, color: 0, prefix_color: 0,
+    }
+}
+
+#[test]
+fn reply_history_requires_an_llm_and_drops_commands_and_stale_rows() {
+    for (input, output) in [(2, 1), (0, 10), (3, 2), (10, 0)] {
+        let cfg = Settings { input, output, ..Default::default() };
+        PATH_CONTEXT.with_borrow_mut(|path| *path = Some((cfg.into(), PathBuf::new(), 1)));
+        let rows = ["old", "first", "/login secret", "{FFFFFF}second", "third", "fourth", "last"]
+            .map(chat_row);
+        update_reply_chat(&rows, Page::Utf8);
+        let texts: Vec<_> = reply_chat().into_iter().map(|(_, text)| text).collect();
+        if matches!(output, 2 | 10) {
+            assert_eq!(texts, ["first", "second", "third", "fourth", "last"]);
+        } else {
+            assert!(texts.is_empty());
+        }
+        update_reply_chat(&[], Page::Utf8);
+        assert!(reply_chat().is_empty());
+    }
+    PATH_CONTEXT.with_borrow_mut(|path| *path = None);
 }
 fn translate(s: &mut Service, input: &str, live: bool) -> Option<String> {
     let doc = Document::new(input.as_bytes(), Page::Utf8, &[]).unwrap();
@@ -635,7 +668,10 @@ fn per_path_api_and_local_fallback() {
 
     // A typing pause must never reach the provider, even after a previous final.
     for source in [64, 128] {
-        let (profile, task) = endpoint("Итог", 200);
+        let (profile, listener) = local_profile();
+        let task = std::thread::spawn(move || {
+            respond_input(&listener, 200, serde_json::json!({"translation":"Итог"}))
+        });
         let mut cfg = Settings { output: 10, local_backup: [false; 8], ..Default::default() };
         cfg.profiles[10] = profile;
         PATH_CONTEXT.with(|c| *c.borrow_mut() = Some((std::rc::Rc::new(cfg), root.clone(), 1)));
@@ -651,6 +687,7 @@ fn per_path_api_and_local_fallback() {
             }
         }
         assert!(!local.paths.contains_key(&source));
+        update_reply_chat(&["old", "one", "two", "three", "four", "five", "six"].map(chat_row), Page::Utf8);
         let final_doc = Document::new(b"Ready", Page::Utf8, &[]).unwrap();
         loop {
             assert!(local.poll() && began.elapsed() < Duration::from_secs(20));
@@ -660,7 +697,12 @@ fn per_path_api_and_local_fallback() {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(task.join().unwrap(), "Ready");
+        let input = task.join().unwrap();
+        assert_eq!(input["target"], "Ready");
+        let refs = input["context"]["references"].as_array().unwrap();
+        assert_eq!(refs.iter().map(|r| r["text"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["one", "two", "three", "four", "five", "six"]);
+        update_reply_chat(&[], Page::Utf8);
         assert!(crate::pipeline::local_draft(&doc, &mut local, source)
             .tagged(0xffffff).unwrap().contains("аэропорт"));
     }

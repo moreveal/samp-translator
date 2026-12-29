@@ -155,13 +155,38 @@ pub(super) fn positional(provider: usize, value: &Value, expected: usize) -> Opt
 }
 
 pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchResult {
-    let Batch { id, items, fields } = batch;
+    let Batch { id, items, fields, surface, context } = batch;
     let p = &route.profile;
     let pair = &route.pair;
-    if items.len() == 1 && !items[0].starts_with('\x1e') {
+    let single = items.len() == 1 && !items[0].starts_with('\x1e');
+    let llm = (2..=10).contains(&p.id);
+    let envelope = |target: Value| {
+        let source = match surface {
+            1 => "incoming chat",
+            2 => "dialog",
+            4 => "speech bubble",
+            8 => "3D label",
+            16 => "GTA interface",
+            32 => "browser interface",
+            64 => "outgoing chat",
+            128 => "dialog reply",
+            256 => "object text",
+            _ => "game text",
+        };
+        let references = context.iter().map(|(field, text)| {
+            json!({"field":field,"text":text})
+        }).collect::<Vec<_>>();
+        let mut info = json!({"surface":source, "references":references});
+        if single && let Some(Some(field)) = fields.first() {
+            info["field"] = json!(field);
+        }
+        json!({"context":info,"target":target}).to_string()
+    };
+    if single {
+        let input = llm.then(|| envelope(json!(items[0])));
         return BatchResult {
             id,
-            replies: vec![client.call(p, pair, &items[0], false)],
+            replies: vec![client.complete(p, pair, &items[0], false, &[], input.as_deref())],
         };
     }
     let input = if array_field(p.id).is_some() {
@@ -182,9 +207,9 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
                 item
             })
             .collect::<Vec<_>>();
-        Value::Array(entries).to_string()
+        envelope(Value::Array(entries))
     };
-    let report = client.complete(p, pair, &input, false, &items);
+    let report = client.complete(p, pair, &input, false, &items, None);
     let mut replies = Vec::with_capacity(items.len());
     let mut tokens = report.tokens;
     if let Some(rows) = parse(&report.text, &items).filter(|_| report.status == 2) {

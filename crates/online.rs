@@ -39,7 +39,7 @@ impl Profile {
             url: BASE[id].into(),
             tokens: 256,
             format: if id == 3 { 1 } else { 0 },
-            completion_limit: id == 2,
+            completion_limit: matches!(id, 2 | 10),
             ..Default::default()
         }
     }
@@ -178,6 +178,10 @@ pub struct Batch {
     pub items: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Option<Field>>,
+    #[serde(default)]
+    pub surface: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<(Option<Field>, String)>,
 }
 
 #[derive(Serialize, Deserialize)]

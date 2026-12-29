@@ -752,7 +752,50 @@ extern "C" fn online_clone(slot: u32) -> u32 {
     st.dirty = true;
     next as _
 }
-thread_local! {static PATH_CONTEXT:std::cell::RefCell<Option<(std::rc::Rc<Settings>,PathBuf,usize)>>=const{std::cell::RefCell::new(None)};}
+thread_local! {
+    static PATH_CONTEXT: std::cell::RefCell<Option<(std::rc::Rc<Settings>, PathBuf, usize)>> =
+        const { std::cell::RefCell::new(None) };
+    static REPLY_CHAT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+// The session thread snapshots the client ring before dispatching editor work.
+// Translation order, cache hits and the incoming provider do not affect it.
+pub(crate) fn update_reply_chat(rows: &[crate::client::Row], page: samp_text::Page) {
+    use samp_text::{Document, Kind};
+    REPLY_CHAT.with_borrow_mut(|chat| {
+        chat.clear();
+        if rows.is_empty() || !PATH_CONTEXT.with_borrow(|path| {
+            path.as_ref().is_some_and(|(cfg, _, _)| {
+                [6, 7].into_iter().any(|i| matches!(cfg.profiles[cfg.selected(i)].id, 2..=10))
+            })
+        }) {
+            return;
+        }
+        for row in rows.iter().rev().take(6) {
+            let Ok(doc) = Document::new(&row.body, page, &[]) else { continue };
+            if doc.spans().any(|(kind, _)| matches!(kind, Kind::Command | Kind::Control)) {
+                continue;
+            }
+            let mut plain = String::new();
+            for (kind, span) in doc.spans() {
+                match kind {
+                    Kind::Text => plain.push_str(span),
+                    Kind::Color(_) => {}
+                    _ => plain.push(' '),
+                }
+            }
+            let text = plain.trim();
+            if !text.is_empty() && !text.starts_with('/') && text.len() <= 512 {
+                chat.push(text.to_owned());
+            }
+        }
+        chat.reverse();
+    });
+}
+
+pub(crate) fn reply_chat() -> Vec<(Option<Field>, String)> {
+    REPLY_CHAT.with_borrow(|chat| chat.iter().map(|text| (None, text.clone())).collect())
+}
 pub fn prepare_path(service: &mut Service, source: u16) {
     let index = match source {
         1 => 0,

@@ -15,6 +15,12 @@ The original 1.9 request parameters were tested against Yandex in both direction
 
 ## Compatible models
 
+OpenAI and OpenAI Compatible use the same Chat Completions requests and share format preferences for the same base URL, key and model. OpenAI has a fixed base URL. Compatible accepts a custom base URL and supports keyless local servers. Both new presets use `max_completion_tokens`. Saved token settings stay unchanged.
+
+The user message separates `target` from `context`. Only the target needs translation. Context identifies the game surface and includes field metadata when available. Incoming chat can reuse up to six previously dispatched source fragments of at most 256 UTF-8 bytes each as vocabulary examples. Dispatch order can differ from conversation order. A split dialog can reuse titles and column headings within the same limit. The queue keeps these references in memory and clears them on reset. They add input tokens without creating extra requests.
+
+For outgoing chat and dialog replies, Chat Completions models receive text from the last six rows of the client chat history in display order, oldest first. This works independently of incoming translation settings and can send chat to a different provider. The session omits prefixes, colors and numeric spans and skips command rows, undecodable rows and messages over 512 UTF-8 bytes. Local translation and native translation APIs receive no additional chat history.
+
 The worker calls Chat Completions without streaming. In the connection form, set the output budget between 32 and 4096 tokens (default 256). Enable **Use the newer OpenAI token limit** for `max_completion_tokens` or turn it off for `max_tokens`. A limit bounds generation and can include reasoning tokens. Input tokens and the number of translations are separate costs.
 
 Incoming messages on the same path share the next scheduling pass. The worker receives the compatible misses together, including the available history when chat first opens. A dialog can include its caption, buttons, column headings and list cells, including rows outside the visible scroll area. Never include a password or an editor buffer. The prompt groups related fields by document and treats unlinked messages independently. A large window can span several requests. Fields become visible when the corresponding response passes validation.

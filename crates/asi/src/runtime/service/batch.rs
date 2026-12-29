@@ -48,6 +48,8 @@ struct Sent {
 pub(super) struct Queue {
     waiting: VecDeque<(String, bool)>,
     fields: HashMap<String, crate::contract::Field>,
+    surface: u16,
+    references: VecDeque<(Option<crate::contract::Field>, String)>,
     reserve_foreground: bool,
     retries: VecDeque<Vec<String>>,
     sent: HashMap<u64, Sent>,
@@ -76,6 +78,8 @@ impl Queue {
         Some(Self {
             waiting: Default::default(),
             fields: Default::default(),
+            surface: 0,
+            references: VecDeque::new(),
             reserve_foreground: false,
             retries: Default::default(),
             sent: Default::default(),
@@ -90,6 +94,7 @@ impl Queue {
     pub fn reset(&mut self) {
         self.waiting.clear();
         self.fields.clear();
+        self.references.clear();
         self.retries.clear();
         for job in self.sent.values_mut() {
             job.obsolete = true;
@@ -169,6 +174,24 @@ impl Queue {
         self.next = self.next.wrapping_add(1);
         let batch = Batch {
             id: self.next,
+            surface: self.surface,
+            context: if attempt == Attempt::Draft {
+                if matches!(self.provider, 2..=10) && matches!(self.surface, 64 | 128) {
+                    crate::online::reply_chat()
+                } else {
+                    vec![]
+                }
+            } else {
+                self.references.iter()
+                .filter(|(field, text)| {
+                    !keys.contains(text)
+                        && keys.iter().any(|key| {
+                            self.fields.get(key).map(|f| f.document) == field.map(|f| f.document)
+                        })
+                })
+                .cloned()
+                .collect()
+            },
             fields: if self.fields.is_empty() {
                 vec![]
             } else {
@@ -183,8 +206,26 @@ impl Queue {
             return false;
         }
         limit.active += 1;
-        for key in &batch.items {
-            self.fields.remove(key);
+        // Remember only previously dispatched source fragments on this path.
+        if attempt == Attempt::Incoming && matches!(self.provider, 2..=10) {
+            for key in &batch.items {
+                use crate::contract::Role;
+                let field = self.fields.get(key).copied();
+                match (self.surface, field) {
+                    (1, None) => {}
+                    (2, Some(f)) if matches!(f.role, Role::Title | Role::Header) => {
+                        self.references.retain(|(old, _)| *old != field);
+                    }
+                    _ => continue,
+                }
+                let plain = key.trim_start_matches('\x1e').replace('\x1f', "");
+                if plain.len() <= 256 {
+                    self.references.push_back((field, plain));
+                    if self.references.len() > 6 {
+                        self.references.pop_front();
+                    }
+                }
+            }
         }
         self.sent.insert(
             batch.id,
@@ -258,6 +299,10 @@ impl Queue {
 impl Service {
     pub(super) fn enqueue_llm(&mut self, key: &str, live: bool) {
         let queue = self.llm.as_mut().unwrap();
+        if queue.surface != self.selected {
+            queue.references.clear();
+            queue.surface = self.selected;
+        }
         if queue.contains(key) {
             if self.fresh
                 && let Some(index) = queue
@@ -331,6 +376,9 @@ impl Service {
                 if report.status == 2 && !self.accept(&key, &text) {
                     report.status = 12;
                 }
+                if job.attempt != Attempt::Incoming || !matches!(report.status, 9 | 11 | 12 | 13) {
+                    self.llm.as_mut().unwrap().fields.remove(&key);
+                }
                 if report.status == 2 {
                     for old in self.cache.insert(key, text) {
                         self.evict(&old);
@@ -402,6 +450,38 @@ mod tests {
             replies,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn split_dialog_retains_title_and_retry_field_until_reset() {
+        use crate::contract::{Field, Role};
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let (mut s, requests, replies) = super::super::tests::ready_service(false);
+        s.remote = Some(10);
+        s.selected = 2;
+        s.llm = Queue::new(&route());
+        let next = || -> Batch { serde_json::from_str(&requests.try_recv().unwrap().0).unwrap() };
+        let title = Field { document: 0, role: Role::Title, row: 0, column: 0 };
+        let cell = Field { role: Role::Cell, ..title };
+        s.field = Some(title);
+        s.request("Vehicle");
+        assert!(s.poll());
+        let first = next();
+        replies.send(result(&first, "Car", 2)).unwrap();
+        s.field = Some(cell);
+        s.request("Drive");
+        assert!(s.poll());
+        let second = next();
+        assert_eq!(second.context, [(Some(title), "Vehicle".into())]);
+        replies.send(result(&second, "", 12)).unwrap();
+        assert!(s.poll());
+        let retry = next();
+        assert_eq!(retry.fields, [Some(cell)]);
+        assert_eq!(retry.context, second.context);
+        s.reset_decoder();
+        s.request("Open");
+        assert!(s.poll());
+        assert!(next().context.is_empty());
     }
 
     #[test]
@@ -564,7 +644,10 @@ mod tests {
         let batch = || serde_json::from_str::<Batch>(&requests.try_recv().unwrap().0).unwrap();
         let first = batch();
         assert!(first.items.len() > 8);
-        let _second = batch();
+        let second = batch();
+        assert_eq!(second.surface, 1);
+        assert_eq!(second.context.len(), 6);
+        assert_eq!(&second.context.last().unwrap().1, first.items.last().unwrap());
         assert!(requests.try_recv().is_err());
         s.fresh = true;
         s.request("message99");

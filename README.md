@@ -84,6 +84,8 @@ Remote endpoints require HTTPS. The refresh icon checks whether the server respo
 
 Chat Completions services can receive a dialog in one request, including its title, buttons and list rows outside the visible area. Fields appear as their translations arrive. New chat takes priority and can start an extra request while older messages are still translating.
 
+Chat Completions models receive context about where text appears and may see earlier chat fragments or dialog headings. When you request a translation of a chat message or dialog reply, the outgoing model can receive up to six recent chat messages, even if you translate incoming chat locally, use a different service or leave it untranslated. This can increase input costs.
+
 With a Chat Completions service, the plugin keeps successful translations and retries only missing or invalid fragments. If the service limits requests, queued messages wait until the pause ends. Retries may count toward your API usage.
 
 If the service is unavailable, local fallback tries an installed model. If translation fails, the original stays visible and your draft stays unsent.

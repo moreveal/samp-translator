@@ -65,6 +65,10 @@ fn serve(socket: &TcpListener, code: u16, response: &str) -> (String, Value) {
     );
     (head, body)
 }
+fn model_input(body: &Value) -> Value {
+    serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap()
+}
+
 fn fixture(id: usize) -> Profile {
     let mut p = Profile::preset(id);
     p.key = "fixture-key".into();
@@ -150,11 +154,11 @@ fn contracts_both_directions() {
                 }
                 _ => {
                     assert_eq!(b["model"], "fixture-model");
-                    assert_eq!(b["messages"][1]["content"], text);
+                    assert_eq!(model_input(&b)["target"], text);
                     assert_eq!(b["messages"][1]["role"], "user");
                     assert_eq!(reply.tokens, 71);
                     assert_eq!(
-                        b[if id == 2 {
+                        b[if matches!(id, 2 | 10) {
                             "max_completion_tokens"
                         } else {
                             "max_tokens"
@@ -473,7 +477,7 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
         );
         let input: Value =
             serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(input[1], json!({"id":1,"text":"Два"}));
+        assert_eq!(input["target"][1], json!({"id":1,"text":"Два"}));
     });
     let mut profile = fixture(2);
     profile.model = "gpt-5.4-mini".into();
@@ -486,7 +490,7 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
         cpu: false,
     };
     let batch = Batch {
-        id: 57,
+        id: 57, surface: 1, context: vec![],
         fields: vec![],
         items: vec!["Один".into(), "Два".into(), "Три".into()],
     };
@@ -649,7 +653,7 @@ fn effort_fallback_is_shared_persistent_and_independent_of_format() {
                 body.get("reasoning_effort").cloned(),
                 effort.then(|| json!("none"))
             );
-            assert_eq!(body["messages"][1]["content"], "Привет");
+            assert_eq!(model_input(&body)["target"], "Привет");
             assert_eq!(body["stream"], false);
         }
     });
@@ -691,7 +695,7 @@ fn effort_fallback_preserves_batch_and_stops_after_one_retry() {
             &chat(r#"{"translation":"Hello"}"#).to_string(),
         );
         assert_eq!(third["reasoning_effort"], "none");
-        assert_eq!(third["messages"][1]["content"], "Привет");
+        assert_eq!(model_input(&third)["target"], "Привет");
     });
     let p = fixture(3);
     let client = Client::new(addr);
@@ -702,7 +706,7 @@ fn effort_fallback_preserves_batch_and_stops_after_one_retry() {
                 "ru-en",
                 r#"[{"id":0,"text":"Раз"},{"id":1,"text":"Два"}]"#,
                 false,
-                &["Раз".into(), "Два".into()]
+                &["Раз".into(), "Два".into()], None
             )
             .status,
         10
@@ -751,11 +755,52 @@ fn positional_batches_require_complete_arrays_and_validate_each_field() {
             profile: fixture(id), pair: "pt-en".into(), fallback: None,
             cpu: false, probe: false, catalog: false,
         };
-        let request = Batch { id: 33, items: vec!["porta".into(),"rua".into()], fields: vec![] };
+        let request = Batch { id: 33, surface: 0, context: vec![], items: vec!["porta".into(),"rua".into()], fields: vec![] };
         let result = batch::translate(&Client::new(addr), &route, request);
         let (_, payload) = received.join().unwrap();
         assert_eq!(payload[array_field(id).unwrap()], json!(["porta","rua"]));
         assert_eq!(result.replies[0].text, "door");
         assert_eq!(result.replies[1].status, 12);
+    }
+}
+
+#[test]
+fn single_field_context_is_identical_and_excluded_from_label_validation() {
+    let title = Field { document: 0, role: Role::Title, row: 0, column: 0 };
+    let cell = Field { role: Role::Cell, ..title };
+    let mut requests = Vec::new();
+    for id in [2, 10] {
+        let (addr, received) = server(200, chat(r#"{"translation":"Open"}"#).to_string());
+        let route = Route {
+            profile: fixture(id), pair: "pt-en".into(), fallback: None,
+            probe: false, catalog: false, cpu: false,
+        };
+        let batch = Batch {
+            id: 1, surface: 2, items: vec!["Abrir".into()], fields: vec![Some(cell)],
+            context: vec![(Some(title), "Porta {E}".into())],
+        };
+        let result = batch::translate(&Client::new(addr), &route, batch);
+        assert_eq!(result.replies[0].text, "Open");
+        let (_, body) = received.join().unwrap();
+        assert_eq!(model_input(&body), json!({
+            "context":{"surface":"dialog","field":cell,
+                "references":[{"field":title,"text":"Porta {E}"}]},
+            "target":"Abrir"
+        }));
+        requests.push(body);
+    }
+    assert_eq!(requests[0], requests[1]);
+}
+
+#[test]
+fn compatible_uses_the_same_contract_and_format_cache_as_openai() {
+    let openai = fixture(2);
+    let mut compatible = fixture(10);
+    compatible.url = openai.url.clone();
+    assert_eq!(format_id(&openai), format_id(&compatible));
+    for probe in [true, false] {
+        let a = request(&openai, "en-ru", "Hello", probe).unwrap();
+        let b = request(&compatible, "en-ru", "Hello", probe).unwrap();
+        assert_eq!((a.url, a.auth, a.body), (b.url, b.auth, b.body));
     }
 }

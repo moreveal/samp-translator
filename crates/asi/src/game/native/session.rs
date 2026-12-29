@@ -298,6 +298,10 @@ pub(crate) fn session(
             chat_event(1 << 26);
         }
         let refresh = last != Some(state) || previous != rows;
+        if last.is_none() || previous != rows || routes.outgoing() || toggled & OUTGOING_INPUT != 0 {
+            let include = active && !demo && effective & OUTGOING_INPUT != 0;
+            crate::online::update_reply_chat(if include { &rows } else { &[] }, codec);
+        }
         let mut fresh_from = rows.len();
         if refresh && !demo && visible {
             // Start a fresh observation when the history provider changes.
