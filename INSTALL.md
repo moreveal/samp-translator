@@ -15,7 +15,7 @@ For server-created signs, open **Ctrl + Alt + T** and enable **Object text**. Th
 
 1. Close GTA. Make sure only one copy of the translator loads at startup.
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
-3. Launch SA-MP and press **Ctrl + Alt + T**. Turn on **Enable translation**. You can also use `/translate` when the command is available.
+3. Launch SA-MP and press **Ctrl + Alt + T**. Turn on the main switch at the top of the menu. You can also use `/translate` when the command is available.
 4. Choose the server language and your language. Open the server encoding list to compare the same chat message in each encoding. Many Russian servers use Windows-1251. Changes apply immediately.
 
 To use an API without a model download, select **Translation mode → Add service** before enabling translation. Save the service and model in the connection hub, then select that connection for incoming or outgoing text. Use the gear beside a translation switch to override its default or change local fallback for that item. New profiles start with fallback enabled. Selected services receive text you request for translation and may charge for translations and connection tests. The refresh icon checks the network without sending player text. Choose **On this PC** for local translation.

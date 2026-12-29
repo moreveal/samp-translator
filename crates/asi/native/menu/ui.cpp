@@ -26,7 +26,7 @@ struct TipProbe {
 } tipProbe;
 struct ResumeProbe {
     int check = 0, pass = 0;
-    ImVec2 action{}, bubble{}, label{};
+    ImVec2 power{}, bubble{}, label{};
     void remember(ImVec2 &target) const {
         const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         target = {(a.x+b.x)*.5f, (a.y+b.y)*.5f};
@@ -602,10 +602,10 @@ void featureTip(unsigned bit, bool available, bool toggle, const char *help) {
                            "Перевірте SAMPTranslator/startup.log або спробуйте іншу збірку клієнта.",
                            "请查看 SAMPTranslator/startup.log 或尝试其他客户端版本。"));
     else if (!enabled)
-        TextUnformatted(tr("Перевод на паузе. Нажмите «Включить перевод» вверху.",
-                           "Translation is paused. Click Enable translation at the top.",
-                           "Переклад призупинено. Натисніть «Увімкнути переклад» угорі.",
-                           "翻译已暂停。点击上方的“启用翻译”。"));
+        TextUnformatted(tr("Перевод на паузе. Включите перевод переключателем вверху.",
+                           "Translation is paused. Use the switch at the top to resume.",
+                           "Переклад призупинено. Увімкніть переклад перемикачем угорі.",
+                           "翻译已暂停。请打开顶部的总开关。"));
     PopTextWrapPos();
     EndTooltip();
 }
@@ -671,11 +671,9 @@ void settings(const Frame &f, bool demo) {
     const auto cap = heading->FindGlyph('M');
     const float titleY = std::round(titleMid - (cap->Y0 + cap->Y1) * .5f);
     d->AddText(heading, heading->FontSize, {x + 42, titleY}, IM_COL32_WHITE, "SAMP Translator");
-    if (enabled) {
-        const auto credit = GetFont()->FindGlyph('b');
-        d->AddText({x + 42, std::round(mid + 8 - (credit->Y0 + credit->Y1) * .5f)},
-                   IM_COL32(183, 162, 217, 255), "by moreveal");
-    }
+    const auto credit = GetFont()->FindGlyph('b');
+    d->AddText({x + 42, std::round(mid + 8 - (credit->Y0 + credit->Y1) * .5f)},
+               IM_COL32(183, 162, 217, 255), "by moreveal");
     constexpr float localeWidth = 80;
     const float headerControls = 26 + 32 + localeWidth + 26 + 4 * GetStyle().ItemSpacing.x;
     {
@@ -700,31 +698,9 @@ void settings(const Frame &f, bool demo) {
             d->AddText({badge + inset - left, textY}, IM_COL32(221, 202, 255, 255), version);
         }
     }
-    const char *resume = tr("Включить перевод", "Enable translation", "Увімкнути переклад", "启用翻译");
-    const float actionTop = std::round(mid + 1);
     SetCursorScreenPos({x, top});
-    InvisibleButton("##move-settings", {w - headerControls, (enabled ? bottom : actionTop) - top});
+    InvisibleButton("##move-settings", {w - headerControls, bottom - top});
     menuDragging = IsItemActive() && GetIO().MouseDown[0];
-    if (!enabled) {
-        // The second header line is a separate hit target. Keep the title draggable.
-        const ImVec2 start{x + 39, actionTop};
-        const float width = CalcTextSize(resume).x + 25;
-        const float height = std::min(21.f, bottom - actionTop - 1);
-        SetCursorScreenPos(start);
-        if (InvisibleButton("##resume", {width, height}))
-            enabled = true;
-        if (resumeProbe.check)
-            resumeProbe.remember(resumeProbe.action);
-        const bool hover = IsItemHovered();
-        d->AddRectFilled(start, {start.x + width, start.y + height},
-                         hover ? IM_COL32(139, 86, 240, 255) : IM_COL32(108, 61, 205, 255), 5);
-        const float cy = std::round(start.y + height * .5f);
-        d->AddTriangleFilled({start.x + 7, cy - 4}, {start.x + 7, cy + 4},
-                             {start.x + 13, cy}, IM_COL32_WHITE);
-        d->AddText({start.x + 17, std::round(cy - GetFontSize() * .5f)}, IM_COL32_WHITE, resume);
-        if (hover)
-            SetMouseCursor(ImGuiMouseCursor_Hand);
-    }
     SetCursorScreenPos({x + w - headerControls + GetStyle().ItemSpacing.x, mid - 12});
     auto eye = GetCursorScreenPos();
     const bool canHover = (f.flags >> 16 & 32) != 0;
@@ -750,6 +726,8 @@ void settings(const Frame &f, bool demo) {
     else
         options &= ~16u;
     toggleRow("##power", 16, 32);
+    if (resumeProbe.check)
+        resumeProbe.remember(resumeProbe.power);
     if (hoverTip(0))
         showTip(0, enabled ? tr("Выключить перевод", "Turn off translation", "Вимкнути переклад", "关闭翻译")
                            : tr("Перевод на паузе. Нажмите, чтобы включить.",
@@ -1634,7 +1612,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (checkResume) {
         const int pass = resumeProbe.pass++;
         io.MousePos = check == 53 || pass < 2 || pass > 15 ? ImVec2(2, 2)
-                    : pass < 7 ? resumeProbe.action : pass < 12 ? resumeProbe.bubble : resumeProbe.label;
+                    : pass < 7 ? resumeProbe.power : pass < 12 ? resumeProbe.bubble : resumeProbe.label;
         io.MouseDown[0] = check == 54 && (pass == 3 || pass == 8 || pass == 13);
     }
     static int onlineTest = 0;
@@ -1809,7 +1787,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     settingsVisible.store(menu);
     updateWheel(menu);
     if (checkResume)
-        return check == 53 ? !enabled && !(options & 12) && resumeProbe.action.x > 0
+        return check == 53 ? !enabled && !(options & 12) && resumeProbe.power.x > 0
                            : enabled && (options & 15) == 15 && choice == f.mode;
     if (pathPreview)
         return pathOpen && pathPreview >= 17;

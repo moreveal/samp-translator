@@ -92,7 +92,7 @@ If the service is unavailable, local fallback tries an installed model. If trans
 
 1. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip), close GTA and remove older copies of the translator.
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
-3. Launch the game and press **Ctrl + Alt + T**. Check the server language, your language and the server encoding. Choose a mode and click **Enable translation** in the header.
+3. Launch the game and press **Ctrl + Alt + T**. Check the server language, your language and the server encoding. Choose a mode and turn on the main switch in the header.
 
 The game, ASI loader and models are separate downloads. Local translation runs without an API key, Python, MoonLoader or SAMPFUNCS. [Model setup](INSTALL.md)
 
@@ -110,7 +110,7 @@ Chat, dialogs, speech bubbles and 3D labels translate in place. The original sta
 
 With outgoing chat translation on, the draft shows the **full command**. The first word, including the slash, stays exactly as typed. The rest goes through normal translation. Check the draft before sending, especially if the server expects specific parameters. Use the arrow to edit it or **Alt + Enter** to send the original. Turn off outgoing translation before entering sensitive information in chat.
 
-If **Enable translation** is visible, translation is paused for every feature. Individual switches keep their settings. Click a feature name or switch to change it. Hover a dimmed feature to see why it is unavailable.
+When the main switch is off, translation is paused for every feature. Individual switches keep their settings. Click a feature name or switch to change it. Hover a dimmed feature to see why it is unavailable.
 
 Turn on **Object text** to translate signs that the server draws on objects. This experimental option starts disabled. Text baked into images stays unchanged. If the translation cannot fit or the font or Windows code page cannot display it, the original stays visible.
 
