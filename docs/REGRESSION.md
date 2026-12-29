@@ -49,7 +49,9 @@ Run the x86 release tests with the embedded worker and installed test models as 
 
 ## Object text
 
-Run `client_layout` on all four images. Check that the construction, binding and device loss callbacks resolve independently of chat and that a truncated image is rejected. Run `material_requires_current_final_and_independent_route` and `material_worker_translates_legacy_server_bytes` with the installed CPU model. Verify the provider override, local fallback, and loading a profile saved before object text was added.
+Run `client_layout` on R1 through R5 and DL. Check that construction, binding and device loss resolve independently of chat. The loaded DL client can differ from its file in the first four DOS bytes. Verify that a changed prefix still reaches callback discovery, missing code never enables the feature, and truncated images or invalid NT signatures are rejected. After restarting the client, check for `Object text adapter active` in `SAMPTranslator/startup.log`.
+
+Run `material_requires_current_final_and_independent_route` and `material_worker_translates_legacy_server_bytes` with the installed CPU model. Verify the provider override, local fallback, and loading a profile saved before object text was added.
 
 DX9 case 50 captures `materials.bmp`. Compare the pending sign, final translation, disabled state and reused slot. The fixture supplies the object data and translated response, exercises the native cache on a real DX9 device and resets the device. It cannot verify the live client callbacks.
 

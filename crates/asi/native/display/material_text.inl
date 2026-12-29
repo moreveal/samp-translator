@@ -51,7 +51,7 @@ bool snapshot(const void *object, Background *background, Sign &s) {
             !field<void *>(object, 0x217 + 4 * index) ||
             !field<Texture *>(object, 0x114b + 4 * index)) return false;
         // The setter writes the slot byte at (index + 4) * 215. It lies
-        // one byte into the packed record in all four reference images.
+        // one byte into the packed record in all six reference images.
         const auto info = static_cast<const Byte *>(object) + 0x35b + 215 * index;
         const auto raw = field<const char *>(object, 0x10cb + 4 * index);
         if (!raw || info[1] != index) return false;
@@ -305,7 +305,9 @@ struct Image : compat::Image {
     }
 
     unsigned resolve(Layout &out) {
-        if (!open() || size > 0x10000000) return 0;
+        // Client::open verified the on-disk image. The loaded DOS prefix
+        // can differ, so use the live NT headers and verify every callback.
+        if (!mappedHeaders() || size > 0x10000000) return 0;
         for (unsigned pass = 0; pass < 2; ++pass) {
             for (unsigned i = 0; i < count; ++i) {
                 const auto &s = sections[i];

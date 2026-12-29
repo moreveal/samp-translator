@@ -243,6 +243,21 @@ unsafe fn check_material_sites(module: HMODULE, id: &str) {
     unsafe {
         assert_ne!(material_text_discover(module, 128, sites.as_mut_ptr()), 1);
         assert_eq!(material_text_discover(module, 0, sites.as_mut_ptr()), 1, "{id}");
+        // The live DL image had a different DOS prefix. Keep the loader's
+        // mapping intact and exercise the header checks on an empty image.
+        let header = crate::client::copy::<4096>(module as usize).unwrap();
+        let word = |at| u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) as usize;
+        let pe = word(60);
+        let size = word(pe + 80);
+        assert!((4096..=64 * 1024 * 1024).contains(&size));
+        let mut empty = vec![0u8; size];
+        empty[..4096].copy_from_slice(&header);
+        empty[..4].fill(0);
+        let base = empty.as_mut_ptr().cast();
+        // Valid sections but no construction callback. Never enable on headers alone.
+        assert_eq!(material_text_discover(base, size as u32, null_mut()), 2, "{id}");
+        empty[pe] = 0;
+        assert_eq!(material_text_discover(base, size as u32, null_mut()), 0, "{id}");
         for (index, &site) in sites.iter().enumerate() {
             assert!(!site.is_null());
             assert!(!sites[..index].contains(&site));

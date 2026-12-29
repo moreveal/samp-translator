@@ -15,16 +15,19 @@ struct Image {
 
     bool open() {
         __try {
-            return headers();
+            return base && (!size || size >= 2) && !std::memcmp(base, "MZ", 2) && mappedHeaders();
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return false;
         }
     }
 
-    bool headers() {
-        if (!base || (size && size < sizeof(IMAGE_DOS_HEADER)) || std::memcmp(base, "MZ", 2)) return false;
+    // For an already identified client the DOS stub is not part of the
+    // renderer contract. Call inside an exception boundary like open().
+    bool mappedHeaders() {
+        if (!base || (size && size < sizeof(IMAGE_DOS_HEADER))) return false;
         const unsigned offset = reinterpret_cast<const IMAGE_DOS_HEADER *>(base)->e_lfanew;
-        if (offset > 0x100000 || (size && size < offset + sizeof(IMAGE_NT_HEADERS32))) return false;
+        if (offset < sizeof(IMAGE_DOS_HEADER) || offset > 0x100000 ||
+            (size && size < offset + sizeof(IMAGE_NT_HEADERS32))) return false;
         const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(base + offset);
         if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
             nt->FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER32) ||
