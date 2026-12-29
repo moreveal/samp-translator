@@ -760,7 +760,8 @@ thread_local! {
 
 pub(crate) const CHAT_LIMIT: usize = 6;
 
-// Use client order, independent of translation order and cache hits.
+// Read original chat bodies before the display pass. Editor submissions and
+// translated display runs are not history sources.
 pub(crate) fn update_chat_history(rows: &[crate::client::Row], page: samp_text::Page) {
     use samp_text::{Document, Kind};
     CHAT_HISTORY.with_borrow_mut(|chat| {
@@ -777,13 +778,13 @@ pub(crate) fn update_chat_history(rows: &[crate::client::Row], page: samp_text::
             let mut plain = String::new();
             for (kind, span) in doc.spans() {
                 match kind {
-                    Kind::Text | Kind::Command | Kind::Literal => plain.push_str(span),
                     Kind::Color(_) => {}
-                    _ => plain.push(' '),
+                    Kind::Control | Kind::Tab | Kind::Newline => plain.push(' '),
+                    _ => plain.push_str(span),
                 }
             }
             let text = plain.trim();
-            if text.is_empty() || text.starts_with('/') {
+            if text.is_empty() {
                 continue;
             }
             // Native entries include a trailing colon. The SDK observer sees

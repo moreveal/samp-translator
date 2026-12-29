@@ -58,16 +58,16 @@ fn chat_row(body: &str) -> crate::client::Row {
 }
 
 #[test]
-fn reply_history_requires_an_llm_and_drops_commands_and_stale_rows() {
+fn chat_history_keeps_server_hints_and_numbers_only_for_llms() {
     for (input, output) in [(2, 1), (0, 10), (3, 2), (1, 0), (1, 11)] {
         let cfg = Settings { input, output, ..Default::default() };
         PATH_CONTEXT.with_borrow_mut(|path| *path = Some((cfg.into(), PathBuf::new(), 1)));
-        let rows = ["old", "first", "/login secret", "{FFFFFF}second", "try /help", "fourth", "last"]
+        let rows = ["old", "first", "/help - commands", "{FFFFFF}second", "try /help", "123", "last"]
             .map(chat_row);
         update_chat_history(&rows, Page::Utf8);
         let texts: Vec<_> = chat_context(&[]).into_iter().map(|row| row.text).collect();
         if matches!(input, 2 | 3) || matches!(output, 2 | 10) {
-            assert_eq!(texts, ["old", "first", "second", "try /help", "fourth", "last"]);
+            assert_eq!(texts, ["first", "/help - commands", "second", "try /help", "123", "last"]);
         } else {
             assert!(texts.is_empty());
         }
@@ -80,7 +80,7 @@ fn reply_history_requires_an_llm_and_drops_commands_and_stale_rows() {
 fn chat_context_uses_only_native_prefixes_and_refills_from_older_rows() {
     let cfg = Settings { input: 2, ..Default::default() };
     PATH_CONTEXT.with_borrow_mut(|path| *path = Some((cfg.into(), PathBuf::new(), 1)));
-    let mut rows = ["old", "Kim says hello", "hello", "long", "same", "same", "now", "/login secret"]
+    let mut rows = ["old", "Kim says hello", "hello", "long", "same", "same", "now", "{FFFFFF} "]
         .map(chat_row);
     rows[1].prefix.clear();
     rows[2].prefix = b"Kim:".to_vec();
@@ -621,7 +621,9 @@ fn per_path_api_and_local_fallback() {
     cfg.paths[0] = 10;
     PATH_CONTEXT.with(|c| *c.borrow_mut() = Some((std::rc::Rc::new(cfg.clone()), root.clone(), 1)));
     let mut local = Service::installed(root.clone(), "en-ru").unwrap();
-    let doc = Document::new(b"Hello", Page::Utf8, &[]).unwrap();
+    let mut original = chat_row("Hello");
+    original.prefix.clear();
+    let doc = Document::new(&original.body, Page::Utf8, &[]).unwrap();
     let began = Instant::now();
     loop {
         assert!(began.elapsed() < Duration::from_secs(20));
@@ -714,8 +716,10 @@ fn per_path_api_and_local_fallback() {
             }
         }
         assert!(!local.paths.contains_key(&source));
-        let mut rows = ["old", "one", "two", "three", "four", "five", "six"].map(chat_row);
-        rows[1].prefix.clear();
+        // The earlier display translation was in Russian. The reply must still
+        // use the original client row, including numbers in adjacent messages.
+        let mut rows = ["old", "one", "{00FF00}$1,250 at 14:30", "123", "/help", "five", "six"].map(chat_row);
+        rows[1] = original.clone();
         rows[2].prefix = b"Kim:".to_vec();
         update_chat_history(&rows, Page::Utf8);
         let final_doc = Document::new(b"Ready", Page::Utf8, &[]).unwrap();
@@ -730,10 +734,10 @@ fn per_path_api_and_local_fallback() {
         let input = task.join().unwrap();
         assert_eq!(input["target"], "Ready");
         let refs = input["context"]["references"].as_array().unwrap();
-        assert_eq!(refs[0], serde_json::json!({"text":"one"}));
-        assert_eq!(refs[1], serde_json::json!({"text":"two","prefix":"Kim"}));
+        assert_eq!(refs[0], serde_json::json!({"text":"Hello"}));
+        assert_eq!(refs[1], serde_json::json!({"text":"$1,250 at 14:30","prefix":"Kim"}));
         assert_eq!(refs.iter().map(|r| r["text"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["one", "two", "three", "four", "five", "six"]);
+            ["Hello", "$1,250 at 14:30", "123", "/help", "five", "six"]);
         update_chat_history(&[], Page::Utf8);
         assert!(crate::pipeline::local_draft(&doc, &mut local, source)
             .tagged(0xffffff).unwrap().contains("аэропорт"));
