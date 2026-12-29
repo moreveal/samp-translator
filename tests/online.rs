@@ -2,6 +2,33 @@ use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};
 
+#[test]
+fn game_translation_rules_survive_batch_formatting() {
+    let profile = fixture(2);
+    let mut body = request(&profile, "en-ru", "KEEP it low", false)
+        .unwrap()
+        .body;
+    for batch in [false, true] {
+        if batch {
+            batch::configure(&mut body, &profile, "en-ru", &["KEEP it low".into()]);
+        }
+        let system = &body["messages"][0];
+        assert_eq!(system["role"], "system");
+        let prompt = system["content"].as_str().unwrap();
+        assert!(prompt.starts_with(&translation_prompt("en", "ru")));
+        for rule in [
+            "GTA San Andreas",
+            "native speaker",
+            "idioms",
+            "capitalization",
+            "{labels}",
+        ] {
+            assert!(prompt.contains(rule), "missing {rule}");
+        }
+        assert!(!prompt.contains("KEEP it low"));
+    }
+}
+
 fn server(code: u16, response: String) -> (SocketAddr, std::thread::JoinHandle<(String, Value)>) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = socket.local_addr().unwrap();
