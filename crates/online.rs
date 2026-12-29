@@ -172,6 +172,13 @@ pub enum Role {
     Title, Button, Header, Cell, Body,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reference {
+    pub text: String,
+    pub prefix: Option<String>,
+    pub field: Option<Field>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
     pub id: u64,
@@ -181,7 +188,7 @@ pub struct Batch {
     #[serde(default)]
     pub surface: u16,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub context: Vec<(Option<Field>, String)>,
+    pub context: Vec<Reference>,
 }
 
 #[derive(Serialize, Deserialize)]

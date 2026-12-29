@@ -173,14 +173,8 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
             256 => "object text",
             _ => "game text",
         };
-        let references = context.iter().map(|(field, text)| {
-            json!({"field":field,"text":text})
-        }).collect::<Vec<_>>();
-        let mut info = json!({"surface":source, "references":references});
-        if single && let Some(Some(field)) = fields.first() {
-            info["field"] = json!(field);
-        }
-        json!({"context":info,"target":target}).to_string()
+        let field = single.then(|| fields.first()).flatten();
+        encode_input(json!({"surface":source, "references":context, "field":field}), target)
     };
     if single {
         let input = llm.then(|| envelope(json!(items[0])));
@@ -201,9 +195,7 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
                 } else {
                     json!({"id":i,"text":text})
                 };
-                if let Some(Some(field)) = fields.get(i) {
-                    item["field"] = json!(field);
-                }
+                item["field"] = json!(fields.get(i));
                 item
             })
             .collect::<Vec<_>>();

@@ -59,23 +59,50 @@ fn chat_row(body: &str) -> crate::client::Row {
 
 #[test]
 fn reply_history_requires_an_llm_and_drops_commands_and_stale_rows() {
-    for (input, output) in [(2, 1), (0, 10), (3, 2), (10, 0)] {
+    for (input, output) in [(2, 1), (0, 10), (3, 2), (1, 0), (1, 11)] {
         let cfg = Settings { input, output, ..Default::default() };
         PATH_CONTEXT.with_borrow_mut(|path| *path = Some((cfg.into(), PathBuf::new(), 1)));
-        let rows = ["old", "first", "/login secret", "{FFFFFF}second", "third", "fourth", "last"]
+        let rows = ["old", "first", "/login secret", "{FFFFFF}second", "try /help", "fourth", "last"]
             .map(chat_row);
-        update_reply_chat(&rows, Page::Utf8);
-        let texts: Vec<_> = reply_chat().into_iter().map(|(_, text)| text).collect();
-        if matches!(output, 2 | 10) {
-            assert_eq!(texts, ["first", "second", "third", "fourth", "last"]);
+        update_chat_history(&rows, Page::Utf8);
+        let texts: Vec<_> = chat_context(&[]).into_iter().map(|row| row.text).collect();
+        if matches!(input, 2 | 3) || matches!(output, 2 | 10) {
+            assert_eq!(texts, ["old", "first", "second", "try /help", "fourth", "last"]);
         } else {
             assert!(texts.is_empty());
         }
-        update_reply_chat(&[], Page::Utf8);
-        assert!(reply_chat().is_empty());
+        update_chat_history(&[], Page::Utf8);
+        assert!(chat_context(&[]).is_empty());
     }
     PATH_CONTEXT.with_borrow_mut(|path| *path = None);
 }
+#[test]
+fn chat_context_uses_only_native_prefixes_and_refills_from_older_rows() {
+    let cfg = Settings { input: 2, ..Default::default() };
+    PATH_CONTEXT.with_borrow_mut(|path| *path = Some((cfg.into(), PathBuf::new(), 1)));
+    let mut rows = ["old", "Kim says hello", "hello", "long", "same", "same", "now", "/login secret"]
+        .map(chat_row);
+    rows[1].prefix.clear();
+    rows[2].prefix = b"Kim:".to_vec();
+    rows[3].body = vec![b'x'; 300];
+    rows[3].prefix = b"  :".to_vec();
+    rows[4].prefix = b"  ".to_vec();
+    update_chat_history(&rows, Page::Utf8);
+    let history = chat_context(&["now".into()]);
+    assert_eq!(history.len(), 6);
+    assert_eq!(history[0].text, "old");
+    assert_eq!(history[1].text, "Kim says hello");
+    assert_eq!(history[1].prefix, None);
+    assert_eq!(history[2].prefix.as_deref(), Some("Kim"));
+    assert_eq!(history[3].text.len(), 300);
+    assert!(history[3].prefix.is_none() && history[4].prefix.is_none());
+    assert_eq!(history[4].text, history[5].text);
+    let repeated = chat_context(&["same".into()]);
+    assert_eq!(repeated.iter().filter(|r| r.text == "same").count(), 1);
+    update_chat_history(&[], Page::Utf8);
+    PATH_CONTEXT.with_borrow_mut(|path| *path = None);
+}
+
 fn translate(s: &mut Service, input: &str, live: bool) -> Option<String> {
     let doc = Document::new(input.as_bytes(), Page::Utf8, &[]).unwrap();
     let start = Instant::now();
@@ -687,7 +714,10 @@ fn per_path_api_and_local_fallback() {
             }
         }
         assert!(!local.paths.contains_key(&source));
-        update_reply_chat(&["old", "one", "two", "three", "four", "five", "six"].map(chat_row), Page::Utf8);
+        let mut rows = ["old", "one", "two", "three", "four", "five", "six"].map(chat_row);
+        rows[1].prefix.clear();
+        rows[2].prefix = b"Kim:".to_vec();
+        update_chat_history(&rows, Page::Utf8);
         let final_doc = Document::new(b"Ready", Page::Utf8, &[]).unwrap();
         loop {
             assert!(local.poll() && began.elapsed() < Duration::from_secs(20));
@@ -700,9 +730,11 @@ fn per_path_api_and_local_fallback() {
         let input = task.join().unwrap();
         assert_eq!(input["target"], "Ready");
         let refs = input["context"]["references"].as_array().unwrap();
+        assert_eq!(refs[0], serde_json::json!({"text":"one"}));
+        assert_eq!(refs[1], serde_json::json!({"text":"two","prefix":"Kim"}));
         assert_eq!(refs.iter().map(|r| r["text"].as_str().unwrap()).collect::<Vec<_>>(),
             ["one", "two", "three", "four", "five", "six"]);
-        update_reply_chat(&[], Page::Utf8);
+        update_chat_history(&[], Page::Utf8);
         assert!(crate::pipeline::local_draft(&doc, &mut local, source)
             .tagged(0xffffff).unwrap().contains("аэропорт"));
     }

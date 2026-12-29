@@ -1,6 +1,6 @@
 //! Bounded online work per connection. Only the session thread touches the queue.
 use super::*;
-use crate::contract::{Batch, BatchResult, PARALLEL, Route};
+use crate::contract::{Batch, BatchResult, PARALLEL, Reference, Route};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -155,6 +155,29 @@ impl Queue {
         count.max(1)
     }
 
+    fn context(&self, keys: &[String], attempt: Attempt) -> Vec<Reference> {
+        if !matches!(self.provider, 2..=10) {
+            return vec![];
+        }
+        if attempt == Attempt::Draft {
+            return match self.surface {
+                64 | 128 => crate::online::chat_context(&[]),
+                _ => vec![],
+            };
+        }
+        if self.surface == 1 {
+            return crate::online::chat_context(keys);
+        }
+        self.references.iter()
+            .filter(|(field, text)| {
+                !keys.contains(text) && keys.iter().any(|key| {
+                    self.fields.get(key).map(|f| f.document) == field.map(|f| f.document)
+                })
+            })
+            .map(|(field, text)| Reference { field: *field, text: text.clone(), prefix: None })
+            .collect()
+    }
+
     fn send(
         &mut self,
         keys: Vec<String>,
@@ -175,23 +198,7 @@ impl Queue {
         let batch = Batch {
             id: self.next,
             surface: self.surface,
-            context: if attempt == Attempt::Draft {
-                if matches!(self.provider, 2..=10) && matches!(self.surface, 64 | 128) {
-                    crate::online::reply_chat()
-                } else {
-                    vec![]
-                }
-            } else {
-                self.references.iter()
-                .filter(|(field, text)| {
-                    !keys.contains(text)
-                        && keys.iter().any(|key| {
-                            self.fields.get(key).map(|f| f.document) == field.map(|f| f.document)
-                        })
-                })
-                .cloned()
-                .collect()
-            },
+            context: self.context(&keys, attempt),
             fields: if self.fields.is_empty() {
                 vec![]
             } else {
@@ -206,22 +213,19 @@ impl Queue {
             return false;
         }
         limit.active += 1;
-        // Remember only previously dispatched source fragments on this path.
-        if attempt == Attempt::Incoming && matches!(self.provider, 2..=10) {
+        // Only split dialogs need references from an earlier request.
+        if self.surface == 2 && attempt == Attempt::Incoming && matches!(self.provider, 2..=10) {
             for key in &batch.items {
                 use crate::contract::Role;
                 let field = self.fields.get(key).copied();
-                match (self.surface, field) {
-                    (1, None) => {}
-                    (2, Some(f)) if matches!(f.role, Role::Title | Role::Header) => {
-                        self.references.retain(|(old, _)| *old != field);
-                    }
-                    _ => continue,
+                if !field.is_some_and(|f| matches!(f.role, Role::Title | Role::Header)) {
+                    continue;
                 }
+                self.references.retain(|(old, _)| *old != field);
                 let plain = key.trim_start_matches('\x1e').replace('\x1f', "");
                 if plain.len() <= 256 {
                     self.references.push_back((field, plain));
-                    if self.references.len() > 6 {
+                    if self.references.len() > crate::online::CHAT_LIMIT {
                         self.references.pop_front();
                     }
                 }
@@ -472,7 +476,7 @@ mod tests {
         s.request("Drive");
         assert!(s.poll());
         let second = next();
-        assert_eq!(second.context, [(Some(title), "Vehicle".into())]);
+        assert_eq!(second.context, [Reference { field: Some(title), text: "Vehicle".into(), prefix: None }]);
         replies.send(result(&second, "", 12)).unwrap();
         assert!(s.poll());
         let retry = next();
@@ -646,8 +650,8 @@ mod tests {
         assert!(first.items.len() > 8);
         let second = batch();
         assert_eq!(second.surface, 1);
-        assert_eq!(second.context.len(), 6);
-        assert_eq!(&second.context.last().unwrap().1, first.items.last().unwrap());
+        // No client snapshot here. Never substitute the preceding worker job.
+        assert!(second.context.is_empty());
         assert!(requests.try_recv().is_err());
         s.fresh = true;
         s.request("message99");

@@ -1,5 +1,20 @@
 use super::*;
 #[test]
+fn chat_prefix_requires_a_player_row_and_stops_at_the_first_nul() {
+    let mut line = [0; SIZE];
+    line[32..36].copy_from_slice(b"Taxi");
+    line[4..14].copy_from_slice(b"Kim:\0stale");
+    for kind in [4, 8] {
+        line[240] = kind;
+        assert!(parse(&line)[0].prefix.is_empty());
+    }
+    line[240] = 2;
+    assert_eq!(parse(&line)[0].prefix, b"Kim:");
+    line[4] = 0;
+    assert!(parse(&line)[0].prefix.is_empty());
+}
+
+#[test]
 fn chat_storage_boundaries() {
     for size in [143, 144, 145] {
         let mut line = [0; SIZE];

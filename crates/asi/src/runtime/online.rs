@@ -755,46 +755,60 @@ extern "C" fn online_clone(slot: u32) -> u32 {
 thread_local! {
     static PATH_CONTEXT: std::cell::RefCell<Option<(std::rc::Rc<Settings>, PathBuf, usize)>> =
         const { std::cell::RefCell::new(None) };
-    static REPLY_CHAT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CHAT_HISTORY: std::cell::RefCell<Vec<Reference>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-// The session thread snapshots the client ring before dispatching editor work.
-// Translation order, cache hits and the incoming provider do not affect it.
-pub(crate) fn update_reply_chat(rows: &[crate::client::Row], page: samp_text::Page) {
+pub(crate) const CHAT_LIMIT: usize = 6;
+
+// Use client order, independent of translation order and cache hits.
+pub(crate) fn update_chat_history(rows: &[crate::client::Row], page: samp_text::Page) {
     use samp_text::{Document, Kind};
-    REPLY_CHAT.with_borrow_mut(|chat| {
+    CHAT_HISTORY.with_borrow_mut(|chat| {
         chat.clear();
         if rows.is_empty() || !PATH_CONTEXT.with_borrow(|path| {
             path.as_ref().is_some_and(|(cfg, _, _)| {
-                [6, 7].into_iter().any(|i| matches!(cfg.profiles[cfg.selected(i)].id, 2..=10))
+                [0, 6, 7].into_iter().any(|i| matches!(cfg.profiles[cfg.selected(i)].id, 2..=10))
             })
         }) {
             return;
         }
-        for row in rows.iter().rev().take(6) {
+        for row in rows.iter().rev().take(crate::client::KEEP) {
             let Ok(doc) = Document::new(&row.body, page, &[]) else { continue };
-            if doc.spans().any(|(kind, _)| matches!(kind, Kind::Command | Kind::Control)) {
-                continue;
-            }
             let mut plain = String::new();
             for (kind, span) in doc.spans() {
                 match kind {
-                    Kind::Text => plain.push_str(span),
+                    Kind::Text | Kind::Command | Kind::Literal => plain.push_str(span),
                     Kind::Color(_) => {}
                     _ => plain.push(' '),
                 }
             }
             let text = plain.trim();
-            if !text.is_empty() && !text.starts_with('/') && text.len() <= 512 {
-                chat.push(text.to_owned());
+            if text.is_empty() || text.starts_with('/') {
+                continue;
             }
+            // Native entries include a trailing colon. The SDK observer sees
+            // the prefix before CChat adds it. Never extract one from the body.
+            let prefix = page.decode(&row.prefix).ok().and_then(|raw| {
+                let name = raw.trim().trim_end_matches(':').trim_end();
+                (!name.is_empty() && !name.chars().any(char::is_control)).then(|| name.to_owned())
+            });
+            chat.push(Reference { text: text.to_owned(), prefix, field: None });
         }
-        chat.reverse();
     });
 }
 
-pub(crate) fn reply_chat() -> Vec<(Option<Field>, String)> {
-    REPLY_CHAT.with_borrow(|chat| chat.iter().map(|text| (None, text.clone())).collect())
+pub(crate) fn chat_context(targets: &[String]) -> Vec<Reference> {
+    CHAT_HISTORY.with_borrow(|chat| {
+        // Exclude one occurrence per target. Repeated chat rows remain distinct.
+        let mut pending: std::collections::HashSet<_> = targets.iter().map(String::as_str).collect();
+        let mut result: Vec<_> = chat.iter()
+            .filter(|row| !pending.remove(row.text.as_str()))
+            .take(CHAT_LIMIT)
+            .cloned()
+            .collect();
+        result.reverse();
+        result
+    })
 }
 pub fn prepare_path(service: &mut Service, source: u16) {
     let index = match source {

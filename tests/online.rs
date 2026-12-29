@@ -777,7 +777,7 @@ fn single_field_context_is_identical_and_excluded_from_label_validation() {
         };
         let batch = Batch {
             id: 1, surface: 2, items: vec!["Abrir".into()], fields: vec![Some(cell)],
-            context: vec![(Some(title), "Porta {E}".into())],
+            context: vec![Reference { field: Some(title), text: "Porta {E}".into(), prefix: None }],
         };
         let result = batch::translate(&Client::new(addr), &route, batch);
         assert_eq!(result.replies[0].text, "Open");
@@ -803,4 +803,18 @@ fn compatible_uses_the_same_contract_and_format_cache_as_openai() {
         let b = request(&compatible, "en-ru", "Hello", probe).unwrap();
         assert_eq!((a.url, a.auth, a.body), (b.url, b.auth, b.body));
     }
+}
+
+#[test]
+fn model_input_omits_empty_properties_without_changing_indices_or_runs() {
+    let input = encode_input(
+        json!({"surface":"incoming chat","extra": {"empty": null}, "unused": [],
+            "references":[{"field":null, "prefix":"  ", "text":"hello"},
+                          {"prefix":"Kim", "text":"hi"}]}),
+        json!([{"id":0, "runs":[" ", "text"], "field":null, "flag":false}]),
+    );
+    assert_eq!(serde_json::from_str::<Value>(&input).unwrap(), json!({
+        "context":{"surface":"incoming chat","references":[{"text":"hello"},{"prefix":"Kim","text":"hi"}]},
+        "target":[{"id":0, "runs":[" ", "text"], "flag":false}]
+    }));
 }
