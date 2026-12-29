@@ -242,6 +242,30 @@ impl Default for State {
     }
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
+
+// The fixture runs synchronously on the session thread. Restore settings
+// and discard the queued reachability check before polling resumes.
+pub fn preview_connections(render: impl FnOnce() -> i32) -> i32 {
+    let old = {
+        let mut state = STATE.lock().unwrap();
+        let old = std::mem::take(&mut *state);
+        state.settings.profiles[2].key = "fixture-key".into();
+        state.settings.profiles[2].model = "model-a".into();
+        state.settings.saved.push(2);
+        state.settings.input = 2;
+        old
+    };
+    let result = render();
+    let shown = std::mem::replace(&mut *STATE.lock().unwrap(), old);
+    let cfg = shown.settings;
+    if cfg.saved != [2, 17] || cfg.input != 2 || cfg.profiles[2].model != "model-a"
+        || cfg.profiles[17].model != "model-b" || cfg.profiles[17].key != "fixture-key"
+    {
+        return -41;
+    }
+    result
+}
+
 // Exercise the real popup with a saved service without changing player settings or sending requests.
 pub fn preview_path(render: impl FnOnce() -> i32) -> i32 {
     let old = {
@@ -307,6 +331,19 @@ fn fill(out: &mut [u8], s: &str) {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn online_form(id: u32, data: *mut Form, action: u32) -> bool {
+    unsafe { apply_form(id, data, action, None) }
+}
+
+// The source slot supplies defaults only. Allocate a destination on Save so
+// closing the form never creates a connection or changes a live route.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn online_add(source: u32, data: *mut Form) -> u32 {
+    let mut slot = 0;
+    unsafe { apply_form(source, data, 1, Some(&mut slot)) };
+    slot
+}
+
+unsafe fn apply_form(id: u32, data: *mut Form, action: u32, created: Option<&mut u32>) -> bool {
     let id = id as usize;
     if !(1..49).contains(&id) || data.is_null() {
         return false;
@@ -348,7 +385,7 @@ unsafe extern "C" fn online_form(id: u32, data: *mut Form, action: u32) -> bool 
         if p.url != url && !key.is_empty() && key == p.key {
             return false;
         }
-        next.profiles[id] = Profile {
+        let profile = Profile {
             id: p.id,
             url,
             key,
@@ -357,6 +394,21 @@ unsafe extern "C" fn online_form(id: u32, data: *mut Form, action: u32) -> bool 
             format: f.format as _,
             completion_limit: f.completion != 0,
         };
+        let mut destination = id;
+        if created.is_some() && s.saved.contains(&id) && p.id != 16 {
+            destination = (17..s.profiles.len())
+                .find(|i| !s.saved.contains(i) && ![s.input, s.output, s.backup].contains(i)
+                    && !s.paths.contains(i) && s.object_text.provider != *i)
+                .unwrap_or(s.profiles.len());
+        }
+        if destination == next.profiles.len() {
+            if destination >= 49 {
+                return false;
+            }
+            next.profiles.push(profile);
+        } else {
+            next.profiles[destination] = profile;
+        }
         if !next.valid() {
             return false;
         }
@@ -380,12 +432,16 @@ unsafe extern "C" fn online_form(id: u32, data: *mut Form, action: u32) -> bool 
             ));
             return true;
         }
+        let id = destination;
+        if let Some(slot) = created {
+            *slot = id as u32;
+        }
         if !next.saved.contains(&id) {
             next.saved.push(id);
         } else if serde_json::to_vec(&next).ok() == serde_json::to_vec(s).ok() {
             return true;
         }
-        let edited = next.profiles[id] != s.profiles[id];
+        let edited = next.profiles.get(id) != s.profiles.get(id);
         st.settings = next;
         st.dirty = true;
         if edited {
@@ -735,22 +791,6 @@ unsafe extern "C" fn online_entries(out: *mut Entry, cap: usize) -> usize {
         fill(&mut e.name, &p.model);
     }
     st.settings.saved.len()
-}
-#[unsafe(no_mangle)]
-extern "C" fn online_clone(slot: u32) -> u32 {
-    let mut st = STATE.lock().unwrap();
-    let id = slot as usize;
-    if st.settings.profiles.len() >= 49 {
-        return 0;
-    }
-    let Some(p) = st.settings.profiles.get(id).cloned() else {
-        return 0;
-    };
-    let next = st.settings.profiles.len();
-    st.settings.profiles.push(p);
-    st.settings.saved.push(next);
-    st.dirty = true;
-    next as _
 }
 thread_local! {
     static PATH_CONTEXT: std::cell::RefCell<Option<(std::rc::Rc<Settings>, PathBuf, usize)>> =

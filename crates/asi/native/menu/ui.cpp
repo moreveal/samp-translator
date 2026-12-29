@@ -1616,6 +1616,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MouseDown[0] = check == 54 && (pass == 3 || pass == 8 || pass == 13);
     }
     static int onlineTest = 0;
+    static int copyTest = 0;
+    copyTest = check == 41 ? copyTest + 1 : 0;
     static int pasteReads=0;
     static bool pasteVerified=false,undoVerified=false;
     static const char *(*previousClipboard)(void*)=nullptr;
@@ -1646,6 +1648,12 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             case 34:keyEvent(WM_KEYUP,'Y');break;
             }
         }
+    }
+    if (copyTest) {
+        io.MousePos = copyTest <= 6 ? copyPoint : copyTest <= 13 ? addPoint : ImVec2(2, 2);
+        io.MouseDown[0] = copyTest == 4 || copyTest == 11;
+        if (copyTest == 8 && creatingConnection && !hubPanel && !strcmp(form.model, "model-a"))
+            strcpy_s(form.model, "model-b");
     }
     pathPreview = check == 46 ? pathPreview + 1 : 0;
     if (pathPreview) {
@@ -1692,11 +1700,12 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menuOffset = {};
         locale = 1;
     }
-    if (check >= 37 && check <= 41) {
+    if (check >= 37 && check <= 41 && copyTest <= 1) {
         enabled = menu = panel = true;
         menuOffset = {};
         locale = 1;
         hubPanel = check == 41;
+        creatingConnection = false;
         provider = check == 38 ? 16 : check == 39 ? 1 : check == 40 ? 2 : 10;
         if (check != 40 || onlineTest == 0)
             online_form(provider, &form, 0);

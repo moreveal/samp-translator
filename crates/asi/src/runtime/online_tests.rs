@@ -432,6 +432,53 @@ fn catalog_refresh_ignores_saved_model_and_busy_status() {
 }
 
 #[test]
+fn adding_another_openai_model_preserves_the_original_and_active_routes() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let old = std::mem::take(&mut *STATE.lock().unwrap());
+    let mut form: Form = unsafe { std::mem::zeroed() };
+    assert!(unsafe { online_form(2, &mut form, 0) });
+    fill(&mut form.key, "fixture-key");
+    fill(&mut form.model, "first");
+    assert_eq!(unsafe { online_add(2, &mut form) }, 2);
+    let before = {
+        let mut st = STATE.lock().unwrap();
+        st.settings.input = 2;
+        st.settings.paths[6] = 2;
+        st.stats[2].tokens = 123;
+        st.dirty = false;
+        st.settings.clone()
+    };
+    // Both the hub copy button and Add load the original into a private form.
+    assert!(unsafe { online_form(2, &mut form, 0) });
+    assert_eq!(read(&form.key), "fixture-key");
+    fill(&mut form.model, "second");
+    assert!(!STATE.lock().unwrap().dirty);
+    assert_eq!(unsafe { online_add(2, &mut form) }, 17);
+    {
+        let st = STATE.lock().unwrap();
+        assert_eq!(st.settings.saved, [2, 17]);
+        assert!(st.settings.profiles[2] == before.profiles[2]);
+        assert_eq!(st.settings.profiles[17].model, "second");
+        assert_eq!(st.settings.profiles[17].key, "fixture-key");
+        assert_eq!(st.settings.changes(&before), Changes::default());
+        assert_eq!(st.stats[2].tokens, 123);
+    }
+    // Editing a copy updates only that copy. Deletion frees its slot.
+    fill(&mut form.model, "edited");
+    assert!(unsafe { online_form(17, &mut form, 1) });
+    assert_eq!(STATE.lock().unwrap().settings.profiles[17].model, "edited");
+    assert_eq!(unsafe { online_add(17, &mut form) }, 18);
+    online_remove(17);
+    fill(&mut form.model, "third");
+    assert_eq!(unsafe { online_add(18, &mut form) }, 17);
+    let saved = std::mem::replace(&mut *STATE.lock().unwrap(), old);
+    assert!(saved.settings.profiles[2] == before.profiles[2]);
+    assert_eq!(saved.settings.profiles[18].model, "edited");
+    assert_eq!(saved.settings.profiles[17].model, "third");
+    assert!(saved.settings.valid());
+}
+
+#[test]
 fn unchanged_keyless_connection_is_saved_once() {
     let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
     let old = std::mem::take(&mut *STATE.lock().unwrap());

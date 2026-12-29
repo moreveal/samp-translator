@@ -64,7 +64,7 @@ or translate offline on your CPU.
 | Ollama on your PC | `http://127.0.0.1:11434/v1` |
 | LM Studio on your PC | `http://127.0.0.1:1234/v1` |
 
-Remote endpoints require HTTPS. The refresh icon checks whether the server responds. Run a test translation to check the key and selected model. Duplicate a saved connection to try a second model on the same server.
+Remote endpoints require HTTPS. The refresh icon checks whether the server responds. Run a test translation to check the key and selected model. For a second model, click the overlapping squares beside the connection, change the model and click **Add connection**. The original connection keeps its settings.
 
 [Response formats, limits and troubleshooting](docs/ONLINE.md)
 

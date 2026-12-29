@@ -46,7 +46,8 @@ void modelPanel() {
     auto at = [&](float x, float y) { return ImVec2(origin.x + x, origin.y + y); };
     const auto soft = GetColorU32(muted), violet = IM_COL32(194, 164, 255, 255);
     const char *title = hubPanel ? tr("Подключения", "Connections", "Підключення", "连接")
-                                 : tr("Подключение", "Connection", "Підключення", "连接");
+                        : creatingConnection ? tr("Новое подключение", "New connection", "Нове підключення", "新连接")
+                                             : tr("Подключение", "Connection", "Підключення", "连接");
     draw->AddText(heading, heading->FontSize, at(42, 14), IM_COL32_WHITE, title);
     SetCursorPos({10, 10});
     if (InvisibleButton("##back", {27, 30})) {

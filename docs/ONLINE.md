@@ -5,7 +5,7 @@ Open **Ctrl + Alt + T → Translation mode**. To avoid a local download, choose 
 The connection hub shows Firefox Translations and saved API connections. Provider and model names remain the same in every UI language.
 
 1. Choose **On this PC** to use Firefox Translations offline.
-2. Add a connection, choose a provider, enter its key and model when required, then save. YandexFree needs neither. Open a saved model connection and click **Duplicate** to use another model with the same service.
+2. Click **Add**, choose a provider, enter its key and model when required, then click **Add connection**. YandexFree needs neither. To use a second model, click the overlapping squares beside a saved connection, change the model and click **Add connection**. The copy keeps the key and settings. Going back before saving discards the copy. Clicking the connection name edits the existing connection.
 3. Choose Incoming and Outgoing defaults in Connections. In the main menu, click the gear beside any translation switch. Choose **Default** to follow the corresponding direction, **On this PC** to pin local translation or a saved connection. Hover over a gear to see the effective translator. Changes apply immediately and leave the switch alone.
 4. **Local fallback** starts enabled for all nine paths in new profiles. Existing choices are preserved. Turn it off for individual paths in the same popup. Without a usable fallback the original remains visible and the draft stays unsent.
 5. **Object text** follows the incoming default unless you choose another translator. It starts off. Turning it on with an online service sends visible object material text to that service. The existing **3D labels** switch is independent.

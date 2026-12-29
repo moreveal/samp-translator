@@ -180,7 +180,11 @@ pub(super) fn check_preview(
             .chain([0])
             .collect();
         let render = || unsafe { st_demo(hwnd, id, path.as_ptr()) };
-        let result = if id == 46 { crate::online::preview_path(render) } else { render() };
+        let result = match id {
+            41 => crate::online::preview_connections(render),
+            46 => crate::online::preview_path(render),
+            _ => render(),
+        };
         if result <= 0 {
             let _ = std::fs::write(
                 root.join("status.txt"),

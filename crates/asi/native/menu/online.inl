@@ -6,7 +6,7 @@ extern "C" bool online_form(unsigned, OnlineForm *, unsigned);
 extern "C" void online_stats(unsigned, unsigned *);
 unsigned provider = 2;
 OnlineForm form{};
-ImVec2 keyPoint{};
+ImVec2 keyPoint{}, copyPoint{}, addPoint{};
 unsigned net[9]{};
 extern "C" unsigned online_kind(unsigned);
 const char *providerName(unsigned i) {
@@ -79,8 +79,17 @@ struct HubEntry {
 };
 extern "C" bool online_hub(Hub *, bool);
 extern "C" size_t online_entries(HubEntry *, size_t);
-extern "C" unsigned online_clone(unsigned);
+extern "C" unsigned online_add(unsigned, OnlineForm *);
 extern "C" void online_remove(unsigned);
+bool creatingConnection = false;
+bool saveFailed = false;
+void openConnection(unsigned slot, bool create) {
+    provider = slot;
+    creatingConnection = create;
+    saveFailed = false;
+    online_form(provider, &form, 0);
+    hubPanel = false;
+}
 Hub hub{};
 HubEntry entries[49]{};
 size_t entryCount = 0;
@@ -214,9 +223,7 @@ void pathSettings(const char *title, unsigned index) {
         }
         if (!entryCount && Button(tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс", "+ 添加服务"), {width, 30})) {
             panel = true;
-            hubPanel = false;
-            provider = 16;
-            online_form(provider, &form, 0);
+            openConnection(16, true);
             CloseCurrentPopup();
         }
         if (prev != value || oldBackup != backup)
@@ -273,8 +280,7 @@ void onlineSettings(float w) {
                 online_stats(i, stat);
                 auto p = GetCursorScreenPos();
                 if (Selectable(providerName(i), i == current) && i != current) {
-                    provider = i;
-                    online_form(provider, &form, 0);
+                    openConnection(i, true);
                 }
                 if (i == 16 && IsItemHovered())
                     SetTooltip("%s", tr("Из версии 1.9, без API-ключа", "From version 1.9, no API key",
@@ -304,7 +310,6 @@ void onlineSettings(float w) {
         }
         chevron(pt(w - 15, y + 15));
     };
-    auto save = [&]() { return online_form(provider, &form, 1); };
     if (hubPanel) {
         online_hub(&hub, false);
         Hub before = hub;
@@ -319,11 +324,8 @@ void onlineSettings(float w) {
         auto add = tr("+ Добавить", "+ Add", "+ Додати", "+ 添加");
         bool adding = entryCount ? compactButton(178, add)
                                  : button(0, 205, w, 36, tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс", "+ 添加服务"));
-        if (adding) {
-            hubPanel = false;
-            provider = 16;
-            online_form(provider, &form, 0);
-        }
+        if (adding)
+            openConnection(16, true);
         if (!entryCount) {
             at(0, 250);
             PushTextWrapPos(15 + w);
@@ -338,15 +340,34 @@ void onlineSettings(float w) {
                 unsigned slot = entries[i].slot;
                 PushID(int(slot));
                 auto pos = GetCursorScreenPos();
-                if (InvisibleButton("##entry", {w - 30, 39})) {
-                    provider = slot;
-                    online_form(provider, &form, 0);
-                    hubPanel = false;
-                }
+                const bool canCopy = languageModel(entries[i].kind);
+                const float editWidth = w - (canCopy ? 62.f : 30.f);
+                if (InvisibleButton("##entry", {editWidth, 39}))
+                    openConnection(slot, false);
+                bool hovered = IsItemHovered();
                 auto list = GetWindowDrawList();
                 list->AddRectFilled(pos, {pos.x + w, pos.y + 36},
-                                    IsItemHovered() ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255), 8);
-                list->AddText({pos.x + 10, pos.y + 9}, IM_COL32_WHITE, connectionName(slot));
+                                    hovered ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255), 8);
+                const char *name = connectionName(slot);
+                list->PushClipRect(pos, {pos.x + editWidth - 4, pos.y + 36}, true);
+                list->AddText({pos.x + 10, pos.y + 9}, IM_COL32_WHITE, name);
+                list->PopClipRect();
+                if (hovered && CalcTextSize(name).x > editWidth - 14)
+                    SetTooltip("%s", name);
+                if (canCopy) {
+                    SetCursorScreenPos({pos.x + w - 61, pos.y + 4});
+                    copyPoint = {pos.x + w - 47, pos.y + 18};
+                    if (InvisibleButton("##duplicate", {28, 28}))
+                        openConnection(slot, true);
+                    const auto ink = IsItemHovered() ? IM_COL32_WHITE : violet;
+                    const float x = pos.x + w - 54, y = pos.y + 11;
+                    list->AddRect({x, y}, {x + 10, y + 11}, ink, 2, 0, 1.5f);
+                    list->AddRectFilled({x + 4, y + 4}, {x + 14, y + 15}, IM_COL32(35, 29, 50, 255), 2);
+                    list->AddRect({x + 4, y + 4}, {x + 14, y + 15}, ink, 2, 0, 1.5f);
+                    if (IsItemHovered())
+                        SetTooltip("%s", tr("Создать копию для другой модели", "Duplicate for another model",
+                                            "Створити копію для іншої моделі", "复制连接以使用其他模型"));
+                }
                 SetCursorScreenPos({pos.x + w - 26, pos.y + 6});
                 if (InvisibleButton("##remove", {24, 24}))
                     online_remove(slot);
@@ -385,7 +406,7 @@ void onlineSettings(float w) {
     } else {
         const unsigned kind = online_kind(provider);
         label(48, tr("Сервис", "Service", "Сервіс", "服务"));
-        const char *status = net[6] ? tr("Не сохранено", "Not saved", "Не збережено", "未保存") : netStatus(net[0]);
+        const char *status = saveFailed || net[6] ? tr("Не сохранено", "Not saved", "Не збережено", "未保存") : netStatus(net[0]);
         float sx = w - 34 - CalcTextSize(status).x;
         auto color = net[0] == 1 || net[0] == 2 ? IM_COL32(148, 224, 175, 255)
                      : net[0] && net[0] != 14   ? IM_COL32(251, 175, 117, 255)
@@ -521,17 +542,18 @@ void onlineSettings(float w) {
         for (size_t i = 0; i < entryCount; ++i)
             saved |= entries[i].slot == provider;
         float offset = 0;
-        if (saved && languageModel(kind)) {
+        if (saved && !creatingConnection && languageModel(kind)) {
             offset = 181;
             if (button(0, y + 81, offset - 12, 37, tr("Создать копию", "Duplicate", "Створити копію", "创建副本"))) {
-                if (unsigned copy = online_clone(provider)) {
-                    provider = copy;
-                    online_form(provider, &form, 0);
-                }
+                creatingConnection = true;
+                saveFailed = false;
             }
         }
+        addPoint = pt((w + offset) * .5f, y + 99);
         if (button(offset, y + 81, w - offset, 37,
-                   tr("Сохранить подключение", "Save connection", "Зберегти підключення", "保存连接"), true)) {
+                   creatingConnection ? tr("Добавить подключение", "Add connection", "Додати підключення", "添加连接")
+                                      : tr("Сохранить подключение", "Save connection", "Зберегти підключення", "保存连接"), true)) {
+            saveFailed = false;
             bool needsKey = online_kind(provider) < 8 || online_kind(provider) == 11 ||
                             online_kind(provider) == 12 || online_kind(provider) == 13;
             if ((needsKey && !form.key[0]) || !form.url[0] ||
@@ -539,9 +561,14 @@ void onlineSettings(float w) {
                 online_form(provider, &form, 5);
             } else {
 
-                if (save()) {
+                unsigned slot = creatingConnection ? online_add(provider, &form)
+                                                   : (online_form(provider, &form, 1) ? provider : 0);
+                if (slot) {
+                    provider = slot;
                     online_form(provider, &form, 4);
                     hubPanel = true;
+                } else {
+                    saveFailed = true;
                 }
             }
         }
