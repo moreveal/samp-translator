@@ -840,10 +840,16 @@ pub(crate) fn update_chat_history(rows: &[crate::client::Row], page: samp_text::
 
 pub(crate) fn chat_context(targets: &[String]) -> Vec<Reference> {
     CHAT_HISTORY.with_borrow(|chat| {
-        // Exclude one occurrence per target. Repeated chat rows remain distinct.
-        let mut pending: std::collections::HashSet<_> = targets.iter().map(String::as_str).collect();
+        // Compare the visible text of styled and plain targets alike.
+        let pending: std::collections::HashSet<_> = targets.iter().map(|key| {
+            use std::borrow::Cow;
+            match key.strip_prefix(crate::alignment::ALIGNED) {
+                Some(runs) => Cow::Owned(runs.replace('\x1f', "")),
+                None => Cow::Borrowed(key.as_str()),
+            }
+        }).collect();
         let mut result: Vec<_> = chat.iter()
-            .filter(|row| !pending.remove(row.text.as_str()))
+            .filter(|row| !pending.contains(row.text.as_str()))
             .take(CHAT_LIMIT)
             .cloned()
             .collect();

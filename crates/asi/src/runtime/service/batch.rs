@@ -67,6 +67,10 @@ impl Drop for Queue {
 }
 
 impl Queue {
+    pub(super) fn is_llm(&self) -> bool {
+        matches!(self.provider, 2..=10)
+    }
+
     pub fn new(route: &Route) -> Option<Self> {
         if route.probe
             || route.cpu
@@ -156,12 +160,12 @@ impl Queue {
     }
 
     fn context(&self, keys: &[String], attempt: Attempt) -> Vec<Reference> {
-        if !matches!(self.provider, 2..=10) {
+        if !self.is_llm() {
             return vec![];
         }
         if attempt == Attempt::Draft {
             return match self.surface {
-                64 | 128 => crate::online::chat_context(&[]),
+                64 | 128 => crate::online::chat_context(keys),
                 _ => vec![],
             };
         }
@@ -214,7 +218,7 @@ impl Queue {
         }
         limit.active += 1;
         // Only split dialogs need references from an earlier request.
-        if self.surface == 2 && attempt == Attempt::Incoming && matches!(self.provider, 2..=10) {
+        if self.surface == 2 && attempt == Attempt::Incoming && self.is_llm() {
             for key in &batch.items {
                 use crate::contract::Role;
                 let field = self.fields.get(key).copied();
@@ -443,9 +447,14 @@ mod tests {
         let replies = batch
             .items
             .iter()
-            .map(|_| Reply {
+            .map(|key| Reply {
                 status,
-                text: text.into(),
+                text: if status == 2 {
+                    let suffix = &key[key.trim_end_matches(|c: char| c.is_ascii_digit()).len()..];
+                    format!("{text}{suffix}")
+                } else {
+                    text.into()
+                },
                 ..Default::default()
             })
             .collect();
@@ -517,7 +526,7 @@ mod tests {
         assert!(live.try_recv().is_err());
         replies.send(result(&jobs[2], "third", 2)).unwrap();
         assert!(chat.poll());
-        assert_eq!(chat.cache["message16"], "third");
+        assert_eq!(chat.cache["message16"], "third16");
         assert!(!chat.cache.contains_key("message0"));
         assert!(requests.try_recv().is_err());
         draft.reset_decoder();
@@ -560,7 +569,7 @@ mod tests {
             let key = format!("row{i}");
             chat.request(&key);
             if !matches!(i, 1 | 5) {
-                assert_eq!(chat.cache[&key], "км/ч");
+                assert_eq!(chat.cache[&key], format!("км/ч{i}"));
             }
         }
         for i in 0..8 {
@@ -574,7 +583,7 @@ mod tests {
         );
         replies.send(result(&retry, "recovered", 2)).unwrap();
         assert!(chat.poll());
-        assert_eq!(chat.cache["row1"], "recovered");
+        assert_eq!(chat.cache["row1"], "recovered1");
         let last = next();
         assert_eq!(last.items, ["row5"]);
         replies.send(result(&last, "", 12)).unwrap();
@@ -582,7 +591,7 @@ mod tests {
         assert!(chat.poll());
         assert_eq!(chat.failed.len(), 1);
         assert!(chat.failed.contains("row5"));
-        assert_eq!(chat.cache["fresh7"], "done");
+        assert_eq!(chat.cache["fresh7"], "done7");
         assert!(!chat.busy() && requests.try_recv().is_err());
     }
 
@@ -601,7 +610,7 @@ mod tests {
         let mut limited: BatchResult = serde_json::from_str(&result(&batch, "", 9)).unwrap();
         limited.replies[0] = Reply {
             status: 2,
-            text: "done".into(),
+            text: "done0".into(),
             ..Reply::default()
         };
         replies
@@ -612,7 +621,7 @@ mod tests {
         chat.request("waiting");
         assert!(chat.poll());
         assert!(requests.try_recv().is_err() && chat.failed.is_empty());
-        assert_eq!(chat.cache["row0"], "done");
+        assert_eq!(chat.cache["row0"], "done0");
         let queue = chat.llm.as_mut().unwrap();
         assert_eq!(queue.waiting.len(), 2);
         assert!(queue.blocked());
@@ -626,7 +635,7 @@ mod tests {
         replies.send(result(&waiting, "queued", 2)).unwrap();
         replies.send(result(&retry, "recovered", 2)).unwrap();
         assert!(chat.poll());
-        assert_eq!(chat.cache["row7"], "recovered");
+        assert_eq!(chat.cache["row7"], "recovered7");
         assert_eq!(chat.cache["waiting"], "queued");
         assert_eq!(chat.cache["during pause"], "queued");
         assert!(!chat.busy() && chat.failed.is_empty());
@@ -661,7 +670,7 @@ mod tests {
         assert_eq!(now.items, ["message99"]);
         replies.send(result(&now, "fresh", 2)).unwrap();
         assert!(s.poll());
-        assert_eq!(s.cache["message99"], "fresh");
+        assert_eq!(s.cache["message99"], "fresh99");
         assert!(!s.cache.contains_key("message0"));
     }
 

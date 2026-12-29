@@ -440,6 +440,9 @@ impl Service {
         }
     }
     fn accept(&mut self, key: &str, value: &str) -> bool {
+        if self.supports_runs() {
+            return crate::alignment::validate_llm(key, value);
+        }
         let Some(fields) = key.strip_prefix(crate::alignment::ALIGNED) else {
             return if self.remote.is_some() {
                 crate::contract::valid_online_text(key, value)
@@ -620,7 +623,7 @@ impl Service {
         self.ready && self.pending.is_none()
     }
     pub(crate) fn supports_runs(&self) -> bool {
-        self.llm.is_some() && matches!(self.remote, Some(2..=10))
+        self.llm.as_ref().is_some_and(batch::Queue::is_llm)
     }
     pub fn request(&mut self, key: &str) {
         self.enqueue(key, false)

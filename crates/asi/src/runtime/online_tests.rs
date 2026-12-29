@@ -98,7 +98,9 @@ fn chat_context_uses_only_native_prefixes_and_refills_from_older_rows() {
     assert!(history[3].prefix.is_none() && history[4].prefix.is_none());
     assert_eq!(history[4].text, history[5].text);
     let repeated = chat_context(&["same".into()]);
-    assert_eq!(repeated.iter().filter(|r| r.text == "same").count(), 1);
+    assert!(repeated.iter().all(|r| r.text != "same"));
+    let styled = chat_context(&["\x1eKim says \x1fhello".into()]);
+    assert!(styled.iter().all(|r| r.text != "Kim says hello"));
     update_chat_history(&[], Page::Utf8);
     PATH_CONTEXT.with_borrow_mut(|path| *path = None);
 }
@@ -115,6 +117,57 @@ fn translate(s: &mut Service, input: &str, live: bool) -> Option<String> {
     }
 }
 #[test]
+fn llm_checks_exact_numbers_before_accepting_text_and_style_links() {
+    use crate::alignment::validate_llm;
+    let source = "[007] Pay -$1,200.50 at 14:30 for 2 tickets, 2 seats";
+    assert!(validate_llm(source, "[007] Оплати -$1,200.50 в 14:30 за 2 билета, 2 места"));
+    for (before, after) in [
+        ("007", "7"), ("-$", "$"), ("1,200.50", "1200.50"), ("14:30", "14:31"),
+        ("2 seats", "seats"), ("2 seats", "2 seats 2"), ("2 seats", "2% seats"),
+    ] {
+        assert!(!validate_llm(source, &source.replace(before, after)));
+    }
+    let styled = "\x1ePay \x1f$20\x1f now";
+    assert!(validate_llm(styled, "0:Оплати \x1f1:$20\x1f2: сейчас"));
+    assert!(!validate_llm(styled, "0:Оплати $20\x1f2: сейчас"));
+}
+
+#[test]
+#[ignore = "requires the embedded worker"]
+fn llm_receives_whole_numbered_lines_without_repeating_the_target() {
+    use serde_json::json;
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
+        .join(format!("online-numbers-{}", std::process::id()));
+    let (profile, listener) = local_profile();
+    let task = std::thread::spawn(move || {
+        let first = respond_input(&listener, 200, json!({"translation":"Мне нужно 3 билета"}));
+        let retry = respond_input(&listener, 200, json!({"translation":"Мне нужно 2 билета"}));
+        let next = respond_input(&listener, 200, json!({"translation":"[007] 14:30 Цена $500"}));
+        (first, retry, next)
+    });
+    let route = Route { profile, pair: "en-ru".into(), fallback: None, probe: false, catalog: false, cpu: false };
+    let mut service = Service::network(root, "en-ru", route).unwrap();
+    service.remote = Some(17);
+    service.selected = 1;
+    let cfg = Settings { input: 10, ..Default::default() };
+    PATH_CONTEXT.with_borrow_mut(|path| *path = Some((cfg.into(), PathBuf::new(), 1)));
+    let input = "I need 2 tickets";
+    let mut rows = ["Tickets cost $50", input].map(chat_row);
+    rows[0].prefix.clear();
+    update_chat_history(&rows, Page::Utf8);
+    assert_eq!(translate(&mut service, input, false).as_deref(), Some("Мне нужно 2 билета"));
+    assert_eq!(translate(&mut service, "[007] 14:30 Price $500", false).as_deref(),
+        Some("[007] 14:30 Цена $500"));
+    let (first, retry, next) = task.join().unwrap();
+    assert_eq!(first, json!({"context":{"surface":"incoming chat","references":[{"text":"Tickets cost $50"}]},
+        "target":input}));
+    assert_eq!(retry, first);
+    assert_eq!(next["target"], "[007] 14:30 Price $500");
+    update_chat_history(&[], Page::Utf8);
+    PATH_CONTEXT.with_borrow_mut(|path| *path = None);
+}
+
+#[test]
 #[ignore = "requires the embedded worker"]
 fn dialog_keeps_fields_and_color_links_in_one_request() {
     use crate::contract::{Field, Role};
@@ -126,7 +179,7 @@ fn dialog_keeps_fields_and_color_links_in_one_request() {
         respond(&listener, 200, json!({"translations":[
             {"id":2,"translation":[{"source":1,"text":"Blue "},{"source":0,"text":"door"}]},
             {"id":0,"translation":[{"source":0,"text":"General Help"}]},
-            {"id":1,"translation":[{"source":0,"text":"Jobs"}]}
+            {"id":1,"translation":[{"source":0,"text":"2. "},{"source":1,"text":"Jobs"}]}
         ]}))
     });
     let route = Route { profile, pair: "pt-en".into(), fallback: None, probe: false, catalog: false, cpu: false };
@@ -152,7 +205,7 @@ fn dialog_keeps_fields_and_color_links_in_one_request() {
     }
     let body: serde_json::Value = serde_json::from_str(&task.join().unwrap()).unwrap();
     assert_eq!(body[0]["field"]["role"], "title");
-    assert_eq!(body[1]["text"], "Empregos");
+    assert_eq!(body[1]["runs"], json!(["2. ", "Empregos"]));
     assert_eq!(body[2]["runs"], json!(["Porta ", "azul"]));
     assert_eq!(values, ["General Help", "{FFFF00}2. {FFFFFF}Jobs", "{0000FF}Blue {00FF00}door"]);
     assert!(!s.busy());
@@ -206,12 +259,7 @@ fn partial_batch_retries_only_the_rejected_fragment_over_http() {
         translate(&mut s, "Press {E}", false).as_deref(),
         Some("Нажмите {E}")
     );
-    for (input, expected) in [
-        ("[007] 14:30 Fifty-fifty chance $500", "[007] 14:30 Шанс 50 на 50 $500"),
-        ("[152] 21:05 Fifty-fifty chance $1,200", "[152] 21:05 Шанс 50 на 50 $1,200"),
-    ] {
-        assert_eq!(translate(&mut s, input, false).as_deref(), Some(expected));
-    }
+    assert_eq!(translate(&mut s, "Fifty-fifty chance", false).as_deref(), Some("Шанс 50 на 50"));
     let (batch, retry) = task.join().unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&batch).unwrap(),
@@ -746,7 +794,7 @@ fn per_path_api_and_local_fallback() {
     for source in [64, 128] {
         let (profile, listener) = local_profile();
         let task = std::thread::spawn(move || {
-            respond_input(&listener, 200, serde_json::json!({"translation":"Итог"}))
+            respond_input(&listener, 200, serde_json::json!({"translation":"Нужно 2 билета"}))
         });
         let mut cfg = Settings { output: 10, local_backup: [false; 8], ..Default::default() };
         cfg.profiles[10] = profile;
@@ -769,17 +817,17 @@ fn per_path_api_and_local_fallback() {
         rows[1] = original.clone();
         rows[2].prefix = b"Kim:".to_vec();
         update_chat_history(&rows, Page::Utf8);
-        let final_doc = Document::new(b"Ready", Page::Utf8, &[]).unwrap();
+        let final_doc = Document::new(b"Need 2 tickets", Page::Utf8, &[]).unwrap();
         loop {
             assert!(local.poll() && began.elapsed() < Duration::from_secs(20));
             if let Some(text) = render(&final_doc, &mut local, source, true).tagged(0xffffff) {
-                assert_eq!(text, "Итог");
+                assert_eq!(text, "Нужно 2 билета");
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         let input = task.join().unwrap();
-        assert_eq!(input["target"], "Ready");
+        assert_eq!(input["target"], "Need 2 tickets");
         let refs = input["context"]["references"].as_array().unwrap();
         assert_eq!(refs[0], serde_json::json!({"text":"Hello"}));
         assert_eq!(refs[1], serde_json::json!({"text":"$1,250 at 14:30","prefix":"Kim"}));

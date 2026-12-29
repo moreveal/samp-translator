@@ -43,6 +43,41 @@ fn intact_graphemes(target: &str, mut lengths: impl Iterator<Item = usize>) -> b
     }) && end == target.len()
 }
 
+// Compare the same typed tokens the game parser saw, without numeric conversion.
+// Unnumbered idioms can still produce digits in the target language.
+fn preserved_numbers(source: &str, target: &str) -> bool {
+    if !source.chars().any(char::is_numeric) && !source.contains(['[', ']']) {
+        return true;
+    }
+    let parse = |s: &str| Document::new(s.as_bytes(), samp_text::Page::Utf8, &[]);
+    let (Ok(input), Ok(output)) = (parse(source), parse(target)) else { return false };
+    let protected = |(k, s): &(Kind, &str)| *k == Kind::Number || (*k == Kind::Literal && matches!(*s, "[" | "]"));
+    let mut expected = input.spans().filter(protected).peekable();
+    expected.peek().is_none() || expected.eq(output.spans().filter(protected))
+}
+
+pub fn validate_llm(key: &str, value: &str) -> bool {
+    let Some(fields) = key.strip_prefix(ALIGNED) else {
+        return crate::contract::valid_online_text(key, value) && preserved_numbers(key, value);
+    };
+    let source: Vec<_> = fields.split(SEP).collect();
+    if !(2..=32).contains(&source.len()) || value.len() > 4096 {
+        return false;
+    }
+    let Some(runs) = decode(value, source.len()) else { return false };
+    let mut by_source = vec![String::new(); source.len()];
+    let mut visible = String::new();
+    for (id, text) in runs {
+        let Some(part) = by_source.get_mut(id) else { return false };
+        part.push_str(text);
+        visible.push_str(text);
+    }
+    let plain = source.concat();
+    crate::contract::valid_online_text(&plain, &visible)
+        && preserved_numbers(&plain, &visible)
+        && source.iter().zip(by_source).all(|(input, output)| preserved_numbers(input, &output))
+}
+
 pub fn validate(key: &str, value: &str) -> bool {
     let count = key.split(SEP).count();
     let Some(runs) = decode(value, count) else {

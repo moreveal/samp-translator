@@ -14,6 +14,7 @@ pub enum Alignment {
     None,
     Colors,
     ColorsAndIntegers,
+    Llm,
 }
 
 pub enum Answer<'a> {
@@ -104,9 +105,12 @@ impl Engine for Service {
         } else {
             self.request(key);
         }
-        self.cache
-            .get(key)
-            .map_or(Answer::Pending, |v| Answer::Final(v))
+        match self.cache.get(key) {
+            Some(value) if self.paths.get(&self.selected).is_some_and(|p| p.supports_runs())
+                && !crate::alignment::validate_llm(key, value) => Answer::Failed,
+            Some(value) => Answer::Final(value),
+            None => Answer::Pending,
+        }
     }
     fn boundary(&mut self, source: u16, doc: &Document) -> Option<usize> {
         self.plan_boundary(source, doc)
@@ -119,7 +123,7 @@ impl Engine for Service {
             return worker.alignment();
         }
         if self.remote.is_some() {
-            return if self.supports_runs() { Alignment::Colors } else { Alignment::None };
+            return if self.supports_runs() { Alignment::Llm } else { Alignment::None };
         }
         if self.shared {
             Alignment::Colors
@@ -251,10 +255,28 @@ fn render_with(
     } else {
         engine.boundary(source, doc)
     };
-    let spans: Vec<_> = doc.spans().collect();
+    let mode = engine.alignment();
+    let mut spans: Vec<(Kind, &str)> = Vec::new();
+    let mut offset = 0;
+    for (kind, text) in doc.spans() {
+        offset += text.len();
+        // A model sees one phrase per style, including authored numeric tokens.
+        // Keep the source document typed for local translation and validation.
+        if mode == Alignment::Llm && (matches!(kind, Kind::Text | Kind::Number)
+            || kind == Kind::Literal && matches!(text, "[" | "]"))
+        {
+            if let Some((Kind::Text, previous)) = spans.last_mut() {
+                let start = offset - text.len() - previous.len();
+                *previous = &doc.text()[start..offset];
+            } else {
+                spans.push((Kind::Text, text));
+            }
+        } else {
+            spans.push((kind, text));
+        }
+    }
     // An editable draft has no renderer base color. Use aligned requests for
     // plain contextual numbers only, never synthesize formatting on send.
-    let mode = engine.alignment();
     let align = mode != Alignment::None
         && (!live || !spans.iter().any(|(k, _)| matches!(k, Kind::Color(_))));
     let integers = (align && mode == Alignment::ColorsAndIntegers) || (!live && provider.is_some());
