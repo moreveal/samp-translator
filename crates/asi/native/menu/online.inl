@@ -97,7 +97,7 @@ bool languageModel(unsigned kind) { return kind >= 2 && kind <= 10; }
 bool customServer(unsigned kind) { return kind == 7 || kind == 10 || kind == 14; }
 float onlineHeight() {
     if (hubPanel)
-        return entryCount ? 316.f : 292.f;
+        return entryCount ? 364.f : 340.f;
     unsigned kind = online_kind(provider);
     int fields = int(customServer(kind)) + int(kind != 16) + int(kind <= 10);
     return 246.f + fields * 64.f + (languageModel(kind) ? 106.f : kind == 16 ? 34.f : 0.f);
@@ -315,11 +315,19 @@ void onlineSettings(float w) {
         Hub before = hub;
         d->AddRectFilled(pt(0, 47), pt(w, 111), IM_COL32(35, 29, 50, 255), 10);
         cpuIcon(d, pt(24, 79));
-        d->AddText(pt(45, 59), IM_COL32_WHITE, "Firefox Translations");
+        d->AddText(pt(45, 59), IM_COL32_WHITE, "Firefox Translations · CPU");
         d->AddText(pt(45, 80), soft,
-                   tr("Офлайн-перевод на процессоре", "Offline CPU translation",
-                      "Офлайн-переклад на процесорі", "本地 CPU 翻译"));
-        offsetY = -56;
+                   tr("Машинный перевод без истории чата", "Offline machine translation without chat history",
+                      "Машинний переклад без історії чату", "离线机器翻译，不使用聊天记录"));
+        at(0, 119);
+        PushTextWrapPos(15 + w);
+        TextColored(muted, "%s",
+                    tr("Для перевода с контекстом подключи языковую модель через API или запусти свою в Ollama либо LM Studio.",
+                       "For chat context, connect a language model via API or run your own with Ollama or LM Studio.",
+                       "Для перекладу з контекстом підключи мовну модель через API або запусти свою в Ollama чи LM Studio.",
+                       "想结合聊天上下文翻译，建议通过 API 接入大语言模型，或用 Ollama、LM Studio 在本机运行模型。"));
+        PopTextWrapPos();
+        offsetY = -8;
         label(178, tr("Онлайн-сервисы", "Online services", "Онлайн-сервіси", "在线服务"));
         auto add = tr("+ Добавить", "+ Add", "+ Додати", "+ 添加");
         bool adding = entryCount ? compactButton(178, add)
@@ -336,45 +344,61 @@ void onlineSettings(float w) {
         } else {
             at(0, 202);
             BeginChild("##subscriptions", {w, 83}, false, ImGuiWindowFlags_NoBackground);
+            PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 4});
+            const float rowWidth = GetContentRegionAvail().x;
+            constexpr float rowHeight = 36, actionWidth = 34, inset = 4;
             for (size_t i = 0; i < entryCount; ++i) {
                 unsigned slot = entries[i].slot;
                 PushID(int(slot));
                 auto pos = GetCursorScreenPos();
                 const bool canCopy = languageModel(entries[i].kind);
-                const float editWidth = w - (canCopy ? 62.f : 30.f);
-                if (InvisibleButton("##entry", {editWidth, 39}))
+                const float editWidth = rowWidth - inset - actionWidth * (canCopy ? 2 : 1);
+                if (InvisibleButton("##entry", {editWidth, rowHeight}))
                     openConnection(slot, false);
                 bool hovered = IsItemHovered();
                 auto list = GetWindowDrawList();
-                list->AddRectFilled(pos, {pos.x + w, pos.y + 36},
+                list->AddRectFilled(pos, {pos.x + rowWidth, pos.y + rowHeight},
                                     hovered ? IM_COL32(49, 33, 78, 255) : IM_COL32(35, 29, 50, 255), 8);
                 const char *name = connectionName(slot);
-                list->PushClipRect(pos, {pos.x + editWidth - 4, pos.y + 36}, true);
-                list->AddText({pos.x + 10, pos.y + 9}, IM_COL32_WHITE, name);
+                list->PushClipRect(pos, {pos.x + editWidth - 4, pos.y + rowHeight}, true);
+                list->AddText({pos.x + 10, pos.y + std::floor((rowHeight - GetFontSize()) * .5f)}, IM_COL32_WHITE, name);
                 list->PopClipRect();
                 if (hovered && CalcTextSize(name).x > editWidth - 14)
                     SetTooltip("%s", name);
+                auto action = [&](const char *id, ImVec2 &center) {
+                    SameLine(0, 0);
+                    bool clicked = InvisibleButton(id, {actionWidth, rowHeight});
+                    const auto start = GetItemRectMin();
+                    center = {start.x + actionWidth * .5f, start.y + rowHeight * .5f};
+                    if (IsItemHovered())
+                        list->AddRectFilled({center.x - 14, center.y - 14}, {center.x + 14, center.y + 14},
+                                            IM_COL32(65, 47, 97, 255), 6);
+                    return clicked;
+                };
                 if (canCopy) {
-                    SetCursorScreenPos({pos.x + w - 61, pos.y + 4});
-                    copyPoint = {pos.x + w - 47, pos.y + 18};
-                    if (InvisibleButton("##duplicate", {28, 28}))
+                    if (action("##duplicate", copyPoint))
                         openConnection(slot, true);
                     const auto ink = IsItemHovered() ? IM_COL32_WHITE : violet;
-                    const float x = pos.x + w - 54, y = pos.y + 11;
-                    list->AddRect({x, y}, {x + 10, y + 11}, ink, 2, 0, 1.5f);
-                    list->AddRectFilled({x + 4, y + 4}, {x + 14, y + 15}, IM_COL32(35, 29, 50, 255), 2);
-                    list->AddRect({x + 4, y + 4}, {x + 14, y + 15}, ink, 2, 0, 1.5f);
+                    const float x = copyPoint.x, y = copyPoint.y;
+                    list->AddRect({x - 7, y - 7}, {x + 3, y + 3}, ink, 2, 0, 1.5f);
+                    list->AddRectFilled({x - 4, y - 4}, {x + 7, y + 7},
+                                        IsItemHovered() ? IM_COL32(65, 47, 97, 255) : IM_COL32(35, 29, 50, 255), 2);
+                    list->AddRect({x - 3, y - 3}, {x + 7, y + 7}, ink, 2, 0, 1.5f);
                     if (IsItemHovered())
                         SetTooltip("%s", tr("Создать копию для другой модели", "Duplicate for another model",
                                             "Створити копію для іншої моделі", "复制连接以使用其他模型"));
                 }
-                SetCursorScreenPos({pos.x + w - 26, pos.y + 6});
-                if (InvisibleButton("##remove", {24, 24}))
+                ImVec2 removePoint;
+                if (action("##remove", removePoint))
                     online_remove(slot);
-                for (float k : {-4.f, 4.f})
-                    list->AddLine({pos.x + w - 17 + k, pos.y + 12}, {pos.x + w - 17 - k, pos.y + 20}, soft, 1.3f);
+                for (float k : {-5.f, 5.f})
+                    list->AddLine({removePoint.x + k, removePoint.y - 5}, {removePoint.x - k, removePoint.y + 5},
+                                  IsItemHovered() ? IM_COL32_WHITE : soft, 1.5f);
+                if (IsItemHovered())
+                    SetTooltip("%s", tr("Удалить подключение", "Remove connection", "Видалити підключення", "删除连接"));
                 PopID();
             }
+            PopStyleVar();
             EndChild();
         }
         if (!entryCount)
