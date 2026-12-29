@@ -457,10 +457,14 @@ void dispatchRoom(const Frame *frame, const Field &field, unsigned char route, b
     room::forget();
     submitChat(std::move(receipt), true, [&] { room::submit(route); });
 }
+bool forwardedAltEnter = false;
+bool originalRequested() {
+    return forwardedAltEnter || (GetKeyState(VK_MENU) & 0x8000);
+}
 void __cdecl submitRoom(unsigned char route) {
     auto f = current();
     dispatchRoom(f.get(), f && f->mode && !(f->flags & 16) && room::ready() ? active(f->flags | 256) : Field{}, route,
-                 (GetKeyState(VK_MENU) & 0x8000) != 0);
+                 originalRequested());
 }
 void onEnter(void *owner, bool dialog, bool original = false) {
     auto f = current();
@@ -484,14 +488,14 @@ void onEnter(void *owner, bool dialog, bool original = false) {
     else
         submitChat(std::move(receipt), true, [&] { process(owner); });
 }
-void __fastcall sendChat(void *owner, void *) { onEnter(owner, false, (GetKeyState(VK_MENU) & 0x8000) != 0); }
+void __fastcall sendChat(void *owner, void *) { onEnter(owner, false, originalRequested()); }
 void __fastcall confirm(void *owner, void *, char button) {
     if (button != 1 || get<int>(owner, 44) != 1) {
         clear();
         closeDialog(owner, button);
         return;
     }
-    onEnter(owner, true, (GetKeyState(VK_MENU) & 0x8000) != 0);
+    onEnter(owner, true, originalRequested());
 }
 int __fastcall cursor(void *owner, void *) {
     auto result = enableCursor(owner);
@@ -528,6 +532,8 @@ bool handleEnter(UINT msg, WPARAM key, LPARAM data) {
             enterHandled = false;
         return true;
     }
+    if (forwardedAltEnter)
+        return (msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) && (data & (1L << 30));
     if (msg != WM_SYSKEYDOWN && msg != WM_KEYDOWN)
         return false;
     auto f = current();
@@ -538,6 +544,39 @@ bool handleEnter(UINT msg, WPARAM key, LPARAM data) {
     if (field.hosted())
         return false; // The room must select the destination before translation.
     return routeKey(*f, field, msg, data, alt);
+}
+// The host must still choose the room, dispatch a command or confirm a dialog.
+// Give it a normal Return while retaining the bypass for its submit callback.
+void forwardReturn(UINT &msg, LPARAM &data, const Field &field) {
+    if (msg == WM_SYSKEYDOWN && !forwardedAltEnter && !(data & (1L << 30)) &&
+        field.edit && (!field.hosted() || room::submit) &&
+        draftBody(field.value(), field.dialog) != std::string::npos)
+        forwardedAltEnter = true;
+    if (!forwardedAltEnter)
+        return;
+    if (msg == WM_SYSKEYDOWN)
+        msg = WM_KEYDOWN;
+    else if (msg == WM_SYSCHAR)
+        msg = WM_CHAR;
+    else if (msg == WM_SYSKEYUP || msg == WM_KEYUP) {
+        msg = WM_KEYUP;
+        forwardedAltEnter = false;
+    }
+    data &= ~(1L << 29);
+}
+bool filterReturn(UINT &msg, WPARAM key, LPARAM &data) {
+    if (handleEnter(msg, key, data))
+        return true;
+    if (key != VK_RETURN || msg < WM_KEYFIRST || msg > WM_KEYLAST || submitting)
+        return false;
+    if (forwardedAltEnter)
+        forwardReturn(msg, data, {});
+    else if (msg == WM_SYSKEYDOWN && (data & (1L << 29))) {
+        auto f = current();
+        if (f && f->mode && !(f->flags & 16))
+            forwardReturn(msg, data, active(f->flags));
+    }
+    return false;
 }
 // Observe the game UI thread before an input owner handles the queued
 // keystroke. A consumed Enter must not be dispatched a second time.
@@ -638,7 +677,7 @@ LRESULT CALLBACK menuMessages(int code, WPARAM action, LPARAM data) {
             consumeEscape(msg->message, msg->wParam, msg->lParam)) {
             msg->message = WM_NULL;
         } else if (msg->hwnd == attached && msg->wParam == VK_RETURN && msg->message >= WM_KEYFIRST &&
-            msg->message <= WM_KEYLAST && handleEnter(msg->message, msg->wParam, msg->lParam)) {
+            msg->message <= WM_KEYLAST && filterReturn(msg->message, msg->wParam, msg->lParam)) {
             if (inputBase)
                 chat_event(1024);
             msg->message = WM_NULL;
@@ -675,9 +714,11 @@ bool arrowDown = false;
 ULONGLONG arrowDraft = 0;
 unsigned editClicks = 0;
 extern "C" bool onlineKeyboard(UINT, WPARAM);
-bool consumeChatMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM data) {
-    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY)
+bool consumeChatMessage(HWND hwnd, UINT &msg, WPARAM key, LPARAM &data) {
+    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY) {
         escapeHeld = false;
+        forwardedAltEnter = false;
+    }
     if (consumeEscape(msg, key, data))
         return true;
     if (settingsVisible.load() && onlineKeyboard(msg, key))
@@ -725,7 +766,7 @@ bool consumeChatMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM data) {
         scrollDelta.fetch_add(GET_WHEEL_DELTA_WPARAM(key));
         return true;
     }
-    return handleEnter(msg, key, data);
+    return filterReturn(msg, key, data);
 }
 LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR id, DWORD_PTR) {
     if (msg == WM_NCDESTROY)

@@ -174,8 +174,23 @@ int checkRoom(const Frame &frame) {
         draft.translated = testedTranslation;
     };
     prepare(source);
-    dispatchRoom(&enabled, field, 0, true);
-    if (roomSends != 2 || roomRoute != 0 || roomSent != source)
+    UINT key = WM_SYSKEYDOWN;
+    LPARAM bits = (1L << 29) | 1;
+    forwardReturn(key, bits, {});
+    if (key != WM_SYSKEYDOWN || forwardedAltEnter)
+        return -__LINE__;
+    forwardReturn(key, bits, field);
+    if (key != WM_KEYDOWN || bits != 1 || !forwardedAltEnter ||
+        filterReturn(key, VK_RETURN, bits))
+        return -__LINE__;
+    dispatchRoom(&enabled, field, 0, originalRequested());
+    key = WM_SYSKEYDOWN;
+    bits = (1L << 30) | (1L << 29) | 1;
+    if (!filterReturn(key, VK_RETURN, bits))
+        return -__LINE__;
+    key = WM_SYSKEYUP;
+    if (filterReturn(key, VK_RETURN, bits) || key != WM_KEYUP || forwardedAltEnter ||
+        roomSends != 2 || roomRoute != 0 || roomSent != source)
         return -__LINE__;
     prepare("Edited text 42");
     beginEdit();
@@ -317,10 +332,11 @@ extern "C" int st_check_editor() {
             draft.source = field.value();
             draft.translated = "Где аэропорт?";
             int before = calls;
-            if (!routeKey(russian, field, WM_KEYDOWN, 0, alt) ||
-                !routeKey(russian, field, WM_KEYDOWN, 1L << 30, alt) ||
-                !routeKey(russian, field, WM_CHAR, 0, alt) ||
-                !routeKey(russian, field, WM_KEYUP, 0, alt) ||
+            const UINT down = alt ? WM_SYSKEYDOWN : WM_KEYDOWN;
+            if (!routeKey(russian, field, down, 0, alt) ||
+                !routeKey(russian, field, down, 1L << 30, alt) ||
+                !routeKey(russian, field, alt ? WM_SYSCHAR : WM_CHAR, 0, alt) ||
+                !routeKey(russian, field, alt ? WM_SYSKEYUP : WM_KEYUP, 0, alt) ||
                 calls != before + 1 || enterHandled || submitting ||
                 captured != (alt ? field.value() : std::string("\xC3\xE4\xE5 \xE0\xFD\xF0\xEE\xEF\xEE\xF0\xF2?")))
                 return -__LINE__;
