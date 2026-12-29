@@ -139,8 +139,7 @@ fn verify_clients() {
         .canonicalize()
         .expect("Set SAMP_CLIENTS to a folder containing R1/R2/R3/R4/R5/DL subdirectories");
     let mut images = Vec::new();
-    let mut entry_points = Vec::new();
-    let mut signatures = String::from("const METHODS: [&[(usize, u8)]; 20] = [");
+    let mut signatures = String::from("const SITES: [&[(usize, u8)]; 26] = [");
     for p in &profiles::PROFILES {
         let path = dir.join(p.id).join("samp.dll");
         println!("cargo:rerun-if-changed={}", path.display());
@@ -154,7 +153,6 @@ fn verify_clients() {
         );
         let u32at = |n: usize| u32::from_le_bytes(bytes[n..n + 4].try_into().unwrap()) as usize;
         let pe = u32at(60);
-        entry_points.push(u32at(pe + 40));
         let mut code = Vec::new();
         let mut data = Vec::new();
         for n in 0..(u32at(pe + 4) >> 16) {
@@ -193,12 +191,25 @@ fn verify_clients() {
     }
     // Derive a common masked signature from the independently pinned
     // fixture layouts. Keep only bytes shared by all clients. Never guess at runtime.
-    for index in 0..20 {
+    let site = |p: &profiles::Profile, index: usize| {
+        let s = p.screen;
+        match index {
+            0..20 => p.methods[index],
+            20 => s.pool,
+            21 => s.menu,
+            22 => s.lookup,
+            23 => s.lookup_call,
+            24 => s.args,
+            25 => p.dxut.0,
+            _ => unreachable!(),
+        }
+    };
+    for index in 0..26 {
         let entries: Vec<_> = images
             .iter()
             .zip(&profiles::PROFILES)
             .map(|(sections, p)| {
-                let addr = p.methods[index];
+                let addr = site(p, index);
                 sections
                     .iter()
                     .find_map(|(start, b)| {
@@ -209,15 +220,22 @@ fn verify_clients() {
             })
             .collect();
         let mask: Vec<_> = (0..96)
+            // Relative targets and HUD storage are verified separately.
+            .filter(|&i| !matches!((index, i), (20, 34..=37) | (23, 1..=4) | (24, 8..=11)))
             .filter(|&i| entries.iter().all(|e| e[i] == entries[0][i]))
             .collect();
         let pattern: Vec<_> = mask.iter().map(|&i|(i,entries[0][i])).collect();
         signatures.push_str(&format!("&{pattern:?},"));
         assert!(mask.len() >= 32, "Insufficient common signature at {index}");
+        assert_eq!(mask[0], 0);
+        // Two DXUT wrappers share a prologue. Resolve their GetFont call at runtime.
+        if index == 25 {
+            continue;
+        }
         for (sections, p) in images.iter().zip(&profiles::PROFILES) {
             let mut found = Vec::new();
             for (start, bytes) in sections {
-                for (offset, block) in bytes.windows(96).enumerate().step_by(16) {
+                for (offset, block) in bytes.windows(96).enumerate() {
                     if block[mask[0]] == entries[0][mask[0]]
                         && mask.iter().all(|&i| block[i] == entries[0][i])
                     {
@@ -227,12 +245,12 @@ fn verify_clients() {
             }
             assert_eq!(
                 found,
-                [p.methods[index]],
+                [site(p, index)],
                 "{} signature {index} is missing, ambiguous or moved",
                 p.id
             );
         }
     }
-    signatures.push_str(&format!("];\nconst ENTRY_POINTS: [usize; {}] = {entry_points:?};", entry_points.len()));
+    signatures.push_str("];");
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("interfaces.rs"),signatures).unwrap();
 }

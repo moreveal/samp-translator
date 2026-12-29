@@ -290,7 +290,19 @@ fn client_layout() {
             let module = LoadLibraryExW(w.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
             assert!(!module.is_null());
             check_material_sites(module, profile.id);
-            let detected = Client::open(std::path::Path::new(&path)).unwrap().profile;
+            let detected = Client::select([null_mut(), module]).unwrap().unwrap().1.profile;
+            if profile.id == "DL" {
+                let renamed = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../target/renamed-client-fixture.dll");
+                std::fs::copy(&path, &renamed).unwrap();
+                let name: Vec<_> = renamed.as_os_str().encode_wide().chain([0]).collect();
+                let other = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
+                assert!(!other.is_null() && other != module);
+                assert_eq!(Client::select([other]).unwrap().unwrap().1.profile.id, profile.id);
+                assert!(Client::select([module, other]).is_err());
+                FreeLibrary(other);
+                std::fs::remove_file(renamed).unwrap();
+            }
             assert_eq!(detected.id, profile.id);
             assert_eq!(detected.methods, profile.methods, "{}", profile.id);
             let profile = &detected;

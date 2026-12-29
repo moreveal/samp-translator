@@ -109,27 +109,23 @@ fn run() -> Option<()> {
             return None;
         }
         service::prepare_launcher();
-        let mut module = null_mut();
-        for _ in 0..600 {
-            module = GetModuleHandleW(w!("samp.dll"));
-            if !module.is_null() {
-                break;
+        let (module, source) = match Client::find() {
+            Ok(Some(found)) => found,
+            result => {
+                let reason = result.err().unwrap_or("No compatible client data layout and frame callbacks within 120s.");
+                let _ = std::fs::write(cache_root()?.join("status.txt"), reason);
+                return None;
             }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        if module.is_null() {
+        };
+        // Keep the selected module resident while its callbacks are active.
+        let mut held = null_mut();
+        if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, module.cast(), &mut held) == 0
+            || held != module
+        {
             return None;
         }
         let root = cache_root()?;
         service::init_player_models();
-        let Some(source) = Client::open(&module_path(module)?) else {
-            let _ = std::fs::write(
-                root.join("status.txt"),
-                "Cannot identify a compatible SA-MP chat layout. Check that the client exposes the chat and frame interfaces.",
-            );
-            return None;
-        };
-
         for _ in 0..600 {
             if source.rows(0).is_some() {
                 if !native::install(module, &root, &source.profile) {

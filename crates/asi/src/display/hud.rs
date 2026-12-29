@@ -286,6 +286,9 @@ fn source_slot(base: usize, p: crate::profiles::Screen) -> Option<usize> {
 }
 
 pub unsafe fn install(base: usize, p: crate::profiles::Screen) -> &'static str {
+    if p.show == 0 || p.args == 0 {
+        return "GameText unavailable: missing or ambiguous display callback\n";
+    }
     let Some(slot) = source_slot(base, p) else {
         return "GameText unavailable: display ABI mismatch\n";
     };

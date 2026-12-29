@@ -486,6 +486,9 @@ fn obscured(at: usize) -> bool {
 // Both actual callback sites must remain intact. Draw-time ownership also
 // requires exact pointer equality with an occupied slot's scratch buffer.
 fn layout(base: usize, p: crate::profiles::Screen) -> Result<bool, &'static str> {
+    if p.pool == 0 || p.draw < 0x2e0 || p.print == 0 {
+        return Err("TextDraw unavailable: missing or ambiguous draw path\n");
+    }
     let (pool, draw, print) = (base + p.pool, base + p.draw, base + p.print);
     if !matches(pool, &[0xa1])
         || !matches(

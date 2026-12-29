@@ -91,6 +91,8 @@ struct Field {
             return false;
         if (!inputBase)
             return fixtureSet && fixtureSet(edit, str);
+        if (!api.setWide || !api.caret)
+            return false;
         wchar_t text[1025]{};
         int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str.c_str(), -1, text, 1025);
         if (count < 2)
@@ -1116,7 +1118,7 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
             get<int>(geometry, 16),
             draft.started,
             field.dialog,
-            !field.hosted() || (room::event && room::set),
+            field.hosted() ? (room::event && room::set) : (api.focus && api.setWide && api.caret),
             !field.hosted() || (room::submit && room::assign)};
 }
 static void beginEdit() {
@@ -1153,6 +1155,8 @@ void editDraft() {
         return;
     }
     // A click below DXUT can move focus away from the native editor.
+    if (!api.focus || !api.setWide || !api.caret)
+        return;
     reinterpret_cast<void(__stdcall *)(void *)>(inputBase + api.focus)(draft.field.edit);
     if (draft.field.set(draft.translated)) {
         beginEdit();

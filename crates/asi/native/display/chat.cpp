@@ -310,7 +310,7 @@ static int __cdecl finishChat(void *chat, int busy) {
         setCursor(g, 0);
         setCursor(g, 2);
     }
-    if (open && focused && g && !mode && !ownsCursor) {
+    if (open && focused && g && api.setCursor && !mode && !ownsCursor) {
         setCursor(g, 2);
         ownsCursor = true;
         cursorOwner = g;

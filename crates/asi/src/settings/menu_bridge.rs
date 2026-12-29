@@ -127,6 +127,9 @@ unsafe extern "thiscall" fn lookup<const LINE: usize>(
 }
 
 fn layout(base: usize, p: crate::profiles::Screen) -> Result<(), &'static str> {
+    if p.menu < 0xd0 || p.lookup < 102 || p.lookup_call == 0 {
+        return Err("Classic menu unavailable: missing or ambiguous menu callback\n");
+    }
     use crate::compat::{calls, matches};
     let call = |site, target| calls(base + site, base + target);
     // Show and Hide operate on the CMenu itself, not the pool's ID argument.

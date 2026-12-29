@@ -230,6 +230,9 @@ fn plan(mut ok: [bool; 13], dxut_available: bool) -> Result<([bool; 13], u32), &
 // CDXUTDialog::DrawText and its GetFont call, checked independently of small text.
 unsafe fn dxut(module: HMODULE, profile: &Profile) -> Option<*mut c_void> {
     let (offset, distance) = profile.dxut;
+    if offset == 0 {
+        return None;
+    }
     unsafe {
         let entry = module.cast::<u8>().add(offset);
         let code = crate::client::copy::<0x34c>(entry as usize)?;
@@ -319,6 +322,9 @@ fn callbacks(profile: &Profile) -> [usize; 13] {
 unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Result<u32, String> {
     unsafe {
         st_profile(profile.methods.as_ptr(), profile.globals.as_ptr());
+        if profile.methods[11] == 0 {
+            *log += "Cursor control unavailable. Use the client's own cursor for settings.\n";
+        }
         let callbacks = callbacks(profile);
         let addresses = callbacks.map(|rva| (module as usize + rva) as *mut c_void);
         let mut originals = [null_mut(); 13];

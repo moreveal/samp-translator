@@ -1,10 +1,9 @@
-use std::path::Path;
 use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::{
-    Diagnostics::Debug::ReadProcessMemory, LibraryLoader::GetModuleHandleW,
+    Diagnostics::Debug::ReadProcessMemory, ProcessStatus::K32EnumProcessModules,
     Threading::GetCurrentProcess,
 };
-use windows_sys::core::w;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -89,24 +88,83 @@ fn parse(b: &[u8]) -> Vec<Row> {
         })
         .collect()
 }
-impl Client {
-    pub fn open(path: &Path) -> Option<Self> {
-        let base = unsafe { GetModuleHandleW(w!("samp.dll")) } as usize;
-        if base == 0 {
+fn modules() -> Option<Vec<HMODULE>> {
+    let mut list = vec![null_mut(); 256];
+    loop {
+        let mut needed = 0;
+        let capacity = std::mem::size_of_val(list.as_slice()) as u32;
+        if unsafe {
+            K32EnumProcessModules(
+                GetCurrentProcess(),
+                list.as_mut_ptr(),
+                capacity,
+                &mut needed,
+            )
+        } == 0
+        {
             return None;
         }
+        let count = needed as usize / size_of::<HMODULE>();
+        list.resize(count, null_mut());
+        if needed <= capacity {
+            return Some(list);
+        }
+    }
+}
+
+impl Client {
+    fn open(module: HMODULE) -> Option<Self> {
+        let base = module as usize;
+        let header = copy::<4096>(base)?;
+        if !crate::interfaces::candidate(&header) {
+            return None;
+        }
+        let path = crate::module_path(module)?;
         let p = crate::interfaces::identify(&std::fs::read(path).ok()?)?;
         Some(Self {
             chat_slot: base.checked_add(p.globals[0])?,
             profile: p,
         })
     }
+
+    pub(crate) fn select(
+        list: impl IntoIterator<Item = HMODULE>,
+    ) -> Result<Option<(HMODULE, Self)>, &'static str> {
+        let mut found = None;
+        for module in list {
+            if let Some(client) = Self::open(module) {
+                if found.is_some() {
+                    return Err("Multiple compatible client modules. No callbacks installed.");
+                }
+                found = Some((module, client));
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn find() -> Result<Option<(HMODULE, Self)>, &'static str> {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..600 {
+            if let Some(list) = modules() {
+                seen.retain(|module| list.contains(module));
+                let found = Self::select(list.into_iter().filter(|module| seen.insert(*module)))?;
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        Ok(None)
+    }
 }
 impl ChatSource for Client {
     fn connection(&self) -> Option<(usize, std::net::SocketAddr)> {
         // SAMP-API CNetGame. Read only the address and port, never the display name.
         let (global, offset) = self.profile.net;
-        let slot = self.chat_slot.checked_sub(self.profile.globals[0])?.checked_add(global)?;
+        let slot = self
+            .chat_slot
+            .checked_sub(self.profile.globals[0])?
+            .checked_add(global)?;
         let ptr = number(&copy::<4>(slot)?) as usize;
         if ptr < 65536 {
             return None;
@@ -135,7 +193,9 @@ impl ChatSource for Client {
         }
         let start = ptr.checked_add(START)?;
         let bytes = copy::<{ KEEP * SIZE }>(start)?;
-        if bytes != copy::<{ KEEP * SIZE }>(start)? || ptr != number(&copy::<4>(self.chat_slot)?) as usize {
+        if bytes != copy::<{ KEEP * SIZE }>(start)?
+            || ptr != number(&copy::<4>(self.chat_slot)?) as usize
+        {
             return None;
         }
         Some(parse(&bytes))

@@ -1,5 +1,5 @@
 // Method and global indices correspond to native/client.h.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Screen {
     pub pool: usize,
     pub draw: usize,
