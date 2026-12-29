@@ -19,7 +19,9 @@ or translate offline on your CPU.
 
 ## Online and API
 
-**Already have an API you like?** Choose **OpenAI Compatible** and enter your server URL and model. Providers beyond the ones below can work too. The endpoint needs to accept non-streaming OpenAI Chat Completions requests and return a supported response format. Online translation requires no model download.
+**For chat and roleplay, we recommend a language model (LLM) that can use chat history.** If you already have an OpenAI API key, choose **OpenAI**, paste the key and select a model. Choose **OpenAI Compatible** for another compatible endpoint. You can also run your own model with **Ollama** or **LM Studio**.
+
+**Firefox Translations on CPU** is the built-in machine translator. Once you download the language pack, it works offline without a key or per-request fees. It translates each message without chat history.
 
 <div align="center">
 <table>
@@ -48,10 +50,12 @@ or translate offline on your CPU.
 
 ### Connect your own API
 
-1. Press **Ctrl + Alt + T** and open **Translation mode → Add service**. For online-only use, set up your service before enabling translation.
+1. Press **Ctrl + Alt + T** and open **Translation mode → + Add service**. For online-only use, set up your service before enabling translation.
 2. Pick a preset or **OpenAI Compatible**. For a custom server, enter the base URL, such as `https://api.example.com/v1`. The plugin appends `/chat/completions` for you.
-3. Enter a key if required. Pick a model from the list or type its ID. Click **Test translation**, then **Save connection**.
-4. Choose the connection for incoming messages, outgoing text or both.
+3. Enter a key if required. Pick a model from the list or type its ID. Click **Test translation**, then **Add connection**.
+4. Return to the main menu. Click the gear beside the item you want to translate and choose the saved connection. Changes apply immediately.
+
+<p align="center"><img src="docs/connections.png" width="600" alt="Saved connections with copy and remove buttons"></p>
 
 <details>
 <summary><strong>Connection screen, local server URLs and model checks</strong></summary>
@@ -79,12 +83,31 @@ Remote endpoints require HTTPS. The refresh icon checks whether the server respo
 
 | Mode | When to use it | What you need |
 | --- | --- | --- |
-| **Online · API** | You already have a favorite model or translation service | A service connection. Some providers require a key |
-| **CPU · Firefox Translations** | You want to translate offline after setup | About 31 MiB for RU → EN. Replies may need a second language pack |
+| **LLM · Chat Completions** | Slang and earlier messages matter | An API key or your own model server |
+| **Machine translation service** | You already use a service such as DeepL | A service connection. No chat history is sent |
+| **CPU · Firefox Translations** | You want offline translation without chat history | About 31 MiB for RU → EN. Replies may need a second language pack |
+
+### How context changes the meaning
+
+In our [CPU test](bench/chat_context.py), Firefox translated “I'm down” as **Я упал** (“I fell”). Try these two exchanges with your model. The last column shows the intended meaning. Actual results vary by model.
+
+| Previous message | Your reply | Translation that fits |
+| --- | --- | --- |
+| Want to join the race? | I'm down | Я за. (Count me in.) |
+| You took a hit. Are you still standing? | I'm down | Я на земле. (I'm on the ground.) |
+
+<details>
+<summary><strong>Why we leave the GPU model up to you</strong></summary>
+
+On [60 Russian game messages translated into English](bench/GPU.md), Firefox conveyed the meaning in 46 cases and MADLAD-400 3B in 51. Those five extra successes came with 2,823 MiB of weights versus 31 MiB for Firefox. MADLAD used about 2.85 GiB of additional video memory on an RTX 5070. The other three GPU models scored below Firefox.
+
+For example, Firefox read «команда» as **team** in a message about an unknown command. MADLAD got **command** right. Firefox did better when an engine stalled. We kept the lightweight built-in translator and let players connect their preferred model. This test did not cover hosted APIs. [CPU results](bench/RESULTS.md) · [CPU context experiment](bench/context-test.md)
+
+</details>
 
 Chat Completions services can receive a dialog in one request, including its title, buttons and list rows outside the visible area. Fields appear as their translations arrive. New chat takes priority and can start an extra request while older messages are still translating.
 
-For incoming chat, outgoing chat and dialog replies, Chat Completions models can receive up to six recent chat lines, including any separate chat prefixes. The outgoing model can receive this history even if you translate incoming chat locally, use a different service or leave it untranslated. Dialog translations can include titles and column headings. This context can increase input costs.
+For incoming chat, outgoing chat and dialog replies, Chat Completions models can receive up to six recent original chat lines with any separate prefixes. The line being translated is excluded from that history. The outgoing model can receive history even if you translate incoming chat locally, use a different service or leave it untranslated. Dialog translations can include titles and column headings. This context can increase input costs.
 
 With a Chat Completions service, the plugin keeps successful translations and retries only missing or invalid fragments. If the service limits requests, queued messages wait until the pause ends. Retries may count toward your API usage.
 

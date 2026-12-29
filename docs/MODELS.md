@@ -1,6 +1,6 @@
 # Translation models
 
-Firefox Translations runs on the CPU. Select **On this PC** in **Translation mode** or beside any translation switch. The first use of a direction downloads its language packs. Directions without English use two packs and translate through English.
+Firefox Translations runs on the CPU. Click the gear beside a translation switch and select **On CPU**. The first use of a direction downloads its language packs. Directions without English use two packs and translate through English.
 
 The language pickers include Chinese, Arabic and Hebrew. Firefox uses Simplified Chinese and separate English input and Chinese output vocabularies. Serbian translations use Latin script. The menu language stays independent.
 

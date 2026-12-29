@@ -245,20 +245,25 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 
 // The fixture runs synchronously on the session thread. Restore settings
 // and discard the queued reachability check before polling resumes.
-pub fn preview_connections(render: impl FnOnce() -> i32) -> i32 {
+pub fn preview_connections(local_only: bool, render: impl FnOnce() -> i32) -> i32 {
     let old = {
         let mut state = STATE.lock().unwrap();
         let old = std::mem::take(&mut *state);
-        state.settings.profiles[2].key = "fixture-key".into();
-        state.settings.profiles[2].model = "model-a".into();
-        state.settings.saved.push(2);
-        state.settings.input = 2;
+        if !local_only {
+            state.settings.profiles[2].key = "fixture-key".into();
+            state.settings.profiles[2].model = "model-a".into();
+            state.settings.saved.push(2);
+            state.settings.input = 2;
+        }
         old
     };
     let result = render();
     let shown = std::mem::replace(&mut *STATE.lock().unwrap(), old);
     let cfg = shown.settings;
-    if cfg.saved != [2, 17] || cfg.input != 2 || cfg.profiles[2].model != "model-a"
+    if local_only {
+        return if cfg.saved.is_empty() && !shown.dirty { result } else { -57 };
+    }
+    if cfg.saved != [2, 17] || cfg.input != 2 || cfg.output != 0 || cfg.profiles[2].model != "model-a"
         || cfg.profiles[17].model != "model-b" || cfg.profiles[17].key != "fixture-key"
     {
         return -41;

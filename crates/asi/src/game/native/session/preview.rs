@@ -169,6 +169,7 @@ pub(super) fn check_preview(
         (38, "yandex-free.bmp"),
         (39, "yandex-cloud.bmp"),
         (40, "openai.bmp"),
+        (57, "connections-local.bmp"),
         (41, "connections.bmp"),
         (46, "path-settings.bmp"),
         (50, "materials.bmp"),
@@ -181,7 +182,7 @@ pub(super) fn check_preview(
             .collect();
         let render = || unsafe { st_demo(hwnd, id, path.as_ptr()) };
         let result = match id {
-            41 => crate::online::preview_connections(render),
+            41 | 57 => crate::online::preview_connections(id == 57, render),
             46 => crate::online::preview_path(render),
             _ => render(),
         };

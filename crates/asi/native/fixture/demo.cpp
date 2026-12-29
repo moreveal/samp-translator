@@ -184,7 +184,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     const bool locale = check >= 47 && check <= 49;
     const bool menuInput = check == 7 || check == 11 || check == 13 || check == 16 || check == 36 || check == 47;
     const bool switches = check == 53 || check == 54;
-    const int passes = check == 54 ? 22 : check == 40 ? 40 : check == 41 ? 18 : check == 46 ? 21 :
+    const int passes = check == 54 ? 22 : check == 40 ? 40 : check == 41 ? 24 : check == 46 ? 21 :
                        (tip || check == 53) ? 9 : menuInput ? 14 : check ? 3 : 1;
     for (int pass = 0; pass < passes; ++pass) {
         if (check == 2 && pass > 0) {

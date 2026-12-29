@@ -4,11 +4,11 @@ Open **Ctrl + Alt + T → Translation mode**. To avoid a local download, choose 
 
 The connection hub shows Firefox Translations and saved API connections. Provider and model names remain the same in every UI language.
 
-1. Choose **On this PC** to use Firefox Translations offline.
-2. Click **Add**, choose a provider, enter its key and model when required, then click **Add connection**. YandexFree needs neither. To use a second model, click the overlapping squares beside a saved connection, change the model and click **Add connection**. The copy keeps the key and settings. Going back before saving discards the copy. Clicking the connection name edits the existing connection.
-3. Choose Incoming and Outgoing defaults in Connections. In the main menu, click the gear beside any translation switch. Choose **Default** to follow the corresponding direction, **On this PC** to pin local translation or a saved connection. Hover over a gear to see the effective translator. Changes apply immediately and leave the switch alone.
+1. New installations use **On CPU** for offline translation without chat history.
+2. Click **+ Add service** (or **+ Add** above the list), choose a provider, enter its key and model when required, then click **Add connection**. YandexFree needs neither. To use a second model, click the overlapping squares beside a saved connection, change the model and click **Add connection**. The copy keeps the key and settings. Going back before saving discards the copy. Clicking the connection name edits the existing connection.
+3. Return to the main menu and click the gear beside a translation switch. Choose **On CPU** or a saved connection. Hover over the gear to see the current translator. Changes apply immediately and leave the switch alone.
 4. **Local fallback** starts enabled for all nine paths in new profiles. Existing choices are preserved. Turn it off for individual paths in the same popup. Without a usable fallback the original remains visible and the draft stays unsent.
-5. **Object text** follows the incoming default unless you choose another translator. It starts off. Turning it on with an online service sends visible object material text to that service. The existing **3D labels** switch is independent.
+5. Choose the translator for **Object text** with its own gear. It starts off. Turning it on with an online service sends visible object material text to that service. The existing **3D labels** switch is independent.
 6. The refresh icon performs a keyless HEAD request against the server root. Any HTTP response establishes reachability, including an authorization error. It sends no player text and does not check model access. The model arrow requests a fresh catalog with the configured credential, regardless of the ID in the field. **Test translation** sends a separate request that may incur a charge.
 
 The original 1.9 request parameters were tested against Yandex in both directions. The language endpoint and production worker also succeeded from the development machine. Other networks and long-term availability remain unverified.

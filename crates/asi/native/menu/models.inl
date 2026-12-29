@@ -17,9 +17,16 @@ constexpr float sideGap = 8;
 constexpr float sideWidth() { return 480.f; }
 bool compactPanel() { return ImGui::GetIO().DisplaySize.x < 952.f; }
 const char *profileLabel() {
-    online_stats(provider, net);
-    return net[7] || net[8] ? tr("Онлайн", "Online", "Онлайн", "在线")
-                            : tr("На процессоре", "On CPU", "На процесорі", "CPU");
+    online_hub(&hub, false);
+    bool cpu = false, api = false;
+    for (unsigned i = 0; i < 9; ++i) {
+        unsigned slot = hub.path[i] == ~0u ? hub.defaultFor(i) : hub.path[i];
+        if (slot) api = true;
+        else cpu = true;
+    }
+    if (!api)
+        return providerName(0);
+    return cpu ? "CPU + API" : tr("Подключения", "Connections", "Підключення", "连接");
 }
 void selectionMark(ImDrawList *draw, ImVec2 at) {
     draw->AddCircleFilled(at, 8, IM_COL32(143, 89, 240, 255), 24);
@@ -31,6 +38,8 @@ void modelPanel() {
     auto size = GetIO().DisplaySize;
     float width = compactPanel() ? std::min(size.x - 12, sideWidth()) : sideWidth();
     float cx = compactPanel() ? size.x * .5f : size.x * .5f + (448.f + sideGap) * .5f;
+    if (hubPanel)
+        entryCount = online_entries(entries, 49);
     float height = onlineHeight();
     float center =
         std::clamp(size.y * .5f + menuOffset.y, height * .5f, std::max(height * .5f, size.y - height * .5f));

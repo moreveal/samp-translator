@@ -12,7 +12,7 @@ extern "C" unsigned online_kind(unsigned);
 const char *providerName(unsigned i) {
     if (i >= 17)
         i = online_kind(i);
-    static const char *names[] = {"Local",
+    static const char *names[] = {nullptr,
                                   "Yandex Cloud",
                                   "OpenAI",
                                   "DeepSeek",
@@ -27,9 +27,9 @@ const char *providerName(unsigned i) {
                                   "DeepL Pro",
                                   "Google Translate",
                                   "LibreTranslate",
-                                  "Firefox CPU",
+                                  nullptr,
                                   "YandexFree"};
-    return names[i];
+    return names[i] ? names[i] : tr("На CPU", "On CPU", "На CPU", "使用 CPU");
 }
 const char *netStatus(unsigned i) {
     switch (i) {
@@ -95,9 +95,12 @@ HubEntry entries[49]{};
 size_t entryCount = 0;
 bool languageModel(unsigned kind) { return kind >= 2 && kind <= 10; }
 bool customServer(unsigned kind) { return kind == 7 || kind == 10 || kind == 14; }
+float connectionListHeight() {
+    return 40.f * float(std::min<size_t>(entryCount, 4)) - 4;
+}
 float onlineHeight() {
     if (hubPanel)
-        return entryCount ? 364.f : 340.f;
+        return entryCount ? 254.f + connectionListHeight() : 249.f;
     unsigned kind = online_kind(provider);
     int fields = int(customServer(kind)) + int(kind != 16) + int(kind <= 10);
     return 246.f + fields * 64.f + (languageModel(kind) ? 106.f : kind == 16 ? 34.f : 0.f);
@@ -105,7 +108,7 @@ float onlineHeight() {
 const char *connectionName(unsigned slot) {
     static char labels[49][640];
     if (!slot)
-        return tr("На компьютере", "On this PC", "На комп’ютері", "在本机");
+        return providerName(0);
     for (size_t i = 0; i < entryCount; ++i)
         if (entries[i].slot == slot) {
             snprintf(labels[slot], sizeof labels[slot], "%s%s%s", providerName(slot),
@@ -173,15 +176,12 @@ void pathSettings(const char *title, unsigned index) {
         TextColored(accent, "%s", title);
         const float width = GetContentRegionAvail().x;
         constexpr float row = 32, gap = 3;
-        const float visible = float(std::min<size_t>(entryCount + 2, 5));
+        const float visible = float(std::min<size_t>(entryCount + 1, 5));
         BeginChild("##translators", {width, visible * (row + gap) - gap}, false, ImGuiWindowFlags_NoBackground);
         PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, gap});
-        char inheritedName[768];
-        snprintf(inheritedName, sizeof inheritedName, "%s · %s",
-                 tr("По умолчанию", "Default", "Типово", "默认"), connectionName(inherited));
-        for (size_t i = 0; i < entryCount + 2; ++i) {
-            const unsigned slot = i == 0 ? ~0u : i == 1 ? 0 : entries[i - 2].slot;
-            const char *text = i == 0 ? inheritedName : connectionName(slot);
+        for (size_t i = 0; i <= entryCount; ++i) {
+            const unsigned slot = i ? entries[i - 1].slot : 0;
+            const char *text = connectionName(slot);
             PushID(int(slot));
             if (InvisibleButton("##option", {GetContentRegionAvail().x, row}))
                 value = slot;
@@ -190,7 +190,7 @@ void pathSettings(const char *title, unsigned index) {
             if (pathPreview && slot == 16)
                 servicePoint = {p.x + 30, center};
             auto list = GetWindowDrawList();
-            const bool chosen = value == slot;
+            const bool chosen = (value == ~0u ? inherited : value) == slot;
             if (chosen || IsItemHovered())
                 list->AddRectFilled(p, end,
                     chosen ? IM_COL32(70, 47, 107, 255) : IM_COL32(49, 39, 68, 255), 7);
@@ -237,9 +237,8 @@ void onlineSettings(float w) {
     using namespace ImGui;
     auto d = GetWindowDrawList();
     auto origin = GetWindowPos();
-    float offsetY = 0;
-    auto pt = [&](float x, float y) { return ImVec2(origin.x + 15 + x, origin.y + y + offsetY); };
-    auto at = [&](float x, float y) { SetCursorPos({15 + x, y + offsetY}); };
+    auto pt = [&](float x, float y) { return ImVec2(origin.x + 15 + x, origin.y + y); };
+    auto at = [&](float x, float y) { SetCursorPos({15 + x, y}); };
     auto soft = GetColorU32(muted);
     constexpr auto violet = IM_COL32(194, 164, 255, 255);
     auto label = [&](float y, const char *s) { d->AddText(pt(0, y), soft, s); };
@@ -256,10 +255,6 @@ void onlineSettings(float w) {
         d->AddText(pt(x + (width - size.x) * .5f, y + (height - size.y) * .5f),
                    primary || hover ? IM_COL32_WHITE : IM_COL32(222, 206, 255, 255), text);
         return clicked;
-    };
-    auto compactButton = [&](float y, const char *text) {
-        float width = CalcTextSize(text).x + 22;
-        return button(w - width, y - 4, width, 25, text);
     };
     PushStyleVar(ImGuiStyleVar_FramePadding, {12, 7});
     PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, 8});
@@ -311,39 +306,26 @@ void onlineSettings(float w) {
         chevron(pt(w - 15, y + 15));
     };
     if (hubPanel) {
-        online_hub(&hub, false);
-        Hub before = hub;
-        d->AddRectFilled(pt(0, 47), pt(w, 111), IM_COL32(35, 29, 50, 255), 10);
-        cpuIcon(d, pt(24, 79));
-        d->AddText(pt(45, 59), IM_COL32_WHITE, "Firefox Translations · CPU");
-        d->AddText(pt(45, 80), soft,
-                   tr("Машинный перевод без истории чата", "Offline machine translation without chat history",
-                      "Машинний переклад без історії чату", "离线机器翻译，不使用聊天记录"));
-        at(0, 119);
+        d->AddRectFilled(pt(0, 47), pt(w, 107), IM_COL32(35, 29, 50, 255), 10);
+        cpuIcon(d, pt(24, 77));
+        d->AddText(pt(45, 57), IM_COL32_WHITE, providerName(0));
+        d->AddText(pt(45, 78), soft, "Firefox Translations");
+        at(0, 117);
         PushTextWrapPos(15 + w);
         TextColored(muted, "%s",
-                    tr("Для перевода с контекстом подключи языковую модель через API или запусти свою в Ollama либо LM Studio.",
-                       "For chat context, connect a language model via API or run your own with Ollama or LM Studio.",
-                       "Для перекладу з контекстом підключи мовну модель через API або запусти свою в Ollama чи LM Studio.",
-                       "想结合聊天上下文翻译，建议通过 API 接入大语言模型，或用 Ollama、LM Studio 在本机运行模型。"));
+                    tr("На CPU перевод работает без истории чата. Для перевода с контекстом подключи LLM через API, Ollama или LM Studio.",
+                       "CPU translation uses no chat history. For chat context, connect an LLM via API, Ollama or LM Studio.",
+                       "На CPU переклад працює без історії чату. Для перекладу з контекстом підключи LLM через API, Ollama або LM Studio.",
+                       "CPU 翻译不使用聊天记录。如需结合聊天上下文，建议通过 API、Ollama 或 LM Studio 接入大语言模型。"));
         PopTextWrapPos();
-        offsetY = -8;
-        label(178, tr("Онлайн-сервисы", "Online services", "Онлайн-сервіси", "在线服务"));
-        auto add = tr("+ Добавить", "+ Add", "+ Додати", "+ 添加");
-        bool adding = entryCount ? compactButton(178, add)
-                                 : button(0, 205, w, 36, tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс", "+ 添加服务"));
-        if (adding)
-            openConnection(16, true);
-        if (!entryCount) {
-            at(0, 250);
-            PushTextWrapPos(15 + w);
-            TextColored(muted, "%s", tr("Выберите сервис для каждого пункта через шестерёнку.",
-                                        "Use the gear beside each switch to choose a service for that item.",
-                                        "Виберіть сервіс для кожного пункту за допомогою шестерні.", "点击每个开关旁的齿轮，为对应项目选择服务。"));
-            PopTextWrapPos();
-        } else {
-            at(0, 202);
-            BeginChild("##subscriptions", {w, 83}, false, ImGuiWindowFlags_NoBackground);
+        if (entryCount) {
+            label(174, tr("Сервисы", "Services", "Сервіси", "服务"));
+            const char *add = tr("+ Добавить", "+ Add", "+ Додати", "+ 添加");
+            float width = CalcTextSize(add).x + 22;
+            if (button(w - width, 169, width, 27, add))
+                openConnection(16, true);
+            at(0, 204);
+            BeginChild("##subscriptions", {w, connectionListHeight()}, false, ImGuiWindowFlags_NoBackground);
             PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 4});
             const float rowWidth = GetContentRegionAvail().x;
             constexpr float rowHeight = 36, actionWidth = 34, inset = 4;
@@ -401,32 +383,16 @@ void onlineSettings(float w) {
             PopStyleVar();
             EndChild();
         }
-        if (!entryCount)
-            offsetY -= 24;
-        const float col = (w - 16) * .5f;
-        auto select = [&](float x, const char *id, unsigned &value) {
-            at(x, 324);
-            SetNextItemWidth(col);
-            if (BeginCombo(id, connectionName(value), ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightRegular)) {
-                if (Selectable(connectionName(0), value == 0))
-                    value = 0;
-                for (size_t j = 0; j < entryCount; ++j) {
-                    PushID(int(entries[j].slot));
-                    if (Selectable(connectionName(entries[j].slot), value == entries[j].slot))
-                        value = entries[j].slot;
-                    PopID();
-                }
-                EndCombo();
-            }
-            chevron(pt(x + col - 15, 339));
-        };
-        label(302, tr("Входящие · по умолчанию", "Incoming · default", "Вхідні · типово", "接收 · 默认"));
-        d->AddText(pt(col + 16, 302), soft,
-                   tr("Исходящие · по умолчанию", "Outgoing · default", "Вихідні · типово", "发送 · 默认"));
-        select(0, "##incoming", hub.incoming);
-        select(col + 16, "##outgoing", hub.outgoing);
-        if (memcmp(&before, &hub, sizeof hub))
-            online_hub(&hub, true);
+        else if (button(0, 166, w, 34, tr("+ Добавить сервис", "+ Add service", "+ Додати сервіс", "+ 添加服务"), true)) {
+            openConnection(16, true);
+        }
+        at(0, entryCount ? 216 + connectionListHeight() : 213);
+        PushTextWrapPos(15 + w);
+        TextColored(muted, "%s", tr("Выбери переводчик через шестерёнку рядом с нужным пунктом.",
+                                    "Use the gear beside each switch to choose its translator.",
+                                    "Вибери перекладач через шестерню поруч із потрібним пунктом.",
+                                    "点击各开关旁的齿轮选择翻译器。"));
+        PopTextWrapPos();
     } else {
         const unsigned kind = online_kind(provider);
         label(48, tr("Сервис", "Service", "Сервіс", "服务"));

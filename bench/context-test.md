@@ -4,7 +4,7 @@ Keep the experiment out of the release. Both nonzero weights corrected one bank-
 
 ## What ran
 
-The [ignored worker test](../crates/worker/src/context_test.rs) runs entirely in process on the local Windows x64 release test binary. It opens the verified Firefox packages in `target/models` in offline mode. It uses no game messages. The public worker protocol and player settings remain unchanged.
+The [ignored worker test](../crates/worker/src/cpu/context_test.rs) runs entirely in process on the local Windows x64 release test binary. It opens the verified Firefox packages in `target/models` in offline mode. It uses no game messages. The public worker protocol and player settings remain unchanged.
 
 Each of 12 groups has two distinct scopes. The last line is identical across the two scopes, but each has a different preceding line. The group number, scope and turn identify each field. Encoder inputs remain separate. Only the current reply is decoded, with fresh recurrent state. For each current source token, the test finds the nearest encoder vector from its own preceding line by cosine similarity, excluding EOS on both sides. At similarity 0.30 or higher it moves the current vector 10% or 20% toward that neighbor. The current length and token positions stay fixed. No term list, output editing or decoder prefix is used.
 

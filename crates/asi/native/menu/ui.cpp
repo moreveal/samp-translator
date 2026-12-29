@@ -836,7 +836,6 @@ void settings(const Frame &f, bool demo) {
                    GetColorU32(ImGuiCol_Separator));
         Dummy({w, 21});
     };
-    online_hub(&hub, false);
     auto feature = [&](const char *label, unsigned bit, int path, const char *help) {
         const bool available = (f.flags >> 16 & bit) != 0;
         BeginDisabled(!available);
@@ -1700,11 +1699,11 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menuOffset = {};
         locale = 1;
     }
-    if (check >= 37 && check <= 41 && copyTest <= 1) {
+    if ((check >= 37 && check <= 41 && copyTest <= 1) || check == 57) {
         enabled = menu = panel = true;
         menuOffset = {};
         locale = 1;
-        hubPanel = check == 41;
+        hubPanel = check == 41 || check == 57;
         creatingConnection = false;
         provider = check == 38 ? 16 : check == 39 ? 1 : check == 40 ? 2 : 10;
         if (check != 40 || onlineTest == 0)

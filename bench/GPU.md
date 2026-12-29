@@ -15,6 +15,16 @@ Use Windows and Python 3.11 with CTranslate2, SentencePiece, psutil, nvidia-ml-p
 
 TC-Big was retired because the comparison did not justify maintaining another engine. See [translation models](../docs/MODELS.md) for the current player setup.
 
+## Why the plugin leaves GPU model selection to the player
+
+On these 60 lines MADLAD passed five more cases than Firefox. Its weights took about 91 times as much storage and the measured VRAM increase was about 2.85 GiB. Three smaller GPU models scored below Firefox. For example, MADLAD handled the command in row 1 but missed the stalled engine in row 16. The gain on this sample did not justify asking every player to download a particular GPU model and share video memory with the game. A smaller package with repeatable gains across more language pairs and low-end hardware would be worth testing again.
+
+Players can choose a hosted Chat Completions model or serve their own through Ollama or LM Studio. The table covers the listed translation models only. It does not measure the quality of a hosted API, a local chat model or any particular player's configuration.
+
+## Replaying the README examples
+
+With the release worker and the RU → EN, EN → RU and ZH → EN Firefox packs under `target/models`, run `python -X utf8 bench/chat_context.py` from the repository root. The script runs in offline mode and prints the raw worker response before game presentation. The README examples were measured with worker SHA-256 `09e948de945ccf1c1989877a65f7d9fd3a2135713c667c9b732ddd2fa5f64867`. Each example has two possible readings. The contextual translations are suggested readings for a manual check with the player's own model.
+
 ## Outputs
 
 

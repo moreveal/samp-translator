@@ -59,14 +59,29 @@ try {
     foreach ($field in @(@(0,0x4d42),@(2,58),@(10,54),@(14,40),@(18,1),@(22,-1),@(26,0x00200001))) {
         [BitConverter]::GetBytes([int]$field[1]).CopyTo($bmp, $field[0])
     }
-    $names = @('preview','menu','paused','draft','waiting','download','languages','models','setup','active',
-               'encoding','model-error','your-language','menu-original','menu-draft','locale',
-               'online','yandex-free','yandex-cloud','openai','connections','gpu-download','gpu-ready','gpu-unavailable','gpu-help','path-settings',
-               'menu-zh-selected','menu-zh-restored','menu-zh-font-fallback')
+    $names = @('preview','menu','paused','draft','command-draft','command-id','waiting','download','languages',
+               'encoding','your-language','menu-original','menu-draft','locale',
+               'online','yandex-free','yandex-cloud','openai','connections','connections-local','path-settings',
+               'menu-zh-selected','menu-zh-restored','menu-zh-font-fallback','disabled-label','disabled-bubble',
+               'paused-chat','enabled-chat','chat-before','chat-after')
     foreach ($lang in 'uk','ru','en') {
-        foreach ($tip in 'swap','screen','power','model','paused','fallback') { $names += "tip-$lang-$tip" }
+        foreach ($tip in 'swap','screen','power','model','paused') { $names += "tip-$lang-$tip" }
     }
-    foreach ($name in $names) { [IO.File]::WriteAllBytes((Join-Path $directory "$name.bmp"), $bmp) }
+    foreach ($name in $names) {
+        $bmp[54] = [byte]($name -in 'enabled-chat','chat-after')
+        [IO.File]::WriteAllBytes((Join-Path $directory "$name.bmp"), $bmp)
+    }
+    # The first and third material rows must match. Give the other two distinct widths.
+    $signs = [byte[]]::new(54 + 4 * 576 * 364)
+    $bmp.CopyTo($signs, 0)
+    foreach ($field in @(@(2,$signs.Length),@(18,576),@(22,-364))) {
+        [BitConverter]::GetBytes([int]$field[1]).CopyTo($signs, $field[0])
+    }
+    foreach ($row in 0..3) {
+        $start = 54 + 4 * ((24 + 84 * $row) * 576 + 288)
+        for ($x = 0; $x -lt @(64,80,64,96)[$row]; $x++) { $signs[$start + 4 * $x + 2] = 255 }
+    }
+    [IO.File]::WriteAllBytes((Join-Path $directory 'materials.bmp'), $signs)
     Set-Content "$directory/check.txt" 'аэропорт /shop [500$]' -Encoding utf8
     Set-Content "$directory/frame-times-us.txt" (1..100)
     Set-Content -LiteralPath $log -Value $good -Encoding utf8
