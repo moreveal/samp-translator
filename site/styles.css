@@ -86,6 +86,7 @@ h1 { font: 760 clamp(80px,7.85vw,116px)/.99 Manrope,sans-serif; letter-spacing: 
 h1 em { font: 680 .37em/1 Manrope,sans-serif; letter-spacing: -.05em; margin: .33em 0 0 .36em; color: #b794ff }
 .line:last-child { color: #b897ff; font-weight: 665; letter-spacing: -.04em; margin-left: -.015em }
 .hero p { font: 500 clamp(18px,1.46vw,23px)/1.44 Manrope,sans-serif; color: #e0ddea; letter-spacing: -.008em; margin: 24px 0 30px; text-wrap: balance; max-width: min(52%,24em) }
+.hero p strong { display: block; color: var(--ink); font-weight: 760; margin-bottom: 5px }
 
 .metadata { margin-top: 18px; gap: 11px; color: #b2acbd; font-size: 14px }
 .metadata .icon { width: 15px; margin-right: -3px }
@@ -153,8 +154,16 @@ kbd { font: 600 1em Rubik,sans-serif; color: #fff; margin-right: 4px }
 h2 { font: 710 clamp(32px,3vw,46px)/1.13 Manrope,sans-serif; letter-spacing: -.024em; text-wrap: balance }
 .toolbar h2 .icon { color: var(--violet); width: 24px; height: 24px }
 
-.stories, .features, .columns { display: grid; align-items: center; grid-template-columns: 39% 55%; gap: 6%; padding: 82px 0 }
-:is(.stories,.features,.install,.support) p { color: var(--dim); font-size: 17px; line-height: 1.6; margin: 20px 0 0; font-weight: 400 }
+.context, .stories, .features, .columns { display: grid; align-items: center; grid-template-columns: 39% 55%; gap: 6%; padding: 82px 0 }
+:is(.context,.stories,.features,.install,.support) p { color: var(--dim); font-size: 17px; line-height: 1.6; margin: 20px 0 0; font-weight: 400 }
+.context { border-bottom: 1px solid var(--stroke) }
+.context .guide { margin: 18px 0 0; color: var(--violet) }
+.context .guide:hover, footer [aria-current=page] { color: white }
+.exchanges { display: grid; gap: 25px; padding-left: 6%; font-size: clamp(17px,1.42vw,22px) }
+.exchanges > div { padding-left: 20px; border-left: 3px solid var(--purple) }
+.exchanges p { margin: 0 0 6px }
+.exchanges strong { font-weight: 550; color: #c9afff }
+.demo noscript a { color: var(--violet); text-decoration: underline }
 .advantages { display: grid; grid-template-columns: repeat(3,1fr); gap: 5%; border-bottom: 1px solid var(--stroke); padding-block: 51px }
 .advantages > div { display: flex; gap: 17px }
 .advantages > div > .icon { color: var(--violet); width: 30px; height: 30px; stroke-width: 1.65 }
@@ -240,6 +249,7 @@ footer { border-top: 1px solid var(--stroke); color: #b8b2c7; font-size: 15px }
 footer .wrap { gap: clamp(18px,3vw,48px); padding: 32px 0 }
 footer a { gap: 9px }
 footer .brand { margin-right: auto; font-size: 17px; color: white }
+footer .languages { border-top: 1px solid var(--stroke); flex-wrap: wrap; padding-block: 20px 28px; gap: 10px 24px; font-size: 14px }
 
 @media (max-width: 1230px) {
   :root { --wrap: 90% }
@@ -253,7 +263,7 @@ footer .brand { margin-right: auto; font-size: 17px; color: white }
   .toolbar h2 { font-size: 19px }
   .picker { width: 166px; padding-inline: 9px; font-size: 14px; gap: 7px }
   .guide { margin-left: 12px }
-  .stories,.features,.columns { padding-block: 80px; gap: 5%; grid-template-columns: 41% 54% }
+  .context,.stories,.features,.columns { padding-block: 80px; gap: 5%; grid-template-columns: 41% 54% }
   .features { grid-template-columns: 54% 41% }
 }
 @media (max-width: 1060px) {
@@ -302,8 +312,8 @@ footer .brand { margin-right: auto; font-size: 17px; color: white }
   .message[aria-expanded=true] span { text-decoration: underline; text-decoration-color: #bf9aff; text-underline-offset: 3px }
   .messages { min-height: 112px }
   #shortcuts { font-size: 12px }
-  .stories,.features,.columns { display: flex; flex-direction: column; align-items: stretch; gap: 30px; padding: 66px 0 }
-  .stories,.features,.columns { width: min(90%,650px) }
+  .context,.stories,.features,.columns { display: flex; flex-direction: column; align-items: stretch; gap: 30px; padding: 66px 0; width: min(90%,650px) }
+  .exchanges { padding-left: 0 }
   .stories p,.install p,.features p,li { font-size: 16px }
   .guide { display: inline-flex; margin-left: 16px }
   .choices p { margin-left: 0 }
@@ -379,7 +389,7 @@ footer .brand { margin-right: auto; font-size: 17px; color: white }
   header .star .icon:first-child { display: none }
   header .star span { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%) }
   header .star { padding: 0; width: 36px; height: 36px }
-  .stories,.features,.columns { padding-block: 50px; gap: 24px }
+  .context,.stories,.features,.columns { padding-block: 50px; gap: 24px }
   h2 { font-size: clamp(31px,8.5vw,39px) }
   .support .buttons { flex-direction: column; gap: 11px }
   .support .button { width: 100%; max-width: 320px }

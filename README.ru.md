@@ -4,49 +4,73 @@
 
 # SAMP Translator 2.4
 
-**Читай чат на своём языке. Проверяй перевод ответа прямо под строкой ввода.**
+**Лучший переводчик для SA-MP**
 
-Выбирай готовый сервис, подключай свой API с поддержкой OpenAI Chat Completions<br>
-или переводи офлайн на процессоре.
+Читай чат и диалоги на русском. Пока ты пишешь ответ, под строкой ввода виден перевод на язык сервера.
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.4"></a>&nbsp; <a href="#как-начать"><img src="https://img.shields.io/badge/%D0%9A%D0%B0%D0%BA%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Как начать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
+**Офлайн-перевод** работает на твоём ПК. Скачай языковой пакет один раз — ключ API не нужен.<br>
+Чтобы переводчик учитывал историю чата, подключи **OpenAI, DeepSeek, Ollama** или свою модель.
 
-[Онлайн и API](#онлайн-и-api) · [Режимы перевода](#режимы-перевода) · [Управление](#управление) · [Совместимость](#совместимость)
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.4"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/ru.html#demo"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%BF%D1%80%D0%BE%D0%B1%D0%BE%D0%B2%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge" alt="Попробовать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
 
-<img src="docs/chat.webp" alt="Перевод во время набора и оригинал сообщения при наведении" width="960">
+[Как начать](#как-начать) · [Что меняет контекст](#что-меняет-контекст) · [Режимы перевода](#режимы-перевода) · [Свой API](#онлайн-и-api) · [Управление](#управление) · [Совместимость](#совместимость)
+
+<img src="docs/chat.webp" alt="Перевод чата в САМП, черновик ответа под строкой ввода и оригинал сообщения при наведении" width="960">
 
 </div>
+
+## Что меняет контекст
+
+**Пилот и полицейский получили одно и то же сообщение. Как перевести «сажай»?**
+
+| Что было в чате | Твой ответ | Смысл по-английски |
+| --- | --- | --- |
+| Самолёт дымится! Дотянем до аэропорта? | сажай | **Land it.** |
+| Шеф, угонщика отпускаем? | сажай | **Lock him up.** |
+
+В [тесте без истории](bench/chat_context.py) Firefox перевёл «сажай» как «soot» («сажа»). В SAMP Translator модель с поддержкой Chat Completions может получить до **шести последних строк чата** вместе с переводимой репликой. Примеры выше показывают нужный смысл. Точную формулировку выбирает модель.
+
+**Встроенный переводчик распознаёт игровые термины без истории чата.** При переводе между русским и английским небольшая модель сопоставляет оригинал с готовым переводом. Вот два результата [проверки на ПК](docs/CONTEXT.md#game-terms-in-the-readme).
+
+| Оригинал | Firefox Translations | С учётом игрового контекста |
+| --- | --- | --- |
+| i was driving to spawn | Я ехал на нерест | Я ехал на спавн |
+| how much is a truck skin? | Сколько стоит кожа грузовика? | Сколько стоит скин грузовика? |
+
+## Как начать
+
+1. Закрой GTA San Andreas. [Скачай SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip) и убери старые копии плагина.
+2. Положи `SAMPTranslator.asi` рядом с `gta_sa.exe`. Для запуска в Windows нужен ASI-загрузчик. Игра и загрузчик в архив не входят.
+3. Запусти САМП и нажми **Ctrl + Alt + T**. Укажи **Язык сервера** и **Ваш язык**, затем включи перевод вверху меню. Плагин сам определит кодировку и запомнит её для этого сервера.
+
+**По умолчанию выбран офлайн-переводчик Firefox Translations.** При первом использовании плагин скачает нужные языковые пакеты. Пакет с русского на английский занимает около 31 МиБ на диске. Для ответов может понадобиться обратный пакет.
+
+Ты играешь на сервере как обычно. В режиме **На CPU** плагин переводит текст на твоём компьютере и не отправляет его в сервисы перевода. Ключ API, Python, MoonLoader и SAMPFUNCS не нужны.
+
+[Инструкция по установке](INSTALL.ru.md) · [Попробовать Firefox в браузере](https://moreveal.github.io/samp-translator/ru.html#demo) (в демо работает базовый переводчик без игровой модели плагина и истории чата)
+
+## Режимы перевода
+
+**Для каждой задачи можно выбрать свой переводчик.** Например, включи офлайн-перевод входящих сообщений, для своих реплик в RP подключи языковую модель, а **Ответы в диалоги** оставь выключенными. Нажми на шестерёнку рядом с переключателем, чтобы выбрать подключение и настроить локальный резерв.
+
+| Что тебе нужно | Что выбрать | Как это работает |
+| --- | --- | --- |
+| Переводить без ключа и платы за сообщения | **На CPU** | Firefox переводит по одной реплике. На сленге и коротких фразах может ошибаться. |
+| Учитывать ход разговора | **OpenAI** или **OpenAI Compatible** | Подключи облачную модель или запусти свою через **Ollama** или **LM Studio**. Она может учитывать историю чата и заголовки диалогов. |
+| Подключить привычный переводчик | **DeepL Free / Pro**, **Google Translate**, **Yandex Cloud**, **YandexFree** или **LibreTranslate** | История чата не передаётся. YandexFree работает без ключа, когда сервис доступен. |
+
+<details>
+<summary><strong>Как модель на 31 МиБ обошла три более крупные в нашем тесте</strong></summary>
+
+В [сравнении на 60 игровых фразах с русского на английский](bench/GPU.md) Firefox передал смысл в **46 случаях из 60**. Он обошёл OPUS, M2M100 и NLLB, хотя размеры этих трёх моделей составляют от 150 до 601 МиБ. MADLAD-400 3B справился с **51 фразой из 60** при размере 2 823 МиБ.
+
+Это тест на этапе разработки. Один человек оценивал одну языковую пару. Онлайн-сервисы в сравнении не участвовали. [Результаты на CPU](bench/RESULTS.md) · [Оценка игровой модели](docs/CONTEXT.md#offline-evaluation)
+
+</details>
 
 ## Онлайн и API
 
-**Для разговоров и ролевой игры советуем языковую модель (LLM) с контекстом.** Если у тебя уже есть ключ OpenAI API, выбери **OpenAI**, вставь ключ и выбери модель. Для другого совместимого сервера есть **OpenAI Compatible**. Свою модель можно запустить на компьютере через **Ollama** или **LM Studio**.
-
-**Firefox Translations на CPU** — встроенный машинный перевод. После загрузки языкового пакета работает офлайн, без ключа и платы за запросы. Каждую реплику переводит без истории чата.
-
-<div align="center">
-<table>
-  <tr>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openai.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openai.png" width="34" height="34" alt=""></picture><br><strong>OpenAI</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepseek-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepseek-color.png" width="34" height="34" alt=""></picture><br><strong>DeepSeek</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/gemini-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/gemini-color.png" width="34" height="34" alt=""></picture><br><strong>Gemini</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openrouter-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openrouter-color.png" width="34" height="34" alt=""></picture><br><strong>OpenRouter</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/groq.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/groq.png" width="34" height="34" alt=""></picture><br><strong>Groq</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/qwen-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/qwen-color.png" width="34" height="34" alt=""></picture><br><strong>Qwen</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/ollama.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/ollama.png" width="34" height="34" alt=""></picture><br><strong>Ollama</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/lmstudio.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/lmstudio.png" width="34" height="34" alt=""></picture><br><strong>LM Studio</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepl-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepl-color.png" width="34" height="34" alt=""></picture><br><strong>DeepL</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/google-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/google-color.png" width="34" height="34" alt=""></picture><br><strong>Google Translate</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/yandex.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/yandex.png" width="34" height="34" alt=""></picture><br><strong>Yandex</strong></td>
-    <td align="center" width="25%"><img src="https://raw.githubusercontent.com/LibreTranslate/LibreTranslate/main/libretranslate/static/icon.svg" width="34" height="34" alt=""><br><strong>LibreTranslate</strong></td>
-  </tr>
-</table>
-</div>
-
-**Хочешь начать без ключа?** Выбери **YandexFree**. Для него не нужны ни API-ключ, ни название модели. Доступность зависит от сети. Напрямую можно подключить и **Yandex Cloud**, **DeepL Free / Pro**, **Google Translate** или свой **LibreTranslate**.
+Для **OpenAI** есть готовая настройка. Для других сервисов с поддержкой **OpenAI Chat Completions** укажи базовый адрес API. Так можно подключить DeepSeek, Gemini, OpenRouter, Groq или Qwen через совместимый интерфейс. Для проверки конкретной модели нажми **Проверить перевод**.
 
 ### Как подключить свой API
 
@@ -75,51 +99,22 @@
 </details>
 
 > [!IMPORTANT]
-> Пока ты печатаешь, текст остаётся на компьютере. Черновик переводит установленная модель. Если выбран онлайн-сервис, **Enter** запрашивает у него итоговый перевод и отправляет сообщение, а **↑** загружает перевод в строку для правки. Итоговый текст может отличаться от черновика. Сервис может брать плату за переводы и проверку подключения.
-
-## Режимы перевода
-
-**Можно читать чат через один переводчик, а отвечать через другой.** Например, оставь входящий чат на CPU, подключи онлайн-модель для своих ответов в чате и отключи перевод ответов в диалогах. Шестерёнка рядом с каждым переключателем позволяет выбрать переводчик и включить локальный резерв отдельно для этого пункта.
-
-| Режим | Когда выбрать | Что понадобится |
-| --- | --- | --- |
-| **LLM · Chat Completions** | Важны сленг и смысл предыдущих реплик | Ключ API или собственный сервер модели |
-| **Сервис машинного перевода** | Уже пользуешься, например, DeepL | Подключение к сервису. История чата не передаётся |
-| **CPU · Firefox Translations** | Хочешь переводить офлайн без истории чата | Около 31 МиБ для RU → EN. Для ответов может понадобиться обратный языковой пакет |
-
-### Что меняет контекст
-
-В [тесте на CPU](bench/chat_context.py) Firefox перевёл «я в бане» как **I'm in the bath**. Вот два варианта для проверки своей модели. Переводы справа показывают нужный смысл, результат зависит от модели.
-
-| Предыдущая реплика | Твой ответ | Подходящий перевод |
-| --- | --- | --- |
-| Админ заблокировал твой аккаунт? | я в бане | I'm banned. |
-| Ты ещё в парилке или уже дома? | я в бане | I'm at the sauna. |
+> **Пока ты печатаешь, черновик остаётся на компьютере.** Предпросмотр доступен с установленной локальной моделью. Если выбран онлайн-сервис, **Enter** запросит у него итоговый перевод и отправит сообщение, а **↑** загрузит перевод в строку для правки. Текст может отличаться от черновика.
+>
+> Даже если входящий чат переводится на твоём ПК или его перевод выключен, модель для ответов может получить последние строки чата. Сервис может брать плату за контекст, проверку и повторные запросы. [Что получает сервис](docs/ONLINE.md#compatible-models)
 
 <details>
-<summary><strong>Почему мы не выбрали одну GPU-модель для всех</strong></summary>
-
-На [60 одинаковых игровых фразах с русского на английский](bench/GPU.md) Firefox передал смысл в 46 случаях, MADLAD-400 3B — в 51. MADLAD справился ещё с пятью фразами, но его веса занимают 2 823 МиБ против 31 МиБ у Firefox. На RTX 5070 расход видеопамяти вырос примерно на 2,85 ГиБ. Остальные три GPU-модели справились хуже Firefox.
-
-Например, во фразе «Не существует такой команды» Firefox выбрал **team**, а MADLAD верно выбрал **command**. Зато фразу «Двигатель заглох» точнее перевёл Firefox. Поэтому мы оставили лёгкий встроенный переводчик и возможность выбрать свою модель. В этом тесте не сравнивали онлайн-API. [Результаты CPU](bench/RESULTS.md) · [Эксперимент с контекстом на CPU](bench/context-test.md)
-
-</details>
+<summary><strong>Как работают история чата, перевод диалогов и локальный резерв</strong></summary>
 
 Плагин может отправить сервису Chat Completions весь диалог одним запросом, включая заголовок, кнопки и строки списка за пределами видимой области. Переводы появляются по мере готовности. Новые сообщения получают приоритет и могут уйти отдельным запросом, пока переводится история чата.
 
-При переводе входящих и исходящих сообщений чата и ответов в диалоги модели Chat Completions могут получить до шести последних реплик в оригинале вместе с префиксами, если они есть. Переводимая строка в истории не повторяется. Модель для исходящих сообщений может получить эту историю, даже если входящие переводятся локально, через другой сервис или не переводятся вовсе. При переводе диалогов модель может получить название окна и заголовки столбцов. Контекст может увеличить расходы на входные токены.
+При переводе входящих и исходящих сообщений чата и ответов в диалоги модели Chat Completions могут получить до шести последних строк чата в оригинале вместе с префиксами, если они есть. Переводимая строка в истории не повторяется. Модель для исходящих сообщений может получить эту историю, даже если входящие переводятся локально, через другой сервис или не переводятся вовсе. При переводе диалогов модель может получить название окна и заголовки столбцов. Контекст может увеличить расходы на входные токены.
 
 При работе через Chat Completions плагин сохраняет готовые переводы и повторно запрашивает только пропущенные или отклонённые фрагменты. Если сервис ограничил частоту запросов, сообщения дождутся конца паузы в очереди. Сервис может брать плату за повторные запросы.
 
 Если сервис недоступен, локальный резерв попробует перевести текст установленной моделью. Если перевод получить не удалось, ты увидишь оригинал, а черновик останется неотправленным.
 
-## Как начать
-
-1. [Скачай SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip), закрой GTA и убери старые копии переводчика.
-2. Положи `SAMPTranslator.asi` рядом с `gta_sa.exe`.
-3. Запусти игру и нажми **Ctrl + Alt + T**. Укажи **Язык сервера** и **Ваш язык**. Когда данных достаточно, плагин запоминает кодировку для каждого сервера. Если вместо текста появляется набор непонятных символов, он снова подбирает кодировку. В разделе **Подключения** можно добавить сервисы перевода. Включи перевод переключателем вверху меню.
-
-В архив не входят игра, ASI-загрузчик и модели. Для локального перевода не нужны API-ключ, Python, MoonLoader или SAMPFUNCS. [Инструкция по установке](INSTALL.ru.md)
+</details>
 
 ## Управление
 
@@ -128,12 +123,15 @@
 | Открыть или закрыть настройки | **Ctrl + Alt + T** открывает меню. Отпусти **Esc**, чтобы закрыть его |
 | Посмотреть оригинал | Наведи курсор на строку чата. Показ оригинала переключается значком глаза |
 | Отправить перевод | Нажми **Enter**. Если перевод ещё готовится, плагин дождётся окончательного варианта |
-| Исправить перевод | Нажми **↑** рядом с готовым черновиком, отредактируй текст и нажми **Enter** |
+| Исправить перевод | Нажми **↑** рядом со строкой ввода, отредактируй текст и нажми **Enter** |
 | Отправить текст как есть | Нажми **Alt + Enter** |
 
 Чат, диалоги, текст над игроками и 3D-метки переводятся прямо в игре. Пока перевод готовится, на экране остаётся оригинал. **Ответы в диалоги** включаются отдельно. Поля пароля исключены из перевода.
 
 Если включён перевод исходящего чата, в черновике видна **вся команда**. Первое слово со слешем остаётся как введено, остальной текст переводится как обычно. Проверь черновик перед отправкой, особенно если сервер ждёт конкретные параметры. Нажми стрелку, чтобы отредактировать строку, или **Alt + Enter**, чтобы отправить оригинал. Перед вводом конфиденциальных данных в чат выключи перевод исходящих сообщений.
+
+<details>
+<summary><strong>Настройки чата, надписи на объектах и свои сообщения</strong></summary>
 
 Если общий переключатель выключен, весь перевод на паузе. Отдельные переключатели сохраняют свои настройки. Чтобы изменить их, нажми на название функции или переключатель. Наведи курсор на тусклую строку, чтобы узнать, почему функция недоступна.
 
@@ -143,14 +141,16 @@
 
 В течение четырёх секунд после отправки плагин показывает твой исходный текст везде, где встречается отправленная фраза, в том числе в чате и над игроками. Это работает, даже если сервер убрал команду вроде `/ask` или числовой ID. Текст вокруг по-прежнему переводится. Если ты исправил перевод или разбил сообщение на части, плагин сохраняет отправленную часть. Такое же сообщение другого игрока тоже может совпасть за эти четыре секунды.
 
+</details>
+
 [Руководство игрока (EN)](docs/USAGE.md) · [Модели перевода (EN)](docs/MODELS.md)
 
 ## Совместимость
 
-Целевые версии: **SA-MP 0.3.7 R1, R2, R3-1, R4, R5-1 и 0.3.DL-1**. Для всех шести есть стендовые проверки; полноценная проверка в игре ещё не закончена. Поддержка нативного текста зависит от элементов интерфейса и сервера. Перевод CEF экспериментальный. Адаптер CEF внутри игры проверен на стендах с CEF 140 и 150. Для отдельных процессов браузера требуется совместимый адаптер. Поддержка зависит от реализации в конкретном лаунчере, полноценная проверка в игре ещё предстоит. Подробности — в [документе о совместимости CEF](docs/cef.md).
+Целевые версии для Windows — **SA-MP 0.3.7 R1, R2, R3-1, R4, R5-1 и 0.3.DL-1**. Для всех шести есть [стендовые проверки](docs/BUILD.md). **Полная проверка в игре ещё идёт.** Какие элементы удастся перевести, зависит от клиента, сервера и лаунчера.
+
+Перевод CEF экспериментальный. Адаптер внутри игрового процесса проверен на стендах с CEF 140 и 150. Для отдельных процессов браузера требуется совместимый адаптер. [Подробнее о CEF](docs/cef.md)
 
 [Статус проверки](docs/VALIDATION.md) · [Сообщить о проблеме](https://github.com/moreveal/samp-translator/issues)
 
 <sub>[Сборка и тестирование](docs/BUILD.md) · [Сторонние лицензии](THIRD-PARTY.txt)</sub>
-
-<sub>[Lobe Icons](https://github.com/lobehub/lobe-icons) · [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate)</sub>

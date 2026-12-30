@@ -4,49 +4,73 @@
 
 # SAMP Translator 2.4
 
-**Read chat in your language. Preview your reply right below the chat box.**
+**The best translator for SA-MP**
 
-Choose a translation service, connect your own OpenAI-compatible API<br>
-or translate offline on your CPU.
+Read chat and dialogs in your language. Preview your reply in the server’s language before you send it.
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.4"></a>&nbsp; <a href="#getting-started"><img src="https://img.shields.io/badge/Quick%20start-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Quick start"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
+**Offline translation** runs on your PC. Download the language pack once. No API key required.<br>
+For translations that use recent chat history, connect **OpenAI, DeepSeek, Ollama** or your own Chat Completions model.
 
-[Online & API](#online-and-api) · [Translation modes](#translation-modes) · [Controls](#controls) · [Compatibility](#compatibility)
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.4"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/en.html#demo"><img src="https://img.shields.io/badge/Try%20the%20demo-34314B?style=for-the-badge" alt="Try the demo"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
 
-<img src="docs/chat.webp" alt="Live chat translation and the original message on hover" width="960">
+[Quick start](#getting-started) · [How context works](#how-context-works) · [Translation modes](#translation-modes) · [Connect an API](#online-and-api) · [Controls](#controls) · [Compatibility](#compatibility)
+
+<img src="docs/chat.webp" alt="SA-MP chat translated from Russian into English, with a live reply preview and the original on hover" width="960">
 
 </div>
+
+## How context works
+
+**“I'm down” can mean two very different things in multiplayer.** A model connected through Chat Completions can see up to six recent lines of the original chat when translating a message or your reply.
+
+| Previous message | Your reply | What you mean in Russian |
+| --- | --- | --- |
+| Want to join the race? | I'm down | Я за. (Count me in.) |
+| You took a hit. Are you still standing? | I'm down | Я на земле. (I'm on the ground.) |
+
+[Firefox translated the line on its own](bench/chat_context.py) as “Я упал” (“I fell”). The table shows two possible readings you can try with your model. Results vary by model.
+
+**The built-in translator recognizes game terms without chat history.** For English ↔ Russian, a small model checks the source and the finished translation together. Here’s what it changed in an [offline test](docs/CONTEXT.md#game-terms-in-the-readme).
+
+| Original | Firefox Translations | With the plugin’s game context |
+| --- | --- | --- |
+| i was driving to spawn | Я ехал на нерест (fish spawning) | Я ехал на спавн (the spawn point) |
+| how much is a truck skin? | Сколько стоит кожа грузовика? (hide) | Сколько стоит скин грузовика? (cosmetic skin) |
+
+## Getting started
+
+1. Close GTA San Andreas. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip) and remove any older copy of the plugin.
+2. Place `SAMPTranslator.asi` next to `gta_sa.exe`. You need an ASI loader on Windows. The game and loader are separate.
+3. Open SA-MP and press **Ctrl + Alt + T**. Set **Server language** and **Your language**, then turn on translation at the top. The plugin detects the server encoding and remembers it for that server.
+
+**Firefox Translations is the default offline translator.** The plugin downloads each language pack on first use. The Russian → English pack takes about 31 MiB on disk. Replies may need a second pack.
+
+You stay connected to the game server as usual. With **On CPU** selected, the plugin translates text on your PC without sending it to a translation service. You don’t need an API key, GPU acceleration, Python, MoonLoader or SAMPFUNCS.
+
+[Installation guide](INSTALL.md) · [Try Firefox in your browser](https://moreveal.github.io/samp-translator/en.html#demo) (the demo runs the base translator without the plugin’s game context or chat history)
+
+## Translation modes
+
+**Choose a translator for each part of the game.** For example, use offline translation for incoming chat, a language model for your roleplay replies, and leave dialog replies unchanged. Click the gear beside each switch to pick a connection and set its local fallback.
+
+| What you want | Choose | How it works |
+| --- | --- | --- |
+| Translate without a key or per-message fees | **On CPU** | Firefox translates one message at a time. Short lines and slang can trip it up. |
+| Follow a conversation | **OpenAI** or **OpenAI Compatible** | Use a hosted model or run your own through **Ollama** or **LM Studio**. The model can use chat history and dialog headings. |
+| Use a translation service | **DeepL Free / Pro**, **Google Translate**, **Yandex Cloud**, **YandexFree** or **LibreTranslate** | No extra chat history. YandexFree works without a key when the service is reachable. |
+
+<details>
+<summary><strong>How a 31 MiB model beat three larger ones in our test</strong></summary>
+
+On [60 Russian → English game lines](bench/GPU.md), Firefox preserved the intended meaning in **46 of 60**. It beat OPUS, M2M100 and NLLB on this sample, with model files ranging from 150 to 601 MiB for those three. MADLAD-400 3B got **51 of 60** with 2,823 MiB of weights.
+
+One reviewer scored this development benchmark. It covers one language pair and no online services. [CPU results](bench/RESULTS.md) · [How we evaluated the game context model](docs/CONTEXT.md#offline-evaluation)
+
+</details>
 
 ## Online and API
 
-**For chat and roleplay, we recommend a language model (LLM) that can use chat history.** If you already have an OpenAI API key, choose **OpenAI**, paste the key and select a model. Choose **OpenAI Compatible** for another compatible endpoint. You can also run your own model with **Ollama** or **LM Studio**.
-
-**Firefox Translations on CPU** is the built-in machine translator. Once you download the language pack, it works offline without a key or per-request fees. It translates each message without chat history.
-
-<div align="center">
-<table>
-  <tr>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openai.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openai.png" width="34" height="34" alt=""></picture><br><strong>OpenAI</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepseek-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepseek-color.png" width="34" height="34" alt=""></picture><br><strong>DeepSeek</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/gemini-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/gemini-color.png" width="34" height="34" alt=""></picture><br><strong>Gemini</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openrouter-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openrouter-color.png" width="34" height="34" alt=""></picture><br><strong>OpenRouter</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/groq.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/groq.png" width="34" height="34" alt=""></picture><br><strong>Groq</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/qwen-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/qwen-color.png" width="34" height="34" alt=""></picture><br><strong>Qwen</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/ollama.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/ollama.png" width="34" height="34" alt=""></picture><br><strong>Ollama</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/lmstudio.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/lmstudio.png" width="34" height="34" alt=""></picture><br><strong>LM Studio</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepl-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepl-color.png" width="34" height="34" alt=""></picture><br><strong>DeepL</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/google-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/google-color.png" width="34" height="34" alt=""></picture><br><strong>Google Translate</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/yandex.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/yandex.png" width="34" height="34" alt=""></picture><br><strong>Yandex</strong></td>
-    <td align="center" width="25%"><img src="https://raw.githubusercontent.com/LibreTranslate/LibreTranslate/main/libretranslate/static/icon.svg" width="34" height="34" alt=""><br><strong>LibreTranslate</strong></td>
-  </tr>
-</table>
-</div>
-
-**Want to start without a key?** Choose **YandexFree**. It needs neither a key nor a model ID. Availability depends on your network. You can also connect **Yandex Cloud**, **DeepL Free / Pro**, **Google Translate** or your own **LibreTranslate** server directly.
+Use the **OpenAI** preset or enter the base URL of a service that supports **OpenAI Chat Completions**. Options include DeepSeek, Gemini, OpenRouter, Groq and Qwen through their compatible endpoints. Check the specific model with **Test translation**.
 
 ### Connect your own API
 
@@ -75,35 +99,12 @@ Remote endpoints require HTTPS. The refresh icon checks whether the server respo
 </details>
 
 > [!IMPORTANT]
-> Typing stays on your PC. An installed model previews your reply. With an online translator, **Enter** requests the final translation and sends it. **↑** requests it for editing. The wording may differ from the preview. Providers may charge for translations and connection tests.
-
-## Translation modes
-
-**Read chat with one translator and reply with another.** For example, keep incoming chat on the CPU, use an online model for your replies and leave dialog replies untranslated. The gear beside each switch lets you choose a translator and set local fallback for that item.
-
-| Mode | When to use it | What you need |
-| --- | --- | --- |
-| **LLM · Chat Completions** | Slang and earlier messages matter | An API key or your own model server |
-| **Machine translation service** | You already use a service such as DeepL | A service connection. No chat history is sent |
-| **CPU · Firefox Translations** | You want offline translation without chat history | About 31 MiB for RU → EN. Replies may need a second language pack |
-
-### How context changes the meaning
-
-In our [CPU test](bench/chat_context.py), Firefox translated “I'm down” as **Я упал** (“I fell”). Try these two exchanges with your model. The last column shows the intended meaning. Actual results vary by model.
-
-| Previous message | Your reply | Translation that fits |
-| --- | --- | --- |
-| Want to join the race? | I'm down | Я за. (Count me in.) |
-| You took a hit. Are you still standing? | I'm down | Я на земле. (I'm on the ground.) |
+> **While you type, your draft stays on your PC.** Only an installed local model can preview it. With an online service, **Enter** requests the final translation and sends it. **↑** loads the final text for editing. It can differ from the preview.
+>
+> A model translating your replies can receive recent chat even if incoming translation is off or runs locally. The provider may charge for context, tests and retries. [What gets sent](docs/ONLINE.md#compatible-models)
 
 <details>
-<summary><strong>Why we leave the GPU model up to you</strong></summary>
-
-On [60 Russian game messages translated into English](bench/GPU.md), Firefox conveyed the meaning in 46 cases and MADLAD-400 3B in 51. Those five extra successes came with 2,823 MiB of weights versus 31 MiB for Firefox. MADLAD used about 2.85 GiB of additional video memory on an RTX 5070. The other three GPU models scored below Firefox.
-
-For example, Firefox read «команда» as **team** in a message about an unknown command. MADLAD got **command** right. Firefox did better when an engine stalled. We kept the lightweight built-in translator and let players connect their preferred model. This test did not cover hosted APIs. [CPU results](bench/RESULTS.md) · [CPU context experiment](bench/context-test.md)
-
-</details>
+<summary><strong>How chat history, dialogs and fallback work</strong></summary>
 
 Chat Completions services can receive a dialog in one request, including its title, buttons and list rows outside the visible area. Fields appear as their translations arrive. New chat takes priority and can start an extra request while older messages are still translating.
 
@@ -113,13 +114,7 @@ With a Chat Completions service, the plugin keeps successful translations and re
 
 If the service is unavailable, local fallback tries an installed model. If translation fails, the original stays visible and your draft stays unsent.
 
-## Getting started
-
-1. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip), close GTA and remove older copies of the translator.
-2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
-3. Launch the game and press **Ctrl + Alt + T**. Choose the server language and your language. The plugin remembers the encoding for each server once it has enough evidence. It resumes detection if messages start looking garbled. Open **Connections** to manage translation services. Turn on the main switch in the header.
-
-The game, ASI loader and models are separate downloads. Local translation runs without an API key, Python, MoonLoader or SAMPFUNCS. [Model setup](INSTALL.md)
+</details>
 
 ## Controls
 
@@ -128,12 +123,15 @@ The game, ASI loader and models are separate downloads. Local translation runs w
 | Open or close settings | Press **Ctrl + Alt + T** to open the menu. Release **Esc** to close it |
 | Read the original | Hover over a chat line. The eye icon toggles this feature |
 | Send the translation | Press **Enter**. If translation is still in progress, the plugin waits for the final result |
-| Edit the translation | Click **↑** beside the completed draft, edit the text and press **Enter** |
+| Edit the translation | Click **↑** next to the chat box, edit the text and press **Enter** |
 | Send the field unchanged | Press **Alt + Enter** |
 
 Chat, dialogs, speech bubbles and 3D labels translate in place. The original stays visible while you wait. You can enable dialog replies separately. Password fields are excluded.
 
 With outgoing chat translation on, the draft shows the **full command**. The first word, including the slash, stays exactly as typed. The rest goes through normal translation. Check the draft before sending, especially if the server expects specific parameters. Use the arrow to edit it or **Alt + Enter** to send the original. Turn off outgoing translation before entering sensitive information in chat.
+
+<details>
+<summary><strong>Chat settings, signs and your own messages</strong></summary>
 
 When the main switch is off, translation is paused for every feature. Individual switches keep their settings. Click a feature name or switch to change it. Hover a dimmed feature to see why it is unavailable.
 
@@ -143,14 +141,16 @@ Turn on **Object text** to translate signs that the server draws on objects. Thi
 
 For four seconds after you send a message, the plugin shows your original wording when the sent text appears in chat, speech bubbles or other incoming translations. This works even if the server leaves out a command like `/ask` or a numeric ID. The surrounding text still gets translated. For edited or split messages, the plugin keeps the part you sent. Identical text from another player can also match during those four seconds.
 
+</details>
+
 [Player guide](docs/USAGE.md) · [Translation models](docs/MODELS.md)
 
 ## Compatibility
 
-Targets **SA-MP 0.3.7 R1, R2, R3-1, R4, R5-1 and 0.3.DL-1**. All six have fixture checks; full in-game verification is still pending. Native text support varies by surface and server. CEF translation is experimental. The in-process adapter has fixture checks with CEF 140 and 150. External browser hosts require a compatible adapter. Compatibility varies between custom launchers, and full in-game verification is pending. See [CEF compatibility](docs/cef.md).
+SAMP Translator targets **SA-MP 0.3.7 R1, R2, R3-1, R4, R5-1 and 0.3.DL-1** on Windows. We have [fixture checks for all six](docs/BUILD.md). **Full in-game verification is still pending.** Text coverage varies by client, server and launcher.
+
+CEF translation is experimental. The in-process adapter has fixture checks with CEF 140 and 150. Separate browser processes require a compatible adapter. [CEF details](docs/cef.md)
 
 [Validation status](docs/VALIDATION.md) · [Report an issue](https://github.com/moreveal/samp-translator/issues)
 
 <sub>[Build & test](docs/BUILD.md) · [Third-party notices](THIRD-PARTY.txt)</sub>
-
-<sub>[Lobe Icons](https://github.com/lobehub/lobe-icons) · [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate)</sub>

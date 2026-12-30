@@ -10,6 +10,10 @@ import { es, de, fr } from './translations.mjs';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = resolve(here, '../target/pages');
 const locales = { en, ru, es, de, fr };
+const labels = { en: 'English', ru: 'Русский', es: 'Español', de: 'Deutsch', fr: 'Français' };
+const base = '/samp-translator/';
+const origin = 'https://moreveal.github.io' + base;
+const repo = 'https://github.com/moreveal/samp-translator/blob/main/';
 const read = file => readFile(join(here, file), 'utf8');
 
 await mkdir(out, { recursive: true });
@@ -37,19 +41,57 @@ for (const [locale, strings] of Object.entries(locales)) {
   }
 }
 
-// Keep the full English page, navigation and downloads available without JS.
-const html = template.replace('{{icons}}', icons)
+// Flat files share the same relative URLs for the demo, model cache and media.
+const languages = Object.keys(locales);
+for (const lang of languages) {
+  const suffix = lang === 'ru' ? '.ru.md' : '.md';
+  Object.assign(locales[lang], {
+    url: origin + lang + '.html',
+    readme: repo + 'README' + suffix + (lang === 'ru' ? '#что-меняет-контекст' : '#how-context-works'),
+    installUrl: repo + 'INSTALL' + suffix,
+  });
+}
+const links = languages.map(lang => [lang, locales[lang].url]);
+const alternates = [...links, ['x-default', origin]]
+  .map(([lang, url]) => `<link rel="alternate" hreflang="${lang}" href="${url}">`).join('\n  ');
+const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${links.map(([, url]) => `  <url><loc>${url}</loc></url>`).join('\n')}
+</urlset>
+`;
+
+const shell = template.replace('{{icons}}', icons)
+  .replace('{{alternates}}', alternates)
+  .replace('{{languages}}', languages.map(lang =>
+    `<a data-locale="${lang}" lang="${lang}" hreflang="${lang}" href="${lang}.html">${labels[lang]}</a>`
+  ).join('\n      '))
   .replaceAll(/{{icon:([a-z-]+)}}/g, (_, id) => {
     if (!icons.includes('id="icon-' + id + '"')) throw new Error('Missing icon ' + id);
     return '<svg class="icon" aria-hidden="true"><use href="#icon-' + id + '"/></svg>';
-  })
-  .replaceAll(/{{(\w+)}}/g, (_, key) => {
-    if (!en[key]) throw new Error('Missing string ' + key);
-    return '<span data-t="' + key + '">' + en[key] + '</span>';
   });
 
+function page(lang) {
+  const values = { ...locales[lang], lang, code: lang.toUpperCase(), image: origin + 'assets/chat.webp' };
+  function value(key) {
+    if (!Object.hasOwn(values, key) || !values[key]) throw new Error('Missing string ' + lang + '.' + key);
+    return values[key].replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+  }
+  const html = shell
+    .replace('{{options}}', languages.map(code =>
+      `<option value="${code}" lang="${code}"${lang === code ? ' selected' : ''}>${labels[code]}</option>`
+    ).join('\n            '))
+    .replaceAll(/{{meta:(\w+)}}/g, (_, key) => value(key))
+    .replaceAll(/{{(\w+)}}/g, (_, key) => `<span data-t="${key}">${value(key)}</span>`)
+    .replaceAll(/data-label="(\w+)"/g, (attr, key) => `${attr} aria-label="${value(key)}"`);
+  if (html.includes('{{')) throw new Error('Unresolved placeholder in ' + lang);
+  return html;
+}
+
 await Promise.all([
-  writeFile(join(out, 'index.html'), html),
+  // The language-neutral entry point retains browser selection and legacy ?lang= links.
+  writeFile(join(out, 'index.html'), page('en')),
+  ...languages.map(lang => writeFile(join(out, lang + '.html'), page(lang))),
+  writeFile(join(out, 'sitemap.xml'), sitemap),
   writeFile(join(out, 'locales.js'), 'export default ' + JSON.stringify(locales) + ';\n'),
   writeFile(join(out, '.nojekyll'), ''),
   cp(join(here, 'assets'), join(out, 'assets'), { recursive: true }),
@@ -61,10 +103,9 @@ await appendFile(join(out, 'engine/NOTICE.txt'), '\n\nRubik and Manrope\n\n' + a
 console.log('Built ' + out);
 
 if (process.argv.includes('--serve')) {
-  const base = '/samp-translator/';
   const port = Number(process.env.PORT || 4173);
   const types = {
-    '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'application/javascript',
+    '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'application/javascript', '.xml': 'application/xml',
     '.webm': 'video/webm', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp',
     '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
   };

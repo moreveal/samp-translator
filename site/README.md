@@ -6,7 +6,13 @@ From the repository root, use Node.js 24 and run
 node site/build.mjs --serve
 ```
 
-Open [the local preview](http://127.0.0.1:4173/samp-translator/). The page uses the browser locale and falls back to English. A manual selection sets `?lang=ru`, `?lang=en`, `?lang=es`, `?lang=de` or `?lang=fr` for that URL. Set `PORT` to change the loopback port. Rerun `node site/build.mjs` after edits, then refresh.
+Open [the local preview](http://127.0.0.1:4173/samp-translator/). Set `PORT` to change the loopback port. Rerun `node site/build.mjs` after edits, then refresh.
+
+## Language links and search
+
+The root uses the browser locale with an English fallback. Existing links such as `?lang=ru#demo` continue to work. Use `en.html`, `ru.html`, `es.html`, `de.html` or `fr.html` to share a specific language. The language picker and footer links update the address in place so a player can keep an unfinished reply. The Chinese links open the player guides on GitHub.
+
+Each HTML file includes the translated copy, title, description, social preview and links to all language versions. The root serves as the `x-default` entry, with the English file as its static canonical. The [sitemap](https://moreveal.github.io/samp-translator/sitemap.xml) lists the five canonical pages. Keeping them beside the root file lets every language share the same model cache and media.
 
 ## Static build
 
@@ -40,3 +46,4 @@ Before sharing a build, check these behaviors under the project subpath.
 3. Press Enter while loading, edit immediately and confirm the old version never appears in history. Try editing the final result, canceling, disabling translation and sending unchanged.
 4. Interrupt a pack download and retry. The draft must survive, and the download, source and support links must remain usable independently.
 5. Verify the release asset name, file size, model notices and client status against the project README.
+6. Open each language URL with JavaScript disabled and verify its text, canonical URL, alternate links and download. With JavaScript enabled, switch languages during a draft, check the address and metadata, then reload the selected URL in a browser with a different locale.

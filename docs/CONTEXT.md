@@ -12,6 +12,17 @@ For each feature and output class, the evidence weight is round(100 × ln(1 + c�
 
 The team/command model uses separate quantized linear weights for case, local stems, signed offsets and syntactic cues. It can change one unambiguous noun. Human groups and instruction syntax supply negative controls. The native implementation favors abstention and differs from the original Python prototype. It adds no downloads, runtime dependencies, service calls or GPU requirements. To roll back the feature, omit the context pass in Output::finish. Authoring style and the original provider responses remain independent.
 
+## Game terms in the README
+
+On revision `fca890b`, the English → Russian Firefox worker (SHA-256 `c88917ef2b2f94bb6ce8f4a034635ddcaa9e8f166449938584a7688123ba1f3a`) translated two lines from the held-out English set in offline mode. We parsed each source and reply as UTF-8 documents and ran the [context pass](../crates/asi/src/translation/pipeline/context.rs) on the completed text spans before applying the author's case and punctuation.
+
+| Input | Worker | After the context pass |
+| --- | --- | --- |
+| i was driving to spawn | Я ехал на нерест | Я ехал на спавн |
+| how much is a truck skin? | Сколько стоит кожа грузовика? | Сколько стоит скин грузовика? |
+
+These are selected examples from a local replay. No game client or chat history was involved. The browser demo runs Firefox alone. The separate conversation examples in the READMEs illustrate intended meanings for a model that receives recent chat. [Replay the isolated lines](../bench/chat_context.py) to compare the raw worker output.
+
 ## Offline evaluation
 
 The native pass was applied to frozen Firefox answers, with typed spans parsed locally. The two evaluation sets were excluded from the respective fitting inputs. Russian inputs came from 1,000 additional chat messages with nonempty answers, stratified across five topics and a residual sample. English inputs came from 1,000 held-out translations of Russian messages. They are a proxy for English chat. A single reviewer compared every changed pair in randomized order before the key was revealed.

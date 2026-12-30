@@ -1,4 +1,4 @@
-"""Replay the three ambiguous README lines with installed offline Firefox packs."""
+"""Replay the ambiguous README lines with installed offline Firefox packs."""
 from pathlib import Path
 import subprocess
 
@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / "target/x86_64-pc-windows-msvc/release/samp-worker.exe"
 MODELS = ROOT / "target/models"
 CASES = (
-    ("ru-en", "я в бане"),
+    ("ru-en", "сажай"),
     ("en-ru", "I'm down"),
     ("zh-en", "我卡了"),
 )

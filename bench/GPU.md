@@ -23,7 +23,7 @@ Players can choose a hosted Chat Completions model or serve their own through Ol
 
 ## Replaying the README examples
 
-With the release worker and the RU → EN, EN → RU and ZH → EN Firefox packs under `target/models`, run `python -X utf8 bench/chat_context.py` from the repository root. The script runs in offline mode and prints the raw worker response before game presentation. The README examples were measured with worker SHA-256 `09e948de945ccf1c1989877a65f7d9fd3a2135713c667c9b732ddd2fa5f64867`. Each example has two possible readings. The contextual translations are suggested readings for a manual check with the player's own model.
+With the release worker and the RU → EN, EN → RU and ZH → EN Firefox packs under `target/models`, run `python -X utf8 bench/chat_context.py` from the repository root. The script runs in offline mode and prints the raw worker response before game presentation. We replayed the current examples with worker SHA-256 `c88917ef2b2f94bb6ce8f4a034635ddcaa9e8f166449938584a7688123ba1f3a`. Each example has two possible readings. The contextual translations are suggested readings for a manual check with the player's own model. The [game term examples](../docs/CONTEXT.md#game-terms-in-the-readme) use a separate offline replay.
 
 ## Outputs
 

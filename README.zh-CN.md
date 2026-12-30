@@ -4,49 +4,73 @@
 
 # SAMP Translator 2.4
 
-**用自己的语言看聊天，回复译文就在输入框下方，发出前先看一眼。**
+**最好的 SA-MP 翻译插件**
 
-选择现成的翻译服务，接入自己的 OpenAI 兼容 API，<br>
-也可以使用 CPU 离线翻译。
+用中文看懂外服聊天和对话框，直接打中文，发送前就能预览译文。
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载 2.4"></a>&nbsp; <a href="#快速开始"><img src="https://img.shields.io/badge/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="快速开始"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E9%A1%B9%E7%9B%AE-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="支持项目"></a>
+**离线翻译**在你的电脑上运行。语言包只需下载一次，无需 API 密钥。<br>
+如果希望翻译时参考聊天记录，可以接入 **OpenAI、DeepSeek、Ollama** 或自己搭建的兼容 Chat Completions 的模型。
 
-[在线服务与 API](#在线服务与-api) · [翻译模式](#翻译模式) · [操作方式](#操作方式) · [兼容性](#兼容性)
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载 2.4"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/en.html#demo"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-34314B?style=for-the-badge" alt="在线体验"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E9%A1%B9%E7%9B%AE-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="支持项目"></a>
 
-<img src="docs/chat.webp" alt="游戏内聊天翻译，以及鼠标悬停时显示的原文" width="960">
+[快速开始](#快速开始) · [上下文怎样影响翻译](#上下文怎样影响翻译) · [翻译模式](#翻译模式) · [接入 API](#在线服务与-api) · [操作方式](#操作方式) · [兼容性](#兼容性)
+
+<img src="docs/chat.webp" alt="SA-MP 游戏内聊天翻译、输入框下方的回复预览和鼠标悬停查看原文" width="960">
 
 </div>
+
+## 上下文怎样影响翻译
+
+**「我卡了」是网络延迟，还是车卡住了？** 翻译收到的消息或你发出的回复时，插件可以把最近最多六行聊天原文交给支持 Chat Completions 的模型，帮助它判断你说的是哪一种情况。
+
+| 上一句 | 你的回复 | 符合语境的英文 |
+| --- | --- | --- |
+| 你怎么瞬移了？网络延迟很高吗？ | 我卡了 | I'm lagging. |
+| 车卡在墙里了？你能出来吗？ | 我卡了 | I'm stuck. |
+
+可以用这两段对话测试自己的模型。[单独翻译这句话](bench/chat_context.py)时，Firefox 给出的是「I'm stuck.」。加上聊天记录后，实际结果取决于所选模型。
+
+**英语和俄语互译时，内置翻译器无需聊天记录也能识别部分游戏术语。** 插件内置的小模型会对照原文和最终译文。下面是两条[离线测试结果](docs/CONTEXT.md#game-terms-in-the-readme)，括号里是中文释义。
+
+| 原文 | Firefox Translations | 结合游戏语境后 |
+| --- | --- | --- |
+| i was driving to spawn | Я ехал на нерест（去产卵） | Я ехал на спавн（开车去出生点） |
+| how much is a truck skin? | Сколько стоит кожа грузовика?（卡车的皮革） | Сколько стоит скин грузовика?（卡车皮肤） |
+
+## 快速开始
+
+1. 关闭 GTA San Andreas，[下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip)，移除旧版翻译插件。
+2. 将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。Windows 上需要 ASI 加载器，压缩包不含游戏和加载器。
+3. 启动 SA-MP，按 **Ctrl + Alt + T**，在菜单顶部选择 **ZH**。设置**服务器语言**和**你的语言**，然后打开顶部的总开关。插件会自动检测并记住每个服务器的编码。
+
+**离线翻译由 Firefox Translations 提供。** 首次使用时，插件会联网下载所需的语言包。俄语 → 英语的语言包约占 31 MiB，回复可能还需要反向语言包。中文离线翻译使用简体中文，两个非英语语言之间的翻译会以英语为中转。
+
+游戏仍然需要连接服务器。选择 **使用 CPU** 后，插件在你的电脑上翻译文本，无需将文本发送给翻译服务，也无需 API 密钥、独立显卡、Python、MoonLoader 或 SAMPFUNCS。
+
+[完整安装说明](INSTALL.zh-CN.md) · [在浏览器中体验 Firefox 翻译](https://moreveal.github.io/samp-translator/en.html#demo)（演示支持英、俄、西、德、法五种语言，不含插件的游戏语境模型和聊天上下文）
+
+## 翻译模式
+
+**每项功能都可以单独选择翻译引擎。** 例如，本机翻译收到的聊天消息，角色扮演时用语言模型翻译自己发出的消息，对话框回复则保留原文。点击各开关旁的齿轮即可选择连接并设置本地备用翻译。
+
+| 你想做什么 | 选择 | 翻译方式 |
+| --- | --- | --- |
+| 不填密钥，也不按条付费 | **使用 CPU** | Firefox 逐条翻译，遇到俚语和简短回复时可能会误解。 |
+| 参考前几句对话 | **OpenAI** 或 **OpenAI Compatible** | 使用云端模型，或通过 **Ollama**、**LM Studio** 在本机运行模型。模型可以参考聊天记录和对话框标题。 |
+| 使用熟悉的翻译服务 | **DeepL Free / Pro**、**Google Translate**、**Yandex Cloud**、**YandexFree** 或 **LibreTranslate** | 不会额外发送聊天记录。能连上 YandexFree 时，无需密钥即可使用。 |
+
+<details>
+<summary><strong>为什么默认选用 31 MiB 的模型？</strong></summary>
+
+在 [60 条俄语 → 英语游戏消息的对比测试](bench/GPU.md)中，Firefox 有 **46 条**准确传达了原意，超过了 OPUS、M2M100 和 NLLB。这三个模型的大小在 150 到 601 MiB 之间。MADLAD-400 3B 有 **51 条**通过，模型大小为 2,823 MiB。
+
+这是开发阶段的一次测试，由一人评判，只涵盖俄语到英语，不含在线服务。[CPU 测试结果](bench/RESULTS.md) · [游戏语境模型评测](docs/CONTEXT.md#offline-evaluation)
+
+</details>
 
 ## 在线服务与 API
 
-**聊天和角色扮演推荐使用能参考聊天记录的大语言模型（LLM）。** 如果已有 OpenAI API 密钥，选择 **OpenAI**，粘贴密钥并选择模型即可。其他兼容接口可选 **OpenAI Compatible**。也可以通过 **Ollama** 或 **LM Studio** 在自己的电脑上运行模型。
-
-**Firefox Translations** 是内置的 CPU 机器翻译引擎。下载语言包后即可离线使用，无需密钥，也没有按次费用。它逐条翻译消息，不参考聊天记录。
-
-<div align="center">
-<table>
-  <tr>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openai.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openai.png" width="34" height="34" alt=""></picture><br><strong>OpenAI</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepseek-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepseek-color.png" width="34" height="34" alt=""></picture><br><strong>DeepSeek</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/gemini-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/gemini-color.png" width="34" height="34" alt=""></picture><br><strong>Gemini</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/openrouter-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/openrouter-color.png" width="34" height="34" alt=""></picture><br><strong>OpenRouter</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/groq.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/groq.png" width="34" height="34" alt=""></picture><br><strong>Groq</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/qwen-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/qwen-color.png" width="34" height="34" alt=""></picture><br><strong>Qwen</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/ollama.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/ollama.png" width="34" height="34" alt=""></picture><br><strong>Ollama</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/lmstudio.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/lmstudio.png" width="34" height="34" alt=""></picture><br><strong>LM Studio</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/deepl-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/deepl-color.png" width="34" height="34" alt=""></picture><br><strong>DeepL</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/google-color.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/google-color.png" width="34" height="34" alt=""></picture><br><strong>Google Translate</strong></td>
-    <td align="center" width="25%"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/dark/yandex.png"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/yandex.png" width="34" height="34" alt=""></picture><br><strong>Yandex</strong></td>
-    <td align="center" width="25%"><img src="https://raw.githubusercontent.com/LibreTranslate/LibreTranslate/main/libretranslate/static/icon.svg" width="34" height="34" alt=""><br><strong>LibreTranslate</strong></td>
-  </tr>
-</table>
-</div>
-
-**想先试试，不想填密钥？** 可以选择 **YandexFree**，无需 API 密钥或模型 ID。能否连接取决于你的网络。插件也能直接连接 **Yandex Cloud**、**DeepL Free / Pro**、**Google Translate**，以及自建的 **LibreTranslate** 服务。
+可直接选择 **OpenAI**，或填写支持 **OpenAI Chat Completions** 的服务地址。DeepSeek、Gemini、OpenRouter、Groq 和 Qwen 均可通过兼容接口接入。选好模型后请先测试翻译。
 
 ### 接入自己的 API
 
@@ -68,44 +92,19 @@
 | 本机上的 Ollama | `http://127.0.0.1:11434/v1` |
 | 本机上的 LM Studio | `http://127.0.0.1:1234/v1` |
 
-远程服务器必须使用 HTTPS。刷新图标只检查服务器是否响应；要确认密钥和所选模型是否可用，请运行测试翻译。要在同一服务器上试另一个模型，点击连接旁的双方框图标，换一个模型，再点击 **添加连接**。原连接的设置保持不变。
+远程服务器必须使用 HTTPS。刷新图标只检查服务器是否响应，要确认密钥和所选模型是否可用，请运行测试翻译。要在同一服务器上试另一个模型，点击连接旁的双方框图标，换一个模型，再点击 **添加连接**。原连接的设置保持不变。
 
 [响应格式、限制与故障排查（英文）](docs/ONLINE.md)
 
 </details>
 
 > [!IMPORTANT]
-> 输入过程中，草稿仅在本机处理，由已安装的本地模型提供预览。使用在线翻译时，按 **Enter** 才会请求最终译文并发送消息，点击 **↑** 则会请求译文用于编辑。最终措辞可能与预览不同。服务商可能对翻译和连接测试收费。
-
-## 翻译模式
-
-**看聊天和发回复，可以用不同的翻译方式。** 例如，收到的聊天用 CPU 翻译，自己的聊天回复用在线模型，同时关闭对话框回复翻译。每个翻译开关旁的齿轮都可以单独选择翻译方式，并设置本地备用。
-
-| 模式 | 适合什么情况 | 需要准备什么 |
-| --- | --- | --- |
-| **LLM · Chat Completions** | 需要根据上文理解俚语和对话 | API 密钥或自己的模型服务器 |
-| **机器翻译服务** | 已经在用 DeepL 等服务 | 连接到服务即可。不会发送聊天记录 |
-| **CPU · Firefox Translations** | 希望离线翻译，不需要聊天记录 | 俄语 → 英语语言包约占 31 MiB，翻译回复可能还需要反向语言包 |
-
-### 上下文怎样影响翻译
-
-在 [CPU 测试](bench/chat_context.py)中，Firefox 把“我卡了”译成了 **I'm stuck.**（我被卡住了）。可以用下面两组对话测试自己的模型。最后一列是符合语境的参考译文，实际结果取决于模型。
-
-| 上一句 | 你的回复 | 参考译文 |
-| --- | --- | --- |
-| 你怎么瞬移了？网络延迟很高吗？ | 我卡了 | I'm lagging. |
-| 车卡在墙里了？你能出来吗？ | 我卡了 | I'm stuck. |
+> **输入时草稿留在本机。** 只有装好本地模型才能预览。使用在线服务时，按 **Enter** 会请求最终译文并发送消息，点击 **↑** 则会将最终译文放回输入框供你修改。最终译文可能和预览不同。
+>
+> 即使收到的消息由本机翻译或未开启翻译，用于回复的模型仍可能收到最近的聊天记录。上下文、测试和重试都可能产生费用。[发送给服务的内容](docs/ONLINE.md#compatible-models)
 
 <details>
-<summary><strong>为什么由玩家自己选择 GPU 模型</strong></summary>
-
-我们用[同样的 60 条俄语游戏消息测试英译效果](bench/GPU.md)。Firefox 有 46 条传达了原意，MADLAD-400 3B 有 51 条。多译对了 5 条，模型权重却从 31 MiB 增至 2,823 MiB。在 RTX 5070 上运行 MADLAD 还额外占用了约 2.85 GiB 显存。其余三款 GPU 模型的得分都低于 Firefox。
-
-例如，在提示指令不存在时，Firefox 把俄语“команда”译成了 **team**（队伍），MADLAD 则正确译成了 **command**（指令）。但在描述发动机熄火时，Firefox 译得更准确。因此我们保留了轻量的内置翻译引擎，让玩家自行接入喜欢的模型。这次测试没有评估在线 API。[CPU 测试结果](bench/RESULTS.md) · [CPU 上下文实验](bench/context-test.md)
-
-</details>
-
-菜单语言和翻译语言分别设置。离线中文使用简体中文；两个非英语语言之间的翻译会以英语为中转。上表的 31 MiB 是俄语 → 英语的示例，并非所有语言组合的总大小。
+<summary><strong>聊天记录、对话框翻译和本地备用翻译如何工作</strong></summary>
 
 插件可以通过一次请求将整个对话框发送给 Chat Completions 服务，包括标题、按钮和需要滚动才能看到的列表行。各部分翻译完成后就会显示。新消息优先处理，在聊天记录还没翻译完时可能会单独发起请求。
 
@@ -115,21 +114,15 @@
 
 在线服务不可用时，本地备用会尝试使用已安装的模型。如果仍然无法翻译，收到的文字会保留原文，待发送的草稿不会发出。
 
-## 快速开始
-
-1. [下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip)，关闭 GTA，并移除旧版翻译器。
-2. 将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。
-3. 启动游戏，按 **Ctrl + Alt + T**。在菜单顶部的语言选择器中选择 **ZH**，然后检查 **服务器语言** 和 **你的语言**。插件会根据收到的聊天消息自动检测编码，按服务器保存稳定的结果，并在多条消息出现乱码时重新检测。如需添加翻译服务，请打开 **连接**。然后打开菜单顶部的总开关。
-
-游戏、ASI 加载器和模型需要另行准备。本地翻译无需 API 密钥、Python、MoonLoader 或 SAMPFUNCS。[完整安装说明](INSTALL.zh-CN.md)
+</details>
 
 ## 操作方式
 
 | 操作 | 方法 |
 | --- | --- |
 | 打开或关闭设置 | 按 **Ctrl + Alt + T** 打开菜单，松开 **Esc** 关闭 |
-| 查看原文 | 将鼠标移到聊天行上；眼睛图标用于切换此功能 |
-| 发送译文 | 按 **Enter**；如果还在翻译，插件会等待最终结果 |
+| 查看原文 | 将鼠标移到聊天行上，眼睛图标用于切换此功能 |
+| 发送译文 | 按 **Enter**，如果还在翻译，插件会等待最终结果 |
 | 修改译文 | 点击草稿旁的 **↑**，修改输入框中的文字后按 **Enter** |
 | 按原样发送输入内容 | 按 **Alt + Enter** |
 
@@ -137,26 +130,29 @@
 
 开启发送聊天翻译后，草稿会显示**整条命令**：包含斜杠的第一个词保持原样，后面的内容按正常流程翻译。发送前请检查预览，尤其是服务器要求特定参数时。可以点击 **↑** 修改整行，或用 **Alt + Enter** 发送原文。在聊天中输入敏感信息前，请先关闭发送文字翻译。
 
-如果菜单顶部的总开关已关闭，说明所有翻译功能都处于暂停状态，各项开关会保留自己的设置。点击功能名称或开关即可切换；将鼠标移到变暗的功能上，可以查看不可用的原因。
+<details>
+<summary><strong>聊天设置、物体文字和自己发出的消息</strong></summary>
+
+如果菜单顶部的总开关已关闭，说明所有翻译功能都处于暂停状态，各项开关会保留自己的设置。点击功能名称或开关即可切换，将鼠标移到变暗的功能上，可以查看不可用的原因。
 
 在兼容的聊天插件中，**屏幕文字** 开关也控制聊天设置、列表选项和任务提示的翻译。如果聊天插件限制了字符范围，翻译器会从所选字体中加载额外字符。只有内置字体可使用已安装的 Windows 字体补充缺失的字符。这些功能仍需在游戏内验证。
 
 开启 **物体文字** 可翻译服务器绘制在招牌、告示牌等物体上的文字。这是实验功能，默认关闭，不会识别图片中的文字。如果译文放不下，或字体、Windows 代码页无法显示，插件会保留原文。
 
-发送消息后的四秒内，如果聊天、聊天气泡或其他收到的文字中出现了刚发出的内容，插件会在对应位置恢复你原先输入的措辞；即使服务器省略了 `/ask` 之类的命令或数字 ID，也可以匹配。周围的文字仍会翻译。修改过的译文或拆分发送的消息会保留实际发出的部分。其他玩家在这四秒内发送的相同文字也可能匹配。
+发送消息后的四秒内，如果聊天、聊天气泡或其他收到的文字中出现了刚发出的内容，插件会在对应位置恢复你原先输入的措辞，即使服务器省略了 `/ask` 之类的命令或数字 ID，也可以匹配。周围的文字仍会翻译。修改过的译文或拆分发送的消息会保留实际发出的部分。其他玩家在这四秒内发送的相同文字也可能匹配。
+
+</details>
 
 [玩家指南（英文）](docs/USAGE.md) · [翻译模型（英文）](docs/MODELS.md)
 
 ## 兼容性
 
-目标客户端版本为 **SA-MP 0.3.7 R1、R2、R3-1、R4、R5-1 和 0.3.DL-1**。六个版本都有测试环境检查，**完整的游戏内验证仍未完成**。原生文字支持情况取决于界面元素和服务器。
+目标客户端为 Windows 上的 **SA-MP 0.3.7 R1、R2、R3-1、R4、R5-1 和 0.3.DL-1**。六个版本均有[客户端库测试](docs/BUILD.md)，**完整的游戏内验证仍未完成**。实际可翻译的范围取决于客户端、服务器和启动器。
 
 中文菜单不代表所有服务器都能收发或显示中文。UTF-8 可以承载中文，旧编码可能无法发送中文译文。原生聊天和对话框的字形覆盖也由游戏控制，无法安全显示的内容会保留原文。
 
-CEF 翻译属于实验功能。进程内适配器已在 CEF 140 和 150 的测试环境中检查；独立浏览器进程需要兼容的适配器。不同自定义启动器的兼容性各不相同，完整的游戏内验证仍待完成。详见 [CEF 兼容性说明（英文）](docs/cef.md)。
+CEF 翻译属于实验功能。进程内适配器已在 CEF 140 和 150 的测试环境中检查。独立浏览器进程需要兼容的适配器。[CEF 兼容性说明](docs/cef.md)
 
 [验证状态（英文）](docs/VALIDATION.md) · [反馈问题](https://github.com/moreveal/samp-translator/issues)
 
 <sub>[构建与测试（英文）](docs/BUILD.md) · [第三方声明](THIRD-PARTY.txt)</sub>
-
-<sub>[Lobe Icons](https://github.com/lobehub/lobe-icons) · [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate)</sub>

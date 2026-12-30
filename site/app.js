@@ -5,8 +5,10 @@ import { localizeDemo } from './demo.js';
 const $ = id => document.getElementById(id);
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 function pageLanguage() {
-  const explicit = new URL(location.href).searchParams.get('lang');
-  const locale = explicit || navigator.language || navigator.languages?.[0] || 'en';
+  const url = new URL(location.href);
+  const page = Object.keys(strings).find(lang => url.pathname.endsWith('/' + lang + '.html'));
+  if (page) return page;
+  const locale = url.searchParams.get('lang') || navigator.language || 'en';
   return locale.split(/[-_]/, 1)[0].toLowerCase();
 }
 
@@ -14,7 +16,19 @@ function localize(language) {
   const lang = Object.hasOwn(strings, language) ? language : 'en';
   const t = strings[lang];
   document.documentElement.lang = lang;
+  document.title = t.title;
   document.querySelector('meta[name=description]').content = t.tagline;
+  document.querySelector('link[rel=canonical]').href = t.url;
+  document.querySelector('meta[property="og:url"]').content = t.url;
+  document.querySelector('meta[property="og:title"]').content = t.title;
+  document.querySelector('meta[property="og:description"]').content = t.tagline;
+  document.querySelector('meta[property="og:image:alt"]').content = t.previewAlt;
+  document.querySelector('[data-guide=install]').href = t.installUrl;
+  document.querySelector('[data-guide=readme]').href = t.readme;
+  for (const link of document.querySelectorAll('[data-locale]')) {
+    if (link.dataset.locale === lang) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
   $('locale').value = lang;
   $('lang').textContent = lang.toUpperCase();
   document.querySelectorAll('[data-t]').forEach(node => node.textContent = t[node.dataset.t]);
@@ -28,13 +42,21 @@ function localize(language) {
 localize(pageLanguage());
 window.addEventListener('languagechange', () => localize(pageLanguage()));
 setupPickers();
-$('locale').onchange = event => {
-  const lang = event.target.value;
-  localize(lang);
+function selectLanguage(lang) {
   const next = new URL(location.href);
-  next.searchParams.set('lang', lang);
+  next.pathname = new URL(strings[lang].url).pathname;
+  next.searchParams.delete('lang');
   history.replaceState(null, '', next);
-};
+  localize(lang);
+}
+$('locale').onchange = event => selectLanguage(event.target.value);
+for (const link of document.querySelectorAll('[data-locale]')) {
+  link.onclick = event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) return;
+    event.preventDefault();
+    selectLanguage(link.dataset.locale);
+  };
+}
 
 const menu = $('menu');
 $('features').querySelector('a').onclick = () => { $('compatibility').open = true; };
