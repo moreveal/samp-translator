@@ -10,7 +10,6 @@ pub(super) struct DraftRequest {
 }
 
 pub(super) fn tick_draft(
-    page: Page,
     mode: usize,
     svc: Option<&Service>,
     root: &Path,
@@ -51,7 +50,9 @@ pub(super) fn tick_draft(
                 Output::Failed => return Some(String::new()),
                 final_value => final_value.tagged(0xffffff)?,
             };
-            Some(if page.encode_chat(&result, 1024).is_ok() {
+            // Both the local preview and the provider answer go to a Unicode
+            // editor. Only a native submission needs the server's encoding.
+            Some(if Page::Utf8.encode_chat(&result, 4095).is_ok() {
                 result
             } else {
                 String::new()
@@ -160,6 +161,46 @@ unsafe extern "C" fn decode_reply(page: u32, raw: *const u8, len: u32, out: *mut
     value.len() as u32
 }
 
+const UNREPRESENTABLE: i32 = -4;
+
+// Prefer the current page even when both can encode the text. Only a
+// repertoire mismatch can select the detector's corroborated alternative.
+fn wire_page(page: Page, alternative: i32, text: &str) -> Page {
+    if let Some(&other) = Page::ALL.get(alternative as usize)
+        && page.encode_chat(text, usize::MAX) == Err(samp_text::Error::Unrepresentable)
+        && other.encode_chat(text, usize::MAX).is_ok()
+    {
+        return other;
+    }
+    page
+}
+
+#[test]
+fn draft_page_changes_only_for_a_lossless_translation() {
+    use Page::{Cp1252, Cp1257};
+    let alternative = Cp1252 as i32;
+    assert_eq!(wire_page(Cp1257, alternative, "Gav"), Cp1257);
+    assert_eq!(wire_page(Cp1257, alternative, "¿Dónde?"), Cp1252);
+    assert_eq!(wire_page(Cp1257, alternative, "¿Dónde está Иван?"), Cp1257);
+    assert_eq!(wire_page(Cp1257, alternative, "/cmd ¿Dónde?"), Cp1257);
+    let mut bytes = [0xac; 129];
+    for (text, prefix, alt, expected) in [
+        ("/ask ¿Dónde?", "/ask ", -1, UNREPRESENTABLE),
+        ("/ž ¿Dónde?", "/ž ", alternative, UNREPRESENTABLE),
+        ("/ask /otra", "/ask ", alternative, -1),
+        ("/ask ¿Dónde?\n", "/ask ", alternative, -1),
+    ] {
+        let n = unsafe {
+            encode_command_draft(
+                Cp1257 as u32, text.as_ptr(), text.len() as u32, prefix.len() as u32,
+                bytes.as_mut_ptr(), alt,
+            )
+        };
+        assert_eq!(n, expected);
+        assert!(bytes.iter().all(|&b| b == 0xac));
+    }
+}
+
 /// The editor has already compared the prefix to the current authored line.
 /// A command must fit a single submit, including the verb and all separators.
 #[unsafe(no_mangle)]
@@ -169,6 +210,7 @@ unsafe extern "C" fn encode_command_draft(
     len: u32,
     body: u32,
     bytes: *mut u8,
+    alternative: i32,
 ) -> i32 {
     if raw.is_null() || bytes.is_null() || len > 512 || body == 0 || body >= len {
         return -1;
@@ -180,9 +222,16 @@ unsafe extern "C" fn encode_command_draft(
     let verb = prefix.trim_matches(' ');
     if !prefix.ends_with(' ') || !verb.starts_with('/') || verb.len() < 2
         || verb.chars().any(|c| c.is_whitespace() || c.is_control())
-        || text.trim().is_empty() || page.encode_chat(text, 512).is_err()
+        || text.trim().is_empty()
     {
         return -1;
+    }
+    // An alternate encoding must never change the authored command bytes.
+    let page = if prefix.is_ascii() { wire_page(page, alternative, text) } else { page };
+    match page.encode_chat(text, 512) {
+        Ok(_) => {}
+        Err(samp_text::Error::Unrepresentable) => return UNREPRESENTABLE,
+        Err(_) => return -1,
     }
     let encoded = match page.encode_display(value, 128) {
         Ok(bytes) => bytes,
@@ -202,7 +251,7 @@ fn command_draft_keeps_the_prefix_inside_the_wire_limit() {
     let mut encode = |page, value: &str, body| {
         buffer.fill(0xac);
         let n = unsafe {
-            encode_command_draft(page, value.as_ptr(), value.len() as u32, body, buffer.as_mut_ptr())
+            encode_command_draft(page, value.as_ptr(), value.len() as u32, body, buffer.as_mut_ptr(), -1)
         };
         if n > 0 {
             assert_eq!(buffer[n as usize], 0);
@@ -237,6 +286,7 @@ unsafe extern "C" fn encode_draft(
     rest: *mut u8,
     dialog: bool,
     display: *mut u8,
+    alternative: i32,
 ) -> i32 {
     if raw.is_null() || bytes.is_null() || rest.is_null() || len == 0 || len > 4095 {
         return -1;
@@ -248,8 +298,11 @@ unsafe extern "C" fn encode_draft(
     else {
         return -1;
     };
-    let Ok(parts) = samp_text::chat_parts(page, value, 128) else {
-        return -1;
+    let page = wire_page(page, alternative, value);
+    let parts = match samp_text::chat_parts(page, value, 128) {
+        Ok(parts) => parts,
+        Err(samp_text::Error::Unrepresentable) => return UNREPRESENTABLE,
+        Err(_) => return -1,
     };
     let Some(first) = parts.first() else {
         return -1;

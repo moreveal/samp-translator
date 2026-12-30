@@ -22,6 +22,7 @@ pub(super) fn publish_chat(
             wire.as_ptr(),
             wire.len() as u32,
             Page::ALL[view.page].windows_id(),
+            view.outgoing_alternative.map_or(-1, |page| page as i32),
         );
     }
 }

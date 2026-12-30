@@ -137,6 +137,7 @@ pub(super) fn check_preview(
     for (id, file) in [
         (1, "preview.bmp"),
         (58, "mixed-fonts.bmp"),
+        (59, "draft-encoding.bmp"),
         (2, "menu.bmp"),
         (3, "paused.bmp"),
         (4, "draft.bmp"),

@@ -47,6 +47,7 @@ struct Frame {
     int page = 0, mode = 0, status = 0;
     std::array<Item, 100> entries;
     unsigned codePage = 0;
+    int outgoingAlternative = -1;
 };
 struct Hit {
     RECT rect{};

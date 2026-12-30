@@ -496,6 +496,47 @@ extern "C" bool st_check_command_echo(const char *source, const char *translated
     return sent;
 }
 
+// Exercise the native command reader without sending to a game server.
+extern "C" int st_check_spanish_draft(int mode, unsigned step, int page, int alternative) {
+    static unsigned char edit[128]{};
+    static void *owner[3]{nullptr, nullptr, edit};
+    const wchar_t *source = L"/duda где находится автошкола?";
+    memcpy(edit + 0x4d, &source, sizeof(source));
+    Field field{owner, edit};
+    Frame frame{};
+    frame.flags = 256;
+    frame.mode = mode;
+    frame.page = page;
+    frame.outgoingAlternative = alternative;
+    const auto value = field.value();
+    if (step == 0) {
+        clear();
+        request(field, frame, value, false);
+        draft.started -= 65;
+        request(field, frame, value, false);
+        return draft.queued && !draft.finalRequested ? 1 : -__LINE__;
+    }
+    request(field, frame, value, false);
+    if (draft.state == DraftState::Waiting) return 0;
+    if (draft.state != DraftState::Ready) return -__LINE__;
+    if (step == 1) {
+        if (draft.translated != "/duda ¿Dónde está la autoescuela?" || !routeEnter(frame, field, false) ||
+            !draft.finalRequested || !draft.enterUntil)
+            return -__LINE__;
+        draft.enterUntil = 1; // Simulate a response after the local grace period.
+        return 1;
+    }
+    const auto previous = process;
+    const int before = calls;
+    process = reinterpret_cast<Process>(captureSubmit);
+    bool sent = submitWhenReady(frame, field, value);
+    process = previous;
+    const bool ok = sent && calls == before + 1 && captured == "/duda \xbf" "D\xf3nde queda la autoescuela?" &&
+                    !submitWhenReady(frame, field, value);
+    clear();
+    return ok ? 1 : -__LINE__;
+}
+
 extern "C" int st_check_command_draft(unsigned sample, int mode) {
     if (inputBase || sample > 1) return -__LINE__;
     static room::Text editor;

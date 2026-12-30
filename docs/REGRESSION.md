@@ -92,6 +92,8 @@ In a private fullscreen session, repeat Alt+Tab several times with an original, 
 
 ## Outgoing RPC checks
 
+Run `spanish_command_previews_locally_then_submits_only_the_provider_answer` with the embedded worker and loopback endpoint. Check that the local preview remains visible on a mismatched code page, the provider receives only the body and the command is submitted once with the final answer after the local grace period. Run `draft_page_changes_only_for_a_lossless_translation` and the detector tests for ambiguous accents and conflicting evidence. Inspect DX9 case 59 (`draft-encoding.bmp`) for a readable error, intact translation and accessible edit arrow.
+
 Run the `echo_` tests with `--include-ignored` and an installed ru-en CPU model. All incoming translation paths share up to 32 accepted sends for four seconds. Every new matching message can reuse the same original without extending the deadline. The longest exact match wins, with the most recent send breaking ties. Keep the protected span with its observation across redraws and model retries. Check that the CPU receives only the surrounding prose and that hover still shows the server bytes. Protected results stay out of shared text caches.
 
 Run `echo_restores_authored_question_after_command_dispatch` and `echo_text_spans_survive_separate_draws_reordering_and_repetition`. The client must receive the full command once. A returned question without the command or its numeric field must show the exact authored question, including case and punctuation. Repeat with separate draws, multiple fragments in a different order, and a message that contains only the number. The number alone must not trigger a substitution.

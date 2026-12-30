@@ -727,7 +727,7 @@ pub fn tick(
         });
         (draft, tasks, std::mem::take(&mut q.reset_dialog))
     };
-    outgoing::tick_draft(page, mode, svc.as_deref(), root, reverse, draft);
+    outgoing::tick_draft(mode, svc.as_deref(), root, reverse, draft);
     let Some(svc) = svc else { return };
     if reset_dialog && let Some(path) = svc.paths.get_mut(&Surface::Dialog.route()) {
         path.reset_decoder();

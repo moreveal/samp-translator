@@ -57,6 +57,8 @@ An endpoint's encoding file contains a stable marker followed by the Windows ID.
 
 A change rebuilds the visible history from original bytes, invalidates the surface and draft generations, and resets both directions without requesting a new model.
 
+Western accents and inverted punctuation compete with Baltic and Central European letters at the same byte values. While a confirmed Latin page is still untrusted, a translated send can use the server language's Latin fallback if the active page cannot encode it and the fallback round-trips the entire body. At least three of the last four observations must give the fallback a top score of eight or more, and none may favor the active page over it. This decision applies to one submission. It leaves incoming decoding and persistence unchanged. Non-ASCII command prefixes, manual edits and unchanged sends cannot take this route. Revisit the threshold if independent mixed-language samples show incorrect sends.
+
 ### Unicode output and font coverage
 
 The server page controls native input and outgoing wire bytes. The stock chat can reuse a local narrow draw only after exact conversion, with UTF-16 runs available for wide rendering. The room adapter passes UTF-8 directly to the host. A correct Unicode string can still encounter a missing glyph.
@@ -141,6 +143,8 @@ The adapter has no argument schema for custom commands. It excludes password dia
 2. The ASI captures the request revision together with the text, path and outgoing epoch. The reverse service runs the text through the pipeline.
 3. Before publishing, the ASI checks that the revision, epoch and text still match. The editor displays partial results and uses a current final result for a translated submit. Alt + Enter uses the current field.
 4. The native editor retains control over the field and the submit route. The Rust encoding boundary checks whether the result fits the target format.
+
+Keep the preview and final answer in Unicode until submission. An explicit online request can outlast the local preview grace period. Changing the draft, losing focus or opening settings cancels the queued send. If encoding fails in the editor, retain the text and show the reason so the player can edit it.
 
 ## Object material text
 

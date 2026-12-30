@@ -939,7 +939,12 @@ void draftBar(float scaleX, float scaleY, float scale) {
     if (hint.state == 3)
         keys = tr("Enter — отправить исправленный текст", "Enter — send edited text",
                   "Enter — надіслати виправлений текст", "Enter — 发送编辑后的文本");
-    bool showKeys = !hint.dialog && !menu && hint.canSubmit;
+    if (hint.encodingError)
+        keys = tr("Не отправлено. Кодировка сервера не поддерживает часть символов. Измените текст.",
+                  "Not sent. The server encoding cannot represent some characters. Edit the text.",
+                  "Не надіслано. Кодування сервера не підтримує деякі символи. Змініть текст.",
+                  "未发送。服务器编码不支持部分字符。请修改文本。");
+    bool showKeys = !menu && (hint.encodingError || (!hint.dialog && hint.canSubmit));
     float height = body + (showKeys ? CalcTextSize(keys, nullptr, false, width - 24).y + 5 : 0);
     auto position = draftPosition(hint, scale, screen, width, height, room);
     float x = position.x, y = position.y;
@@ -1204,9 +1209,10 @@ extern "C" bool st_check_chat_version() {
 }
 
 extern "C" void st_publish(unsigned profile, int page, int mode, int status, unsigned flags, bool external, const Message *data,
-                           unsigned count, unsigned codePage) {
+                           unsigned count, unsigned codePage, int outgoingAlternative) {
     auto f = std::make_shared<Frame>();
     f->codePage = codePage;
+    f->outgoingAlternative = outgoingAlternative;
     f->external = external;
     f->profile = profile;
     f->flags = flags;
@@ -1557,7 +1563,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             check == 56 ? testedCommand : check == 4 ? testedTranslation : "",
             check == 5 ? 1 : 2, 41, 169, 424, GetTickCount64() - 380};
     }
-    if (check == 4 || check == 56) {
+    if (check == 4 || check == 56 || check == 59) {
         for (auto &word : live.words)
             word.born = GetTickCount64() - 300;
     }

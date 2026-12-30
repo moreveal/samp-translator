@@ -8,6 +8,7 @@ struct DraftHint {
     ULONGLONG since = 0;
     bool dialog = false;
     bool canEdit = true, canSubmit = true;
+    bool encodingError = false;
 };
 inline DraftHint hint;
 enum class ReplyStatus { Idle, Translating, Sent, Cancelled, Failed };

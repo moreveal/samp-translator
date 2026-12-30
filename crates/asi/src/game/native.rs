@@ -93,6 +93,7 @@ unsafe extern "C" {
         data: *const Message,
         count: u32,
         code_page: u32,
+        outgoing_alternative: i32,
     );
     fn room_controls_extra() -> u32;
     fn room_controls_status() -> u32;

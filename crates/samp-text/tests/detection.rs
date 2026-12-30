@@ -125,6 +125,38 @@ fn international_streams() {
 }
 
 #[test]
+fn western_accents_do_not_turn_spanish_into_baltic_or_central_european_text() {
+    for lines in [
+        ["El taxi está aquí", "Te buscan en la comisaría", "Sigue por esta vía", "Tienes un día libre"],
+        ["Está cerrado", "Vuelve más tarde", "Espera al mecánico", "Ya vendrá"],
+        ["El vehículo está aquí", "La policía llegó", "Sigue por esta vía", "Tienes un día libre"],
+        ["Más información", "Tu saldo aumentó", "Estás en la estación", "Sal de aquí"],
+        ["¿Cómo te llamas?", "¿Dónde estamos?", "¿Cuándo vuelve?", "¡Sí, ya llegué!"],
+    ] {
+        let mut d = Detector::default();
+        for line in lines {
+            feed(&mut d, Cp1252, &[line], "es");
+            assert_eq!(d.active("es"), Cp1252, "{line}");
+        }
+    }
+}
+
+#[test]
+fn outgoing_alternative_needs_recent_evidence_and_cannot_replace_a_trusted_page() {
+    let mut d = Detector::default();
+    let baltic = ["Šiandien grįšiu vėliau", "Ačiū už pagalbą", "Ar gali nuvežti į stotį"];
+    feed(&mut d, Cp1257, &baltic, "es");
+    assert_eq!(d.confirmed(), Some(Cp1257));
+    assert_eq!(d.outgoing_alternative("es"), None);
+    let western = ["¿Cómo estás?", "¿Dónde vives?", "¡Qué frío!", "¿Ya llegó el autobús?"];
+    feed(&mut d, Cp1252, &western, "es");
+    assert_eq!(d.outgoing_alternative("es"), Some(Cp1252));
+    assert_eq!(d.active("es"), Cp1257);
+    assert_eq!(d.outgoing_alternative("ru"), None);
+    assert_eq!(Detector::new(Some(Cp1257)).outgoing_alternative("es"), None);
+}
+
+#[test]
 fn ambiguity_noise_and_spam_never_confirm() {
     let mut d = Detector::default();
     for n in 0..200 {

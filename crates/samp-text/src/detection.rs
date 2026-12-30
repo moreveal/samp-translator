@@ -59,6 +59,28 @@ impl Detector {
         self.confirmed.filter(|_| self.trusted)
     }
 
+    /// A provisional Latin decoder can lag behind new evidence. Offer the
+    /// server language's page only for a translation the primary cannot send.
+    /// Never train the incoming detector on our own generated text.
+    pub fn outgoing_alternative(&self, language: &str) -> Option<Page> {
+        use Page::*;
+        let current = self.confirmed?;
+        let candidate = fallback(language);
+        let latin = |p| matches!(p, Cp1250 | Cp1252 | Cp1254 | Cp1257 | Cp1258);
+        if self.trusted || language.is_empty() || candidate == current || !latin(current) || !latin(candidate) {
+            return None;
+        }
+        let mut support = 0;
+        for row in self.history.iter().rev().take(4) {
+            let score = row[candidate as usize];
+            if row[current as usize] > score {
+                return None;
+            }
+            support += usize::from(score >= 8 && score == *row.iter().max()?);
+        }
+        (support >= 3).then_some(candidate)
+    }
+
     /// The caller supplies new native messages in arrival order, never redraws.
     pub fn observe(&mut self, bytes: &[u8], language: &str) {
         if bytes.is_ascii() || bytes.len() > 4096 {
@@ -316,10 +338,10 @@ fn quality(page: Page, text: &str, bytes: &[u8]) -> i16 {
                     Cp1254 => "çğıöşüâîû",
                     Cp1257 => "ąčęėįšųūžāēģīķļņõäöü",
                     Cp1258 => "ăâđêôơưàáèéìíòóùúý\u{300}\u{301}\u{303}\u{309}\u{323}",
-                    _ => "àáâãäåæçèéêëìíîïðñòóôõöøùúûüýÿœßþ",
+                    _ => "àáâãäåæçèéêëìíîïðñòóôõöøùúûüýÿœßþ¿¡",
                 };
                 marked += i32::from(alphabet.contains(lower));
-                c.is_alphabetic() || (page == Cp1258 && alphabet.contains(lower))
+                c.is_alphabetic() || alphabet.contains(lower)
             }
         };
         bad += i32::from(!good);
@@ -367,7 +389,9 @@ fn quality(page: Page, text: &str, bytes: &[u8]) -> i16 {
                 Cp1254 => "şğı",
                 Cp1257 => "ėįųūāēģīķļņ",
                 Cp1258 => "ơưđă\u{300}\u{301}\u{303}\u{309}\u{323}",
-                _ => "àèùãõœñþð",
+                // Western á/í and opening punctuation must compete equally
+                // with Baltic į/ķ and Central European ż at the same bytes.
+                _ => "àáèíùãõœñþð¿¡",
             };
             8 + 3 * i16::from(
                 text.chars()

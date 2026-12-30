@@ -139,11 +139,13 @@ bool replyStillValid(PendingReply &p, const Frame &f, void *d) {
     return !p.closed && d == p.dialog && inputDialog(d, p.header);
 }
 enum class ReplyAction { Wait, Send, Cancel };
-ReplyAction finishReply(const PendingReply &p, DraftResult result, const char *text, RpcStream &translated) {
+ReplyAction finishReply(const PendingReply &p, DraftResult result, const char *text, RpcStream &translated,
+                        int alternative = -1) {
     if (result == DraftResult::Pending || result == DraftResult::Preview)
         return ReplyAction::Wait;
     char bytes[129]{}, rest[4096]{};
-    if (result != DraftResult::Final || encode_draft(p.page, text, unsigned(strlen(text)), bytes, rest, true) <= 0)
+    if (result != DraftResult::Final ||
+        encode_draft(p.page, text, unsigned(strlen(text)), bytes, rest, true, nullptr, alternative) <= 0)
         return ReplyAction::Cancel;
     composeRpc(translated, p.header, 6, bytes);
     return ReplyAction::Send;
@@ -171,7 +173,7 @@ bool advanceReply(const Frame &f, bool enabled, void *d, bool connected, Rpc sen
     char text[4096]{};
     RpcStream translated;
     const auto result = static_cast<DraftResult>(outgoing_result(text, sizeof text));
-    auto action = finishReply(pending, result, text, translated);
+    auto action = finishReply(pending, result, text, translated, f.outgoingAlternative);
     if (action == ReplyAction::Wait)
         return true;
     auto p = pending;

@@ -554,6 +554,54 @@ fn editor_requests_online_only_on_explicit_actions() {
 }
 
 #[test]
+#[ignore = "requires the embedded worker and a loopback endpoint"]
+fn spanish_command_previews_locally_then_submits_only_the_provider_answer() {
+    use crate::surfaces::{self, Reverse};
+    unsafe extern "C" {
+        fn st_check_spanish_draft(mode: i32, step: u32, page: i32, alternative: i32) -> i32;
+    }
+    let _lock = surfaces::tests::FIXTURE.lock().unwrap();
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+    let mode = crate::view::MODES.iter().position(|m| m.0 == "es-ru").unwrap();
+    let (profile, task) = endpoint("¿Dónde queda la autoescuela?", 200);
+    let mut cfg = Settings { output: 10, local_backup: [false; 8], ..Default::default() };
+    cfg.profiles[10] = profile;
+    PATH_CONTEXT.with_borrow_mut(|c| *c = Some((cfg.into(), root.clone(), mode)));
+    let previous = ONLINE_OUT.swap(64, Relaxed);
+    let page = Page::Cp1257;
+    surfaces::configure(256, page as u32);
+    let (local, requests, replies) = crate::service::tests::ready_service(false);
+    let mut back = Some(Reverse::shared(local));
+    let mut router = crate::language::Router::default();
+    let editor = |step| unsafe {
+        st_check_spanish_draft(mode as i32, step, page as i32, Page::Cp1252 as i32)
+    };
+    assert_eq!(editor(0), 1);
+    surfaces::tick(page, mode, None, &root, &mut back, &mut router);
+    let body = "где находится автошкола?";
+    assert_eq!(requests.try_recv().unwrap().0, body);
+    assert!(back.as_mut().unwrap().inner().paths.is_empty());
+    replies.send("¿Dónde está la autoescuela?".into()).unwrap();
+    surfaces::tick(page, mode, None, &root, &mut back, &mut router);
+    assert_eq!(editor(1), 1);
+    let start = Instant::now();
+    loop {
+        surfaces::tick(page, mode, None, &root, &mut back, &mut router);
+        let result = editor(2);
+        if result != 0 {
+            assert_eq!(result, 1);
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(task.join().unwrap(), body);
+    surfaces::configure(0, 0);
+    ONLINE_OUT.store(previous, Relaxed);
+    PATH_CONTEXT.with_borrow_mut(|c| *c = None);
+}
+
+#[test]
 fn saving_unused_profile_keeps_the_active_route_and_usage() {
     let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
     let mut cfg = Settings {

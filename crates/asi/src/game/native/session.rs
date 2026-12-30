@@ -37,6 +37,7 @@ mod translators;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ChatViewState {
     page: usize,
+    outgoing_alternative: Option<Page>,
     mode: usize,
     status: i32,
     answer_revision: u64,
@@ -100,6 +101,7 @@ pub(crate) fn session(
             profile,
             ChatViewState {
                 page,
+                outgoing_alternative: None,
                 mode,
                 status: 0,
                 answer_revision: 0,
@@ -320,6 +322,7 @@ pub(crate) fn session(
         let visible = !external || events & (1 << 25) != 0;
         let state = ChatViewState {
             page,
+            outgoing_alternative: detector.outgoing_alternative(language),
             mode,
             status,
             answer_revision: service.as_ref().map_or(0, |s| s.revision),

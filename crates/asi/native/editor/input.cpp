@@ -9,8 +9,8 @@ extern "C" bool online_outgoing(bool);
 extern "C" bool outgoing_preview(const char *, unsigned, bool);
 extern "C" bool outgoing_route(const char *, unsigned, bool);
 extern "C" int outgoing_result(char *, unsigned);
-extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr);
-extern "C" int encode_command_draft(unsigned, const char *, unsigned, unsigned, char *);
+extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr, int = -1);
+extern "C" int encode_command_draft(unsigned, const char *, unsigned, unsigned, char *, int);
 #include <intrin.h>
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -303,11 +303,13 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
             clear();
             return;
         }
-        n = encode_command_draft(f.page, text.data(), unsigned(text.size()), unsigned(draft.body), sub.bytes);
+        n = encode_command_draft(f.page, text.data(), unsigned(text.size()), unsigned(draft.body), sub.bytes,
+                                 f.outgoingAlternative);
         if (n > 0 && text.size() < sizeof(first)) memcpy(first, text.c_str(), text.size() + 1);
         else if (n > 0) n = -3;
     } else {
-        n = encode_draft(f.page, text.data(), unsigned(text.size()), sub.bytes, rest, field.dialog, first);
+        n = encode_draft(f.page, text.data(), unsigned(text.size()), sub.bytes, rest, field.dialog, first,
+                         draft.state == DraftState::Ready ? f.outgoingAlternative : -1);
     }
     ChatSend receipt{draft.epoch};
     if (!field.dialog && n > 0) {
@@ -1067,6 +1069,15 @@ extern "C" bool st_check_editor_encoding() {
     DestroyWindow(wide);
     return ok && !attached;
 }
+// An explicit provider request can take longer than the local preview
+// grace period. Edits, focus loss and settings still cancel the action.
+static bool submitWhenReady(const Frame &f, const Field &field, const std::string &value) {
+    if (!draft.enterUntil || draft.state != DraftState::Ready ||
+        (!draft.finalRequested && GetTickCount64() > draft.enterUntil))
+        return false;
+    submit(field, f, value);
+    return true;
+}
 void updateDraft(const Frame &f, bool focused, bool settings) {
     if (rpcOriginal) {
         rpcThread = GetCurrentThreadId();
@@ -1074,7 +1085,7 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
             return;
     }
     // Keep the draft visible, but never complete a queued send behind settings.
-    if (settings && !settingsVisible.load()) {
+    if (settings) {
         draft.enterUntil = 0;
         draft.editWhenReady = false;
     }
@@ -1095,16 +1106,13 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
         return;
     }
     if (!editing) request(field, f, value, false);
-    auto now = GetTickCount64();
     if (draft.editWhenReady && draft.state == DraftState::Ready) {
         draft.editWhenReady = false;
         editDraft();
         return;
     }
-    if (draft.enterUntil && draft.state == DraftState::Ready && now <= draft.enterUntil) {
-        submit(field, f, value);
+    if (submitWhenReady(f, field, value))
         return;
-    }
     if (value != draft.errorValue)
         draft.error = 0;
     auto panel = get<void *>(field.owner, field.dialog ? 28 : 4);
@@ -1118,15 +1126,16 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
     int y = get<int>(panel, 0x11a) + get<int>(geometry, 12);
     if (!field.dialog)
         y += get<int>(geometry, 20) + 5;
+    const bool encodingError = draft.error == -4;
     hint = {draft.state == DraftState::UseField ? draft.source : draft.translated,
-            draft.error ? draft.error : static_cast<int>(draft.state),
+            draft.error && !encodingError ? draft.error : static_cast<int>(draft.state),
             x,
             y,
             get<int>(geometry, 16),
             draft.started,
             field.dialog,
             field.hosted() ? (room::event && room::set) : (api.focus && api.setWide && api.caret),
-            !field.hosted() || (room::submit && room::assign)};
+            !field.hosted() || (room::submit && room::assign), encodingError};
 }
 static void beginEdit() {
     draft.state = DraftState::UseField;

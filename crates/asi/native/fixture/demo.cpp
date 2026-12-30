@@ -248,6 +248,10 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
         return check ? -__LINE__ : 0;
     if (check == 58)
         return checkUiFonts(d, window, *f, image);
+    if (check == 59) {
+        hint = {"/duda ¿Dónde está la autoescuela?", 2, 41, 169, 360, GetTickCount64() - 500};
+        hint.encodingError = true;
+    }
     if (check == 11 || check == 13) {
         auto sample = std::make_shared<Frame>(*f);
         sample->mode = previewRoute("EN", check == 11 ? "SR" : "ZH");
@@ -334,6 +338,10 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     }
     if (check == 4 && (!result || !testEditClick(window)))
         return check ? -__LINE__ : 0;
+    if (check == 59) {
+        hint = {};
+        if (IsRectEmpty(&editButton)) return -__LINE__;
+    }
     if (check == 56) {
         const bool full = hint.state == 2 && hint.text == testedCommand && !IsRectEmpty(&editButton);
         hint = {};
