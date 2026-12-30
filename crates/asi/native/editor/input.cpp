@@ -1,5 +1,6 @@
 #include "../client.h"
 #include "input.h"
+#include "../system_font.h"
 #include <commctrl.h>
 #pragma comment(lib, "comctl32.lib")
 extern "C" void chat_event(unsigned);

@@ -1002,6 +1002,17 @@ namespace {
                                        DWORD, LPCWSTR, void **);
     using MakeSprite = HRESULT(WINAPI *)(IDirect3DDevice9 *, void **);
 
+// The legacy D3DX font needs managed textures, which 9Ex does not offer.
+// Only the hidden fixture creates an Ex device while a game is fullscreen.
+HMODULE previewFontLibrary(IDirect3DDevice9 *d) {
+    IDirect3DDevice9Ex *ex = nullptr;
+    if (SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(&ex)))) {
+        ex->Release();
+        return LoadLibraryExW(L"d3dx9_43.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    return LoadLibraryExW(L"d3dx9_25.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
 struct PreviewFonts {
     HMODULE library=nullptr;
     void *font=nullptr,*batch=nullptr;
@@ -1013,7 +1024,7 @@ struct PreviewFonts {
     }
     bool ready(IDirect3DDevice9 *d, int fontHeight = -16){
         if(font && batch)return true;
-        library=LoadLibraryExW(L"d3dx9_25.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        library=previewFontLibrary(d);
         if(!library)return false;
         auto create=reinterpret_cast<MakeFont>(GetProcAddress(library,"D3DXCreateFontW"));
         auto sprite=reinterpret_cast<MakeSprite>(GetProcAddress(library,"D3DXCreateSprite"));
@@ -1140,7 +1151,7 @@ bool previewChat(IDirect3DDevice9 *d,const Frame &frame,POINT mouse,bool force,H
 bool testChatFont(IDirect3DDevice9 *d, const Frame &f) {
     if (!testDraft() || !testTableLayout())
         return false;
-    auto dx = LoadLibraryExW(L"d3dx9_25.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    auto dx = previewFontLibrary(d);
     if (!dx)
         return false;
     auto create = reinterpret_cast<MakeFont>(GetProcAddress(dx, "D3DXCreateFontW"));

@@ -1,4 +1,5 @@
 #include "../editor/input.h"
+#include "../system_font.h"
 #include <cmath>
 #include <chrono>
 #include "imgui.h"
@@ -1250,7 +1251,6 @@ extern "C" void label_view(const float *, const float *);
 void lostUi() {
     label_view(nullptr, nullptr);
     pendingTip=nullptr;
-    compactScripts = 0;
     if (ctx && device) {
         ImGui::SetCurrentContext(ctx);
         invalidateUiObjects();
@@ -1315,10 +1315,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     const bool showReply = !demo && !menu && replyStatus != ReplyStatus::Idle &&
         (replyStatus == ReplyStatus::Translating || GetTickCount64() - replySince <
             (replyStatus == ReplyStatus::Sent ? 1300u : 4500u));
-    const unsigned scripts = selectedScripts(f.mode, check == 49 ? englishLocale : locale);
-    if (scripts != compactScripts || d != device)
-        compactScripts = 0;
-    UiGlyphs glyphs{compactScripts ? scripts & ~(Korean | Chinese) : scripts};
+    UiGlyphs glyphs{selectedScripts(f.mode, check == 49 ? englishLocale : locale)};
     if (hint.state) {
         if (hint.state > 0)
             glyphs.includeText(hint.text);
@@ -1387,7 +1384,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         }
         device = d;
     }
-    if (!uploadFonts(*io.Fonts, scripts, demo && failFontLock))
+    if (!uploadFonts(*io.Fonts, demo && failFontLock))
         return skipUi();
     // A very small viewport scales the entire settings canvas and its hit targets together.
     // A short Connections panel still shares the canvas with all five switch rows.
@@ -1700,7 +1697,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (check == 16)
         return localeOpened;
     if (switchChinese || restoreChinese) {
-        const bool compact = !(loadedGlyphs.scripts & Chinese) && io.Fonts->TexDesiredWidth == 0;
+        const bool compact = io.Fonts->TexWidth * io.Fonts->TexHeight <= 1024 * 512;
         const bool readable = check != 49
             ? menuHanAvailable && textLocale == chineseLocale && coversMenuHan(*io.Fonts->Fonts[0])
             : !menuHanAvailable && textLocale == englishLocale && strstr(localeHelp(), "Windows");

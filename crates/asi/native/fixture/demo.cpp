@@ -51,8 +51,8 @@ static D3DPRESENT_PARAMETERS previewParameters(HWND window) {
     return params;
 }
 
-// A fullscreen device on the same display can briefly own the adapter.
-// Retry only a lost device in the hidden fixture, never in the game.
+// An exclusive fullscreen game can keep the adapter unavailable for the
+// whole run. Only the hidden fixture can borrow a windowed 9Ex device.
 static HRESULT createPreviewDevice(IDirect3D9 *api, HWND window, IDirect3DDevice9 **out, bool check) {
     for (unsigned attempt = 0;; ++attempt) {
         auto params = previewParameters(window);
@@ -60,6 +60,20 @@ static HRESULT createPreviewDevice(IDirect3D9 *api, HWND window, IDirect3DDevice
                                         D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, out);
         if (!check || result != D3DERR_DEVICELOST || attempt >= 120)
             return result;
+        if (attempt == 1) {
+            using CreateEx = HRESULT(WINAPI *)(UINT, IDirect3D9Ex **);
+            auto module = GetModuleHandleW(L"d3d9.dll");
+            auto create = module ? reinterpret_cast<CreateEx>(GetProcAddress(module, "Direct3DCreate9Ex")) : nullptr;
+            IDirect3D9Ex *ex = nullptr;
+            if (create && SUCCEEDED(create(D3D_SDK_VERSION, &ex)) && ex) {
+                params = previewParameters(window);
+                result = ex->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
+                                          D3DCREATE_SOFTWARE_VERTEXPROCESSING, &params, out);
+                ex->Release();
+                if (SUCCEEDED(result))
+                    return result;
+            }
+        }
         Sleep(250);
     }
 }
@@ -210,22 +224,39 @@ static int checkUiFonts(IDirect3DDevice9 *d, HWND window, Frame frame, const wch
     }
     item.original = "Č Ж שלום سلام 中 한";
     item.source = {{0xffff00, item.original}};
-    if (!draw() || !has(L'Č') || !has(L'ש') || !has(L'س') || !has(L'中') || has(L'文'))
-        return -__LINE__;
+    {
+        FontResetProbe probe;
+        if (!draw() || !has(L'Č') || !has(L'ש') || !has(L'س') || !has(L'中') || has(L'文') ||
+            probe.largest >= 1024 * 1024)
+            return -__LINE__;
+    }
     const bool korean = has(L'한');
     if (has(L'국') || !capture(d, image))
         return -__LINE__;
 
-    // Exercise both route directions and a failed upload of a large atlas.
+    // Selecting a route must not preload a whole script. Exercise a new
+    // visible character, a failed upload, and recovery with the same mask.
     frame.mode = previewRoute("EN", "ZH");
-    if (!frame.mode || !draw() || !has(L'文') || FAILED(resetPreview(d, window)))
+    if (!frame.mode || !draw() || !has(L'中') || has(L'文'))
         return -__LINE__;
+    item.original = "中文";
+    item.source = {{0xffffff, item.original}};
+    if (!draw() || !has(L'文') || !has(L'中') || atlas.TexWidth * atlas.TexHeight > 1024 * 512 ||
+        FAILED(resetPreview(d, window)))
+        return -__LINE__;
+    mask = atlas.TexPixelsAlpha8;
     if (draw(true) || previewLateFrame() || ImGui::GetIO().Fonts->TexID)
         return -__LINE__;
-    if (!draw() || !has(L'中') || has(L'文'))
+    if (!draw() || !has(L'中') || !has(L'文') || atlas.TexPixelsAlpha8 != mask)
         return -__LINE__;
     frame.mode = previewRoute("KO", "EN");
-    if (!frame.mode || !draw() || (korean && !has(L'국')))
+    item.original = "한";
+    item.source = {{0xffffff, item.original}};
+    if (!frame.mode || !draw() || has(L'中') || has(L'국') || (korean && !has(L'한')))
+        return -__LINE__;
+    item.original = "한국";
+    item.source = {{0xffffff, item.original}};
+    if (!draw() || (korean && !has(L'국')) || atlas.TexWidth * atlas.TexHeight > 1024 * 512)
         return -__LINE__;
     frame.mode = previewRoute("EN", "RU");
     item.original = "Hello";

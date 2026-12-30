@@ -17,7 +17,8 @@ using Ranges = std::vector<unsigned>;
 using Getter = const unsigned *(__thiscall *)(void *);
 Getter original = nullptr;
 Layout host;
-struct Blob { const void *data; unsigned size; };
+using system_font::Blob;
+using system_font::File;
 static_assert(sizeof(Blob) == 8);
 struct Plan {
     Ranges glyphs, missing;
@@ -30,39 +31,6 @@ Pair pair = nullptr;
 // Only the extra face we supply gets the narrower range. A user-selected
 // face retains every native range as well as the requested extensions.
 thread_local const Plan *merging = nullptr;
-
-// Open only a local installed font. The renderer borrows the read-only
-// mapping just like its other resident faces. No installation or download.
-struct File {
-    Blob blob{};
-    bool tried = false;
-    const Blob *open(const wchar_t *name) {
-        if (tried) return blob.data ? &blob : nullptr;
-        tried = true;
-        wchar_t path[MAX_PATH]{};
-        auto n = GetWindowsDirectoryW(path, MAX_PATH);
-        if (!n || n >= MAX_PATH || wcscat_s(path, L"\\Fonts\\") || wcscat_s(path, name))
-            return nullptr;
-        auto file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return nullptr;
-        LARGE_INTEGER size{};
-        auto valid = GetFileSizeEx(file, &size) && size.QuadPart >= 12 && size.QuadPart <= 48 * 1024 * 1024;
-        auto mapping = valid ? CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
-        CloseHandle(file);
-        if (!mapping) return nullptr;
-        auto view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-        CloseHandle(mapping);
-        if (!view) return nullptr;
-        if (memcmp(view, "\0\x01\0\0", 4) && memcmp(view, "ttcf", 4)) {
-            UnmapViewOfFile(view);
-            return nullptr;
-        }
-        blob = {view, size.LowPart};
-        return &blob;
-    }
-    ~File() { if (blob.data) UnmapViewOfFile(blob.data); }
-};
 
 const Blob *systemFace(Script kind) {
     static File latin, backup, korean, chinese, japanese;
