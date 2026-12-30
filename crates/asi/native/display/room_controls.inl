@@ -12,6 +12,7 @@ struct Layout {
     Code base = nullptr;
     Code combo = nullptr, preview = nullptr, panelSize = nullptr, panelDraw = nullptr, shortAdd = nullptr;
     Code fieldSize = nullptr, wrapped = nullptr;
+    Code fontMeasure = nullptr, tabSize = nullptr, tabDraw = nullptr;
     std::array<Span, 8> literals{};
 };
 
@@ -25,7 +26,7 @@ bool identify(HMODULE module, Layout &out) {
         if (used < out.literals.size()) out.literals[used++] = {p, p+n};
     }) || !used) return false;
     if (!compat::forEachCode(module, [&](Code start, unsigned length) {
-        Code sites[11]{};
+        Code sites[14]{};
         if (!room_find_controls(start, length, sites)) return;
         if (out.measure) { conflict = true; return; }
         out.measure = sites[0];
@@ -39,6 +40,9 @@ bool identify(HMODULE module, Layout &out) {
         out.shortAdd = sites[8];
         out.fieldSize = sites[9];
         out.wrapped = sites[10];
+        out.fontMeasure = sites[11];
+        out.tabSize = sites[12];
+        out.tabDraw = sites[13];
     })) return false;
     return !conflict && out.measure && out.add;
 }
@@ -97,6 +101,40 @@ struct Measurements {
     void clear() { for (auto &item : items) item.begin = nullptr; }
 };
 thread_local Measurements labels;
+
+// Room tabs pass a NUL-terminated dynamic title to both calls. The badge
+// uses the same font between them. Only pair the two verified title sites.
+struct Tab {
+    Label label{};
+    const void *font = nullptr;
+    char source[257]{};
+
+    Label *begin(const Layout &owner, Code caller, const void *face, const char *text, const char *end) {
+        if (!caller || caller != owner.tabSize) return nullptr;
+        label.begin = nullptr;
+        if (!face || !text || end) return nullptr;
+        auto n = strnlen_s(text, sizeof source);
+        if (!n || n >= sizeof source) return nullptr;
+        memcpy(source, text, n+1);
+        font = face;
+        label.begin = text;
+        label.length = unsigned(n);
+        label.epoch = 0;
+        return &label;
+    }
+    Label *take(const Layout &owner, Code caller, const void *face, const char *text, const char *end) {
+        if (!caller || caller != owner.tabDraw) return nullptr;
+        auto expected = label.begin;
+        label.begin = nullptr;
+        if (!expected || expected != text || font != face || end || !label.epoch ||
+            strnlen_s(text, sizeof source) != label.length || memcmp(text, source, label.length))
+            return nullptr;
+        return &label;
+    }
+};
+thread_local Tab tab;
+using FontMeasure = float *(__thiscall *)(void *, float *, const char *, const char *, unsigned, float);
+FontMeasure fontMeasure = nullptr;
 using Measure = float *(__cdecl *)(float *, const char *, const char *, bool, float);
 using Add = void (__thiscall *)(void *, void *, float, const float *, unsigned, const char *,
                                 const char *, float, const void *, unsigned, unsigned);
@@ -165,11 +203,25 @@ float *__cdecl size(float *out, const char *text, const char *end, bool hide, fl
     return measure(out, text, end, hide, wrap);
 }
 
+float *__fastcall sizeTab(void *font, void *, float *out, const char *text, const char *end,
+                          unsigned flags, float wrap) {
+    auto caller = static_cast<Code>(_ReturnAddress());
+    if (auto item = tab.begin(host, caller, font, text, end)) {
+        item->epoch = room_control_label(0, text, item->length, item->value);
+        if (item->epoch) text = item->value;
+    }
+    // The host computes the background, badge position, click rectangle
+    // and advance to the next tab from this width.
+    return fontMeasure(font, out, text, end, flags, wrap);
+}
+
 void __fastcall paint(void *list, void *, void *font, float px, const float *pos, unsigned color,
                       const char *text, const char *end, float wrap, const void *clip,
                       unsigned first, unsigned second) {
     if (status == 3) {
-        auto item = labels.take(host, static_cast<Code>(_ReturnAddress()), text, end);
+        auto caller = static_cast<Code>(_ReturnAddress());
+        auto item = caller == host.tabDraw ? tab.take(host, caller, font, text, end)
+                                           : labels.take(host, caller, text, end);
         if (item && room_control_current(item->epoch)) {
             text = item->value;
             end = text + strlen(text);
@@ -200,6 +252,9 @@ void attach(HMODULE module) {
                          reinterpret_cast<void **>(&draw)) &&
              room_attach(const_cast<unsigned char *>(host.measure), reinterpret_cast<void *>(size),
                          reinterpret_cast<void **>(&measure)) ? 3 : 2;
+    if (status == 3 && host.fontMeasure)
+        room_attach(const_cast<unsigned char *>(host.fontMeasure), reinterpret_cast<void *>(sizeTab),
+                    reinterpret_cast<void **>(&fontMeasure));
     if (status == 3 && host.shortAdd)
         room_attach(const_cast<unsigned char *>(host.shortAdd), reinterpret_cast<void *>(paintPanel),
                     reinterpret_cast<void **>(&panelDraw));
@@ -210,10 +265,13 @@ void attach(HMODULE module) {
 }
 void room_frame() {
     room_refresh_fonts();
-    if (room::controls::status == 3) room::controls::labels.clear();
+    if (room::controls::status == 3) {
+        room::controls::labels.clear();
+        room::controls::tab.label.begin = nullptr;
+    }
 }
 extern "C" unsigned room_controls_extra() {
     return (room::controls::combo ? 1u : 0u) | (room::controls::panelDraw ? 2u : 0u) |
-           (room::controls::host.wrapped ? 4u : 0u);
+           (room::controls::host.wrapped ? 4u : 0u) | (room::controls::fontMeasure ? 8u : 0u);
 }
 extern "C" unsigned room_controls_status() { return room::controls::status.load(); }

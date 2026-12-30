@@ -4,7 +4,7 @@
 
 </div>
 
-# SAMP Translator 2.3
+# SAMP Translator 2.4
 
 Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
 

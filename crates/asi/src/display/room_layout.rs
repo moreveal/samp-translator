@@ -214,7 +214,7 @@ impl Code<'_> {
                 .any(|(_, dest)| splitter(&self.body(dest, 128)))
     }
 
-    fn controls(&self) -> Option<[u32; 11]> {
+    fn controls(&self) -> Option<[u32; 14]> {
         let mut measures = vec![];
         let mut draws = vec![];
         for (&entry, sites) in &self.incoming {
@@ -274,9 +274,88 @@ impl Code<'_> {
             .unwrap_or_default();
         let (size, draw, short) = self.panel(measure, add).unwrap_or_default();
         let (field_size, wrapped) = self.fields(measure, plain_entry, add).unwrap_or_default();
+        let (font, tab_size, tab_draw) = self.tabs(measure, add).unwrap_or_default();
         Some([
             measure, add, plain, clip, combo, preview, size, draw, short, field_size, wrapped,
+            font, tab_size, tab_draw,
         ])
+    }
+
+    // A room tab bypasses widget measurement. Its title and optional
+    // unread badge each measure through the same font and draw a rectangle
+    // and text. Both badge branches test the same member of the room.
+    fn tabs(&self, measure: u32, add: u32) -> Option<(u32, u32, u32)> {
+        let widget = self.body(measure, 512);
+        let mut matches = Vec::new();
+        for (entry, f) in self.parents(add, 1536) {
+            if self.sites(entry).len() < 2 || !returns(&f, 0) {
+                continue;
+            }
+            let edges: Vec<_> = calls(&f).collect();
+            let draws: Vec<_> = edges.windows(2).filter(|w| w[1].1 == add).collect();
+            let [title, badge] = draws[..] else { continue };
+            let (background, rect) = title[0];
+            let paint = title[1].0;
+            let (fill, second) = badge[0];
+            let counter = badge[1].0;
+            if rect != second || rect == add {
+                continue;
+            }
+            let r = self.body(rect, 384);
+            if !returns(&r, 20)
+                || !r
+                    .iter()
+                    .any(|i| i.mnemonic() == Test && immediate(i, 0xff000000))
+            {
+                continue;
+            }
+            let guard = |start: usize, skip: usize, limit: u32| {
+                let tail = f.get(start + 1..)?.iter().take(6);
+                let mut member = None;
+                for i in tail {
+                    if i.mnemonic() == Je
+                        && i.near_branch32() > f[skip].ip32()
+                        && i.near_branch32() <= limit
+                    {
+                        return member;
+                    }
+                    if matches!(i.mnemonic(), Mov | Cmp)
+                        && memory(i)
+                        && !global(i)
+                        && !matches!(i.memory_base(), ESP | EBP)
+                        && i.memory_size().size() == 4
+                    {
+                        member = Some((i.memory_base(), i.memory_displacement32()));
+                    }
+                }
+                None
+            };
+            let Some(unread) = guard(paint, counter, f.last()?.ip32()) else {
+                continue;
+            };
+            for (at, font) in calls(&f[..background]) {
+                let Some((count, _)) =
+                    unique(calls(&f[..background]).filter(|&(n, d)| n > at && d == font))
+                else {
+                    continue;
+                };
+                if guard(at, count, f[background].ip32()) != Some(unread) || fill <= paint {
+                    continue;
+                }
+                let m = self.body(font, 256);
+                // thiscall(out, begin, end, flags, wrap) forwards to the
+                // same full text metrics operation as CalcTextSize.
+                if returns(&m, 20)
+                    && unbounded(&m)
+                    && reads(&m, 20, Movss)
+                    && [4, 8, 12, 16].iter().all(|&arg| reads(&m, arg, Push))
+                    && calls(&m).any(|(_, core)| calls(&widget).any(|(_, d)| d == core))
+                {
+                    matches.push((font, f[at].next_ip32(), f[paint].next_ip32()));
+                }
+            }
+        }
+        unique(matches.into_iter())
     }
 
     // Numeric controls split the caption from the editor, then call TextEx
@@ -397,7 +476,7 @@ impl Code<'_> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn room_find_controls(start: *const u8, len: usize, out: *mut [u32; 11]) -> bool {
+unsafe extern "C" fn room_find_controls(start: *const u8, len: usize, out: *mut [u32; 14]) -> bool {
     let code = Code::new(
         unsafe { std::slice::from_raw_parts(start, len) },
         start as u32,

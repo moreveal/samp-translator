@@ -995,7 +995,13 @@ mod tests {
         let start = Instant::now();
         let mut out = [0u8; 801];
         configure(true);
-        for (id, text) in [(31, "Размер шрифта"), (0, "\u{f0c9} Задание: Поиграйте на гитаре 5 минут")] {
+        for (id, text) in [
+            (31, "Размер шрифта"),
+            (0, "Общий"),
+            (0, "Рабочий"),
+            (0, "Объявления СМИ"),
+            (0, "\u{f0c9} Задание: Поиграйте на гитаре 5 минут"),
+        ] {
             let draw = |out: &mut [u8;801]| unsafe {
                 room_control_label(id, text.as_ptr(), text.len() as u32, out.as_mut_ptr())
             };
@@ -1008,7 +1014,7 @@ mod tests {
             };
             let result = std::str::from_utf8(out.split(|&v| v == 0).next().unwrap()).unwrap();
             assert!(result.chars().any(|c| c.is_ascii_alphabetic()), "{result}");
-            if id == 0 {
+            if text.starts_with('\u{f0c9}') {
                 assert!(result.starts_with('\u{f0c9}') && result.contains('5'), "{result}");
             }
             assert!(room_control_current(epoch));

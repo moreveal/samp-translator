@@ -8,6 +8,7 @@ extern "C" bool room_controls_layout(HMODULE module, unsigned *offsets) {
     offsets[2] = offset(layout.combo);
     offsets[3] = offset(layout.panelSize);
     offsets[4] = offset(layout.fieldSize);
+    offsets[5] = offset(layout.tabSize);
     return true;
 }
 
@@ -40,6 +41,24 @@ extern "C" int room_controls_fixture() {
     if (measured.take(layout, layout.clipped, title, title+7)) return __LINE__;
     measured.clear();
     if (measured.take(layout, layout.panelDraw, title, title+7)) return __LINE__;
+    Tab room;
+    layout.tabSize = sites+1;
+    layout.tabDraw = sites+2;
+    char dynamic[] = "Dynamic room";
+    if (room.begin(layout, sites, sites, dynamic, nullptr) ||
+        room.begin(layout, layout.tabSize, sites, dynamic, dynamic+3)) return __LINE__;
+    auto label = room.begin(layout, layout.tabSize, sites, dynamic, nullptr);
+    if (!label || label->length != strlen(dynamic)) return __LINE__;
+    label->epoch = 1;
+    if (room.begin(layout, sites+3, sites, "12", nullptr) ||
+        room.take(layout, sites+4, sites, "12", nullptr) ||
+        room.take(layout, layout.tabDraw, sites, dynamic, nullptr) != label ||
+        room.take(layout, layout.tabDraw, sites, dynamic, nullptr)) return __LINE__;
+    room.begin(layout, layout.tabSize, sites, dynamic, nullptr)->epoch = 1;
+    if (room.take(layout, layout.tabDraw, sites+1, dynamic, nullptr)) return __LINE__;
+    room.begin(layout, layout.tabSize, sites, dynamic, nullptr)->epoch = 1;
+    dynamic[0] = 'X';
+    if (room.take(layout, layout.tabDraw, sites, dynamic, nullptr)) return __LINE__;
     Options list{[](void *data, int index, const char **value) {
         if (index != 2) return false;
         *value = static_cast<const char *>(data);

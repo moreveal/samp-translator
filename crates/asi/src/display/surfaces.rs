@@ -687,7 +687,8 @@ pub fn tick(
     }
     if reverse.as_ref().is_some_and(|r| {
         !crate::online::outgoing_enabled() && r.service.remote.is_none()
-            && !r.service.shared && r.service.ready && r.last.elapsed() > Duration::from_secs(30)
+            && !r.service.shared && r.service.ready && !r.service.busy()
+            && r.last.elapsed() > Duration::from_secs(30)
     }) {
         *reverse = None;
     }

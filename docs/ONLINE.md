@@ -1,4 +1,4 @@
-# Online translation in SAMP Translator 2.3
+# Online translation in SAMP Translator 2.4
 
 Open **Ctrl + Alt + T → Connections**. To avoid a local download, choose the online routes before enabling translation.
 

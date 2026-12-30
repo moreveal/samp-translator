@@ -2,14 +2,14 @@
 
 [English](README.md) · [Русский](README.ru.md) · **简体中文**
 
-# SAMP Translator 2.3
+# SAMP Translator 2.4
 
 **用自己的语言看聊天，回复译文就在输入框下方，发出前先看一眼。**
 
 选择现成的翻译服务，接入自己的 OpenAI 兼容 API，<br>
 也可以使用 CPU 离线翻译。
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.3.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%202.3-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载 2.3"></a>&nbsp; <a href="#快速开始"><img src="https://img.shields.io/badge/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="快速开始"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E9%A1%B9%E7%9B%AE-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="支持项目"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载 2.4"></a>&nbsp; <a href="#快速开始"><img src="https://img.shields.io/badge/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="快速开始"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E9%A1%B9%E7%9B%AE-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="支持项目"></a>
 
 [在线服务与 API](#在线服务与-api) · [翻译模式](#翻译模式) · [操作方式](#操作方式) · [兼容性](#兼容性)
 
@@ -117,7 +117,7 @@
 
 ## 快速开始
 
-1. [下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.3.0/SAMPTranslator.zip)，关闭 GTA，并移除旧版翻译器。
+1. [下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip)，关闭 GTA，并移除旧版翻译器。
 2. 将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。
 3. 启动游戏，按 **Ctrl + Alt + T**。在菜单顶部的语言选择器中选择 **ZH**，然后检查 **服务器语言** 和 **你的语言**。插件会根据收到的聊天消息自动检测编码，按服务器保存稳定的结果，并在多条消息出现乱码时重新检测。如需添加翻译服务，请打开 **连接**。然后打开菜单顶部的总开关。
 

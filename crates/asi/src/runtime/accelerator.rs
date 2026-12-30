@@ -1,5 +1,9 @@
 //! Optional model lifecycle. Only the session thread owns services and selects routes.
-use crate::{service::Service, surfaces::Reverse, view::MODES};
+use crate::{
+    service::{Retry, Service},
+    surfaces::Reverse,
+    view::MODES,
+};
 use std::{
     path::Path,
     sync::{
@@ -156,6 +160,7 @@ pub struct Manager {
     meter: Arc<Meter>,
     route: usize,
     requested: bool,
+    retry: Retry,
     allow: bool,
     online: bool,
     remaining: u32,
@@ -204,6 +209,7 @@ impl Manager {
             meter: Arc::default(),
             route: 0,
             requested: false,
+            retry: Retry::default(),
             allow: false,
             online: false,
             remaining: 0,
@@ -218,6 +224,7 @@ impl Manager {
         };
         if action != 0 || mode != self.route || !enabled {
             self.route = mode;
+            self.retry = Retry::default();
             self.pair = None;
             self.online = false;
             if action != 0 {
@@ -231,18 +238,24 @@ impl Manager {
                 save(if self.allow { "install" } else { "fast" });
             }
         }
-        if self.requested && enabled && self.pair.is_none() {
+        let now = Instant::now();
+        let attempt = self.requested && enabled && self.retry.due.is_none_or(|t| t <= now);
+        if attempt && self.pair.is_none() {
+            self.retry.due = None;
             self.online = false;
             self.meter = Arc::default();
             self.meter.phase.store(1, Relaxed);
             self.pair = Service::madlad(root.into(), MODES[mode].0, self.allow, self.meter.clone())
                 .map(|(a, b)| (a, Some(Reverse::shared(b))));
         }
-        if self.requested && enabled {
+        if attempt {
             if let Some((forward, back)) = &mut self.pair
                 && forward.poll()
                 && back.is_some()
             {
+                if self.online && forward.revision != 0 {
+                    self.retry = Retry::default();
+                }
                 if forward.ready && !self.online {
                     self.online = true;
                     self.allow = false;
@@ -251,14 +264,20 @@ impl Manager {
                     save("madlad");
                 }
             } else {
+                // Keep CPU fallback live between attempts. Never retry an
+                // installation or change the player's saved model on a crash.
+                if self.online || self.retry.recovering() {
+                    self.retry.schedule(now);
+                } else {
+                    self.requested = false;
+                    save("fast");
+                }
                 self.online = false;
-                self.requested = false;
                 self.pair = None;
                 self.remaining = remaining(root);
                 if self.meter.phase.load(Relaxed) < 6 {
                     self.meter.phase.store(11, Relaxed);
                 }
-                save("fast");
             }
         }
         let m = &self.meter;
@@ -408,6 +427,20 @@ mod tests {
         assert!(a.failed.is_empty());
         let reverse = Document::new(b"I {FF0000}disagree{FFFFFF}.", Page::Utf8, &[]).unwrap();
         assert_eq!(translated(b, &reverse), "Я {FF0000}не согласен{FFFFFF}.");
+        // Lose the reverse half of the shared process twice. CPU remains
+        // selected during retry and a new pair must load from disk each time.
+        for _ in 0..2 {
+            manager.pair.as_mut().unwrap().1 = None;
+            assert!(!manager.tick(&root, 2, true, true));
+            assert!(manager.requested && !manager.allow && manager.retry.due.is_some());
+            let start = Instant::now();
+            while !manager.tick(&root, 2, true, true) {
+                assert!(start.elapsed().as_secs() < 60 && manager.requested);
+                std::thread::sleep(std::time::Duration::from_millis(32));
+            }
+        }
+        let worker = &mut manager.pair.as_mut().unwrap().0;
+        assert!(translated(worker, &doc).contains("rent"));
         model_action(3);
         assert!(!manager.tick(&root, 2, true, true));
         assert!(manager.pair.is_none());

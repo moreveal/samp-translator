@@ -36,11 +36,12 @@ extern "C" __declspec(dllexport) bool infer(const char *pieces, size_t size, voi
         ctranslate2::TranslationOptions opts;
         opts.beam_size = 1;
         opts.max_decoding_length = 256;
-        if (live)
-            opts.callback = [&](ctranslate2::GenerationStepResult step) {
-                emit(context, step.token.data(), step.token.size(), true);
-                return false;
-            };
+        // Report decoder steps for background work as well as drafts.
+        // The worker alone decides whether to publish a preview.
+        opts.callback = [&](ctranslate2::GenerationStepResult step) {
+            emit(context, step.token.data(), step.token.size(), true);
+            return false;
+        };
 #ifdef ST_ATTENTION_PROBE
         opts.return_attention = live;
         opts.callback = nullptr;

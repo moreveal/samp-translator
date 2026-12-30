@@ -122,7 +122,7 @@ fn room_and_world_activation() {
         println!("room={room:#x} world={world:#x} reason={reason} time={:?}", start.elapsed());
         assert_eq!((room,world,reason), (31,12,0));
         assert_eq!(room_controls_status(), 3, "label measurement and drawing");
-        assert_eq!(room_controls_extra(), 7, "list values, status rows and field captions");
+        assert_eq!(room_controls_extra(), 15, "list values, status rows, field captions and tabs");
         unsafe extern "C" {
             fn room_native_coverage_fixture() -> bool;
         }
@@ -242,7 +242,7 @@ fn room_profile() {
         let base = copy.as_mut_ptr().cast();
         assert!(room_font_layout(base, found.as_mut_ptr()));
         assert_eq!(offsets, found);
-        let mut controls = [0; 5];
+        let mut controls = [0; 6];
         assert!(room_controls_layout(base, controls.as_mut_ptr()));
         assert!(controls.iter().all(|&x| x != 0));
         crate::room_layout::check_variants(&copy, controls[0]);
@@ -251,7 +251,7 @@ fn room_profile() {
         let scratch = controls[0] as usize + 3;
         assert_eq!(&copy[scratch..scratch+2], &[0x51, 0x51]);
         copy[scratch..scratch+2].copy_from_slice(&[0x50, 0x52]);
-        let mut varied = [0; 5];
+        let mut varied = [0; 6];
         assert!(room_controls_layout(base, varied.as_mut_ptr()));
         assert_eq!(controls, varied);
         copy[scratch..scratch+2].fill(0x51);
@@ -259,11 +259,11 @@ fn room_profile() {
             let pos = site as usize - if i >= 3 { 5 } else { 0 };
             let original = copy[pos];
             copy[pos] = 0xcc;
-            let mut changed = [0; 5];
+            let mut changed = [0; 6];
             assert_eq!(room_controls_layout(base, changed.as_mut_ptr()), i > 1);
             if i > 1 {
                 assert_eq!(changed[i], 0);
-                for other in 2..5 {
+                for other in 2..controls.len() {
                     if i != other { assert_eq!(changed[other], controls[other]); }
                 }
             }
@@ -313,7 +313,7 @@ fn previous_room_image() {
         fn room_controls_layout(module: HMODULE, offsets: *mut u32) -> bool;
         fn room_font_layout(module: HMODULE, offsets: *mut u32) -> bool;
     }
-    let mut controls = [0; 5];
+    let mut controls = [0; 6];
     let mut fonts = [0; 4];
     let base = image.as_mut_ptr().cast();
     assert!(unsafe {room_controls_layout(base, controls.as_mut_ptr())});

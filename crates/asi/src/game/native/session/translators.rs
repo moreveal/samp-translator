@@ -6,10 +6,7 @@ use crate::{
     surfaces::Reverse,
     view::MODES,
 };
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::path::Path;
 
 pub(super) struct Translators {
     service: Option<Service>,
@@ -17,7 +14,6 @@ pub(super) struct Translators {
     gpu: Manager,
     online: Session,
     gpu_active: bool,
-    last_recovery: Option<Instant>,
 }
 
 pub(super) struct RouteUpdate {
@@ -66,7 +62,6 @@ impl Translators {
             gpu: Manager::new(root),
             online: Session::new(preferences),
             gpu_active: false,
-            last_recovery: None,
         }
     }
 
@@ -76,7 +71,6 @@ impl Translators {
     }
 
     pub(super) fn reset_direction(&mut self) {
-        self.last_recovery = None;
         self.reverse = None;
         self.service = None;
     }
@@ -189,13 +183,8 @@ impl Translators {
                 next.inner().take_paths(old.inner(), false);
             }
         }
-        let state = self.service.as_mut().map(|worker| {
-            poll_forward(worker, &mut self.last_recovery, || {
-                Service::installed(root.into(), MODES[mode].0)
-            })
-        });
-        if state == Some(Forward::Failed)
-            && let Some(worker) = &self.service
+        if let Some(worker) = &mut self.service
+            && !worker.poll()
         {
             if let Some(id) = worker.remote {
                 crate::online::observe(
@@ -230,9 +219,7 @@ impl Translators {
             }
         }
         if use_gpu == self.gpu_active {
-            // Invalidate failed incoming subscriptions, never replay a send.
-            return (state == Some(Forward::Restarted) && !use_gpu)
-                .then(|| Changes(self.online.local_paths().0 & !(64 | 128)));
+            return None;
         }
         self.gpu_active = use_gpu;
         Some(self.online.local_paths())
@@ -259,65 +246,4 @@ impl Translators {
             }
         }
     }
-}
-
-#[derive(Debug, PartialEq)]
-enum Forward {
-    Running,
-    Restarted,
-    Failed,
-}
-
-// A hub can still serve remote paths after the local worker exits.
-// Only restart a CPU model that previously ran, using installed files.
-fn poll_forward(
-    worker: &mut Service,
-    last_recovery: &mut Option<Instant>,
-    installed: impl FnOnce() -> Option<Service>,
-) -> Forward {
-    let running = worker.ready && !worker.local_unavailable && worker.remote.is_none();
-    let alive = worker.poll();
-    if running
-        && (!alive || worker.local_unavailable)
-        && last_recovery.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-    {
-        *last_recovery = Some(Instant::now());
-        if let Some(mut next) = installed() {
-            next.hub_owner = true;
-            next.take_paths(worker, true);
-            *worker = next;
-            return Forward::Restarted;
-        }
-    }
-    if alive && (!running || !worker.local_unavailable || !worker.paths.is_empty()) {
-        Forward::Running
-    } else {
-        Forward::Failed
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn disconnected_cpu_recovers_without_changing_the_page() {
-    use crate::service::tests::ready_service;
-    let (mut worker, _requests, replies) = ready_service(false);
-    worker.hub_owner = true;
-    drop(replies);
-    let mut last = None;
-    let (next, requests, answers) = ready_service(false);
-    assert_eq!(
-        poll_forward(&mut worker, &mut last, || Some(next)),
-        Forward::Restarted
-    );
-    assert!(!worker.local_unavailable);
-    worker.request("Добрый день");
-    assert_eq!(requests.try_recv().unwrap().0, "Добрый день");
-    answers.send("Dobar dan".into()).unwrap();
-    assert!(worker.poll());
-    assert_eq!(worker.cache["Добрый день"], "Dobar dan");
-    drop(answers);
-    assert_eq!(
-        poll_forward(&mut worker, &mut last, || panic!("restart loop")),
-        Forward::Failed
-    );
 }

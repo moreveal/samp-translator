@@ -1,4 +1,4 @@
-//! Short parallel waves. Never put queued work in the decoder timeout budget.
+//! Short parallel waves. Observe progress only after dispatch.
 use super::*;
 use std::collections::VecDeque;
 use std::sync::atomic::AtomicUsize;
@@ -113,6 +113,7 @@ impl Service {
             return;
         }
         self.started = Instant::now();
+        self.watch.begin(self.started);
         self.pending = cpu.waiting.front().cloned();
         if permits == 0 {
             cpu.waiting.pop_front();

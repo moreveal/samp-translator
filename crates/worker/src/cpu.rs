@@ -298,6 +298,7 @@ impl ChatModel {
             candidates.sort_by(|a, b| b.rank().total_cmp(&a.rank()));
             candidates.truncate(beam);
             paths = candidates;
+            crate::progress::step();
             if paths.iter().all(|p| p.last == eos) {
                 break;
             }
@@ -349,6 +350,7 @@ impl Backend for FirefoxCpu {
                 continue;
             }
             let a = model.engine.translate_aligned(&text);
+            crate::progress::step();
             let normalized = a.source_normalized.replace('▁', " ");
             if normalized.strip_prefix(' ') == Some(text.as_str()) {
                 style.insert(0, *style.first()?);

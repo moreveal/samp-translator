@@ -70,15 +70,16 @@ pub(crate) fn session(
     let mut flags = fields.next().unwrap_or(47) as u32 & SETTINGS_MASK;
     let legacy = (mode, flags);
     let prefs = preferences::dir();
-    let mut connection = source.connection();
+    let mut resolver = client::Resolver::default();
+    let mut connection = resolver.connection(source.server());
     let mut profile = next_profile();
     if !demo {
-        (mode, flags) = preferences::load(prefs.as_deref(), connection.map(|x| x.1), legacy);
+        (mode, flags) = preferences::load(prefs.as_deref(), connection.address, legacy);
     }
     let mut saved_page = if demo {
         Some(Page::Utf8)
     } else {
-        preferences::detected(prefs.as_deref(), connection.map(|x| x.1))
+        preferences::detected(prefs.as_deref(), connection.address)
     };
     let mut detector = Detector::new(saved_page);
     let mut page = detector.active(server_language(mode)) as usize;
@@ -159,15 +160,15 @@ pub(crate) fn session(
             }
         }
         let events = diagnostics.record(&root, demo);
-        let current = source.connection();
+        let current = resolver.connection(source.server());
         if current != connection {
             connection = current;
             gta = crate::gta::Worker::default();
             profile = next_profile();
-            (mode, flags) = preferences::load(prefs.as_deref(), current.map(|x| x.1), legacy);
+            (mode, flags) = preferences::load(prefs.as_deref(), current.address, legacy);
             replacement::reset();
             CHAT_EVENTS.fetch_and(!(1 << 25), Ordering::Relaxed);
-            saved_page = preferences::detected(prefs.as_deref(), current.map(|x| x.1));
+            saved_page = preferences::detected(prefs.as_deref(), current.address);
             detector = Detector::new(saved_page);
             translators.reset_connection();
             crate::surfaces::configure(0, page as u32);
@@ -208,7 +209,7 @@ pub(crate) fn session(
                     return Some(());
                 }
             } else if let Some(dir) = prefs.as_deref() {
-                preferences::store(dir, connection.map(|x| x.1), mode, flags);
+                preferences::store(dir, connection.address, mode, flags);
             }
             toggled = flags ^ old_flags;
             start |= mode != old_mode
@@ -226,7 +227,7 @@ pub(crate) fn session(
             }
             let trusted = detector.trusted();
             if saved_page != trusted
-                && let (Some(dir), Some((_, address))) = (prefs.as_deref(), connection)
+                && let (Some(dir), Some(address)) = (prefs.as_deref(), connection.address)
                 && preferences::remember(dir, address, trusted).is_ok()
             {
                 saved_page = trusted;

@@ -2,14 +2,14 @@
 
 [English](README.md) · **Русский** · [简体中文](README.zh-CN.md)
 
-# SAMP Translator 2.3
+# SAMP Translator 2.4
 
 **Читай чат на своём языке. Проверяй перевод ответа прямо под строкой ввода.**
 
 Выбирай готовый сервис, подключай свой API с поддержкой OpenAI Chat Completions<br>
 или переводи офлайн на процессоре.
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.3.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.3-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.3"></a>&nbsp; <a href="#как-начать"><img src="https://img.shields.io/badge/%D0%9A%D0%B0%D0%BA%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Как начать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.4"></a>&nbsp; <a href="#как-начать"><img src="https://img.shields.io/badge/%D0%9A%D0%B0%D0%BA%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Как начать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
 
 [Онлайн и API](#онлайн-и-api) · [Режимы перевода](#режимы-перевода) · [Управление](#управление) · [Совместимость](#совместимость)
 

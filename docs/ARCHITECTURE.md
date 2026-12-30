@@ -18,12 +18,30 @@ SAMP Translator runs in two processes. The x86 ASI owns the game integration, se
 
 The session hands backend selection and ownership changes to [translators.rs](../crates/asi/src/game/native/session/translators.rs). The worker service keeps the pipe exchange and request lifecycle together. [cache.rs](../crates/asi/src/runtime/service/cache.rs) owns the answer limits, eviction and cache-entry checks. The native editor keeps its standalone checks in [fixture.inl](../crates/asi/native/editor/fixture.inl).
 
+## Local worker recovery
+
+A translation has no fixed completion deadline on CPU or GPU. The [worker supervisor](../crates/asi/src/runtime/service/recovery.rs) watches a pending request only after dispatch. The ASI enables progress reports on its local worker pipe. A bare tab on a line marks an inference step and carries no text. Reports are rate limited to one per second across CPU lanes. The reader consumes these markers before interpreting the response format. Preview frames and individual batch results also count. Both directions of a shared GPU process see the same progress.
+
+A closed pipe signals failure immediately. For an open pipe the supervisor requires 60 observed seconds without progress. A long gap between polls counts for at most a second to avoid treating system sleep as a stall. This is a heuristic. A single opaque encoder, alignment or device call that emits nothing for a full minute can still look stalled. Revisit the instrumentation if that occurs on supported hardware. A timer thread sending unconditional heartbeats would hide a blocked decoder. Startup, installation and online provider deadlines are separate.
+
+A previously ready CPU worker restarts from installed files with its original language pair and decoding settings. Both directions use the same policy. Retries wait one second, then double up to 30 seconds and continue while the route is needed. A CPU restart keeps completed answers and independent provider paths. It drops the failed pipe and in-flight work. Only current subscribers can request the translation again. A new process must finish a request before the retry delay resets. A missing optional model that never loaded does not start a retry loop.
+
+If a running GPU process fails, the manager releases both directions, uses CPU fallback and retries the installed model while GPU translation is selected. There is no automatic installation or driver change. Switching models or disconnecting retires the previous session. Worker recovery never sends chat, submits a dialog or replays an API request.
+
 ## Incoming chat
 
 1. The session snapshots client rows. Each row still holds the original bytes.
 2. The session decodes the body into a document. The view requests its translated parts through the pipeline. It uses the original parts while the answer is pending.
 3. The service admits work when capacity is available. The next available result updates the service revision. The session sees that change and rebuilds the chat view from the cached answer.
 4. The chat frame publishes temporary buffers to C++. The C++ consumer copies them during the call. The native renderer still checks that a prepared row belongs to the current draw.
+
+### Server identity on reconnect
+
+The [endpoint resolver](../crates/asi/src/game/client/endpoint.rs) keys saved language and encoding by canonical IP and port. Some clients replace the IP with a hostname on reconnect. A stable snapshot of the connection owner, host and port identifies each connection. Changing any of them invalidates pending work even when the new address resolves to the same profile.
+
+Numeric addresses are available immediately. For a qualified hostname, a background thread asks the Windows resolver for the address. Only one lookup can be outstanding. A failed system lookup gets one retry after two seconds. The session ignores stale replies and keeps the result for this connection. The OS may contact its configured DNS server. No translation service receives the hostname.
+
+Only one distinct usable IPv4 address can select a profile. Pending, failed or ambiguous lookups keep the unknown-server default of paused translation. Never infer the profile from a matching port or the previous connection. DNS can differ from the actual peer if records rotate. Revisit this fallback if the client exposes a reliable connected address across transport wrappers.
 
 ### Automatic server encoding
 
@@ -37,7 +55,7 @@ Initial confirmation requires three strong readings among the last four, a five-
 
 An endpoint's encoding file contains a stable marker followed by the Windows ID. Previous numeric estimates and manual choices cannot activate monitoring. In monitoring mode, including immediately after reconnect, the detector decodes only the saved page. It skips neutral short fragments, shared punctuation and weak single UTF-8 accents. Three suspect observations in the last four remove the saved result, replay the suspect bytes once through the full scorer and restore normal switching hysteresis. A plausible but incorrect reading can go undetected if the byte repertoires overlap. Deleting the encoding file while disconnected restarts detection. Revisit these limits if independent mixed streams fail to converge.
 
-A change rebuilds the visible history from original bytes, invalidates the surface and draft generations, and resets both directions without requesting a new model. A separate recovery path retries a previously running incoming CPU worker from installed files at most once in 30 seconds.
+A change rebuilds the visible history from original bytes, invalidates the surface and draft generations, and resets both directions without requesting a new model.
 
 ### Unicode output and font coverage
 
@@ -87,7 +105,7 @@ The [room adapter](../crates/asi/native/display/chat_layout.inl) searches readab
 
 The [room UI adapter](../crates/asi/native/display/room_controls.inl) shares the existing On-screen text switch, menu queue and translation route. It uses UTF-8 independently of the server code page. A bounded cache holds up to 128 labels. Labels use a read-only source offset or a dynamic content key, with the original bytes checked before reuse.
 
-Discovery decodes the owner's x86 calls at attachment. The hidden-ID delimiter loop may be inline or shared. Measurement and both plain and clipped renderers must agree on the label path and draw ABI. The draw list alone has lost the widget identity. A per-thread measurement links an exact visible span to one draw in the same frame and translation epoch. The widget keeps the original ID. An optional combo getter distinguishes preview text from selectable items. The explicit caption span beside a numeric editor follows the wrapped text path. Status rows require their own measurement followed by the background and progress rectangles and the short text draw inside a loop. The short overload may delegate or share the underlying font renderer. Arbitrary strings on that font, input buffers and unrelated draws remain native.
+Discovery decodes the owner's x86 calls at attachment. The hidden-ID delimiter loop may be inline or shared. Measurement and both plain and clipped renderers must agree on the label path and draw ABI. The draw list alone has lost the widget identity. A per-thread measurement links an exact visible span to one draw in the same frame and translation epoch. The widget keeps the original ID. An optional combo getter distinguishes preview text from selectable items. The explicit caption span beside a numeric editor follows the wrapped text path. Status rows require their own measurement followed by the background and progress rectangles and the short text draw inside a loop. The short overload may delegate or share the underlying font renderer. Room tab titles bypass widget measurement and arrive at the draw list as dynamic, NUL-terminated strings. Their font wrapper must call the same text metrics operation as the widget path. Both the measurement and draw of the unread badge branch on the same field. Only the title sites are eligible. Require matching font, pointer, bytes and epoch in the same frame. The host uses the translated advance for the background, badge and click target. Arbitrary strings on that font, input buffers and unrelated draws remain native.
 
 Ambiguous paths stay disabled independently. The adapter uses no UI phrases or binary version keys. Recheck the calling convention, argument ownership and lifetime before admitting a new renderer. The native layout still limits long translations and may clip them.
 

@@ -9,6 +9,36 @@ use std::io::{self, BufRead, Write};
 #[path = "../../online.rs"]
 mod contract;
 mod online;
+
+// The parent opts into empty preview frames. Only completed inference steps
+// may emit them. A timer thread would keep a deadlocked decoder alive.
+mod progress {
+    use std::sync::{OnceLock, atomic::{AtomicU64, Ordering::Relaxed}};
+    use std::time::Instant;
+    use std::io::{self, Write};
+
+    static START: OnceLock<Instant> = OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+
+    pub fn enable() {
+        if std::env::var_os("SAMP_WORKER_PROGRESS").is_some() {
+            let _ = START.set(Instant::now());
+        }
+    }
+
+    pub fn step() {
+        let Some(start) = START.get() else { return };
+        let now = start.elapsed().as_millis() as u64;
+        let last = LAST.load(Relaxed);
+        if now.saturating_sub(last) >= 1000
+            && LAST.compare_exchange(last, now, Relaxed, Relaxed).is_ok()
+        {
+            let mut out = io::stdout().lock();
+            let _ = out.write_all(b"\t\n").and_then(|_| out.flush());
+        }
+    }
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let root = std::path::PathBuf::from(args.next().ok_or("missing cache")?);
@@ -43,6 +73,7 @@ fn main() -> Result<(), String> {
     if bench {
         eprintln!("load {:?}", start.elapsed());
     }
+    progress::enable();
     println!("READY");
     io::stdout().flush().unwrap();
     for line in io::stdin().lock().lines().map_while(Result::ok) {

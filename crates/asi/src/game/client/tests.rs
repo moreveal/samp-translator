@@ -42,6 +42,33 @@ fn snapshot() {
 }
 #[cfg(target_pointer_width = "32")]
 #[test]
+fn r3_endpoint_tracks_host_port_and_owner() {
+    let mut profile = PROFILES[1];
+    let mut net = [0u8; 600];
+    let offset = profile.net.1;
+    net[offset..offset + 9].copy_from_slice(b"192.0.2.1");
+    net[offset + 517..offset + 521].copy_from_slice(&7777u32.to_le_bytes());
+    let slot = std::cell::Cell::new(net.as_ptr() as usize);
+    profile.net.0 = profile.globals[0];
+    let client = Client { chat_slot: slot.as_ptr() as usize, profile };
+    let mut resolver = Resolver::default();
+    let first = resolver.connection(client.server());
+    assert_eq!(first.address.unwrap(), "192.0.2.1:7777".parse().unwrap());
+    let mut next = net;
+    slot.set(next.as_ptr() as usize);
+    let second = resolver.connection(client.server());
+    assert!(first != second);
+    assert_eq!(first.address, second.address);
+    next[offset..offset + 12].copy_from_slice(b"game.example");
+    assert!(client.server() == Server::new(slot.get(), b"game.example\0", 7777));
+    next[offset + 517..offset + 521].fill(0);
+    assert!(client.server().is_none());
+    slot.set(0);
+    assert!(client.server().is_none());
+}
+
+#[cfg(target_pointer_width = "32")]
+#[test]
 fn simulated_r3_reconnect() {
     let mut chat = vec![0u8; START + SIZE * KEEP];
     chat[0] = 10;

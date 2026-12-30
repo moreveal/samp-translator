@@ -78,9 +78,7 @@ impl Router {
         if let Some(s) = self.service.as_mut() {
             let before = (s.ready, s.revision);
             if !s.poll()
-                || self
-                    .last
-                    .is_some_and(|t| t.elapsed() > Duration::from_secs(30))
+                || (!s.busy() && self.last.is_some_and(|t| t.elapsed() > Duration::from_secs(30)))
             {
                 self.service = None;
                 self.rev = self.rev.wrapping_add(1);

@@ -49,6 +49,9 @@ use cache::ANSWER_BYTES;
 mod batch;
 #[path = "service/local.rs"]
 mod local;
+#[path = "service/recovery.rs"]
+mod recovery;
+pub(crate) use recovery::Retry;
 
 pub struct Service {
     pub(crate) languages: (&'static str, &'static str),
@@ -73,7 +76,10 @@ pub struct Service {
     tx: SyncSender<(String, bool, bool)>,
     preview: Arc<std::sync::Mutex<Option<(String, String)>>>,
     rx: Receiver<String>,
-    _job: std::sync::Arc<Job>,
+    job: Option<Arc<Job>>,
+    watch: recovery::Watch,
+    restart: Option<recovery::CpuRestart>,
+    retry: Retry,
     pub ready: bool,
     pub failed: std::collections::HashSet<String>,
     pub cache: Answers,
@@ -210,6 +216,12 @@ impl Service {
         });
         let preview = Arc::new(std::sync::Mutex::new(None));
         let snapshots = preview.clone();
+        let steps = Arc::new(AtomicU32::new(0));
+        let activity = steps.clone();
+        let restart = (!shared && remote.is_none()).then(|| recovery::CpuRestart {
+            root: root.clone(),
+            pair,
+        });
         let (results, rx) = mpsc::sync_channel(2);
         let (back, rx2) = mpsc::sync_channel(2);
         std::thread::Builder::new()
@@ -220,6 +232,9 @@ impl Service {
                 let mut cmd = Command::new(&exe);
                 let storage = models(&root);
                 cmd.arg(&storage);
+                if remote.is_none() {
+                    cmd.env("SAMP_WORKER_PROGRESS", "1");
+                }
                 if network.is_some() {
                     cmd.arg("online");
                     if pipelined {
@@ -229,7 +244,9 @@ impl Service {
                     cmd.arg("madlad")
                         .arg(if *allow { "install" } else { "offline" });
                 } else {
-                    cmd.arg(pair).arg(if offline {
+                    cmd.arg(pair).arg(if offline && beam_search {
+                        "offline-beam3"
+                    } else if offline {
                         "offline"
                     } else if beam_search {
                         "beam3"
@@ -295,6 +312,9 @@ impl Service {
                     }
                     return Some(());
                 }
+                let mut output = output.filter(|line| {
+                    remote.is_some() || line.as_ref().map_or(true, |s| recovery::observe(&activity, s))
+                });
                 let mut times = std::collections::VecDeque::new();
                 loop {
                     let (msg, live, reverse) = match requests.recv_timeout(Duration::from_secs(1)) {
@@ -359,6 +379,7 @@ impl Service {
                 Some(())
             })
             .ok()?;
+        let mut restart = restart;
         let mut make = |rx, reverse| Self {
             languages: if reverse { (dst, src) } else { (src, dst) },
             llm: llm.take(),
@@ -382,7 +403,10 @@ impl Service {
             preview: preview.clone(),
             tx: tx.clone(),
             rx,
-            _job: job.clone(),
+            job: Some(job.clone()),
+            watch: recovery::Watch::new(steps.clone()),
+            restart: restart.take(),
+            retry: Retry::default(),
             ready: reverse,
             failed: Default::default(),
             cache: Default::default(),
@@ -486,6 +510,12 @@ impl Service {
             self.revision = self.revision.wrapping_add(1);
         }
 
+        self.supervise(Instant::now(), |root, pair, beam| {
+            Self::spawn(root, pair, beam, None, true, None).map(|p| p.0)
+        })
+    }
+
+    fn poll_worker(&mut self) -> bool {
         if self.retry_at.is_some_and(|t| Instant::now() >= t) {
             self.retry_at = None;
             for key in self.failed.drain() {
@@ -503,6 +533,9 @@ impl Service {
                         return false;
                     }
                     self.ready = true;
+                    if self.retry.recovering() {
+                        self.revision = self.revision.wrapping_add(1);
+                    }
                 }
                 Ok(value) => {
                     if self.pending.is_some() {
@@ -516,6 +549,9 @@ impl Service {
                         } else {
                             (self.pending.take().unwrap(), value)
                         };
+                        if self.pending.is_none() {
+                            self.retry = Retry::default();
+                        }
                         if self.obsolete {
                             self.obsolete = self.pending.is_some();
                             self.revision = self.revision.wrapping_add(1);
@@ -550,7 +586,7 @@ impl Service {
                         }
                     }
                 }
-                Err(mpsc::TryRecvError::Disconnected) if self.hub_owner => {
+                Err(mpsc::TryRecvError::Disconnected) if self.hub_owner && !self.recoverable() => {
                     self.ready = true;
                     self.local_unavailable = true;
                     return true;
@@ -565,9 +601,13 @@ impl Service {
                 < Duration::from_secs(if self.shared { 7200 } else { 180 });
         }
         self.start_wave();
-        self.pending.is_none()
-            || self.started.elapsed()
-                < Duration::from_secs(if self.remote.is_some() { 26 } else { 4 })
+        if self.pending.is_none() {
+            true
+        } else if self.remote.is_some() {
+            self.started.elapsed() < Duration::from_secs(26)
+        } else {
+            !self.watch.stalled(Instant::now())
+        }
     }
     // Segmentation evidence belongs to the source that observed it.
     // Retain the first segmentation only while its aligned key is resident.
@@ -695,6 +735,7 @@ impl Service {
             self.admitted = self.admitted.wrapping_add(1);
             self.pending = Some(key.to_owned());
             self.started = Instant::now();
+            self.watch.begin(self.started);
         }
     }
 }

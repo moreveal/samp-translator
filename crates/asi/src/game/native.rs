@@ -318,8 +318,8 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
                 };
                 if unsafe { room_controls_status() } == 3 {
                     let extra = unsafe { room_controls_extra() };
-                    log += &format!("Room UI list values: {}, status rows: {}, field captions: {}\n",
-                        extra & 1 != 0, extra & 2 != 0, extra & 4 != 0);
+                    log += &format!("Room UI list values: {}, status rows: {}, field captions: {}, tabs: {}\n",
+                        extra & 1 != 0, extra & 2 != 0, extra & 4 != 0, extra & 8 != 0);
                 }
                 log += match unsafe { room_font_status() } {
                     4 => "Room font loader verified. Extend ranges only when needed.\n",

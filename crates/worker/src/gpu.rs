@@ -260,13 +260,18 @@ fn install(allow: bool) -> Result<()> {
 type Emit = extern "C" fn(*mut Tokens, *const u8, usize, bool);
 type Infer = unsafe extern "C" fn(*const u8, usize, *mut Tokens, Emit, bool) -> bool;
 struct Tokens {
+    preview: bool,
     latin: bool,
     partial: Vec<String>,
     output: Vec<String>,
     sp: std::sync::Arc<SentencePieceProcessor>,
 }
 extern "C" fn emit(ctx: *mut Tokens, ptr: *const u8, len: usize, live: bool) {
+    crate::progress::step();
     let state = unsafe { &mut *ctx };
+    if live && !state.preview {
+        return;
+    }
     let Ok(s) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) }) else {
         return;
     };
@@ -382,6 +387,7 @@ pub fn run(root: &Path, allow: bool, legacy: Option<&Path>) -> Result<()> {
         input.push("</s>".into());
         let bytes = input.join("\0") + "\0";
         let mut tokens = Tokens {
+            preview: live,
             latin: lang == "sr",
             partial: vec![],
             output: vec![],
@@ -401,6 +407,7 @@ pub fn run(root: &Path, allow: bool, legacy: Option<&Path>) -> Result<()> {
         return Err("infer".into());
     }
     event(format!("WARM {}", start.elapsed().as_millis()));
+    crate::progress::enable();
     event("READY");
     loop {
         line.clear();

@@ -1,4 +1,4 @@
-# Build and test SAMP Translator 2.3
+# Build and test SAMP Translator 2.4
 
 See the [source map](ARCHITECTURE.md) for the plugin and worker entry points.
 

@@ -32,8 +32,12 @@ pub(crate) fn retained(old: &[Row], rows: &[Row]) -> usize {
         .unwrap_or(0)
 }
 
+#[path = "client/endpoint.rs"]
+mod endpoint;
+pub(crate) use endpoint::{Resolver, Server};
+
 pub trait ChatSource {
-    fn connection(&self) -> Option<(usize, std::net::SocketAddr)> {
+    fn server(&self) -> Option<Server> {
         None
     }
     fn rows(&self, _mode: usize) -> Option<Vec<Row>>;
@@ -175,7 +179,7 @@ impl Client {
     }
 }
 impl ChatSource for Client {
-    fn connection(&self) -> Option<(usize, std::net::SocketAddr)> {
+    fn server(&self) -> Option<Server> {
         // SAMP-API CNetGame. Read only the address and port, never the display name.
         let (global, offset) = self.profile.net;
         let slot = self
@@ -187,17 +191,16 @@ impl ChatSource for Client {
             return None;
         }
         let base = ptr.checked_add(offset)?;
+        let port_at = base.checked_add(517)?;
         let host = copy::<257>(base)?;
-        let port = u16::try_from(number(&copy::<4>(base.checked_add(517)?)?)).ok()?;
-        if port == 0 || ptr != number(&copy::<4>(slot)?) as usize {
+        let port = copy::<4>(port_at)?;
+        if host != copy::<257>(base)?
+            || port != copy::<4>(port_at)?
+            || ptr != number(&copy::<4>(slot)?) as usize
+        {
             return None;
         }
-        let ip = std::str::from_utf8(&field(&host))
-            .ok()?
-            .parse::<std::net::IpAddr>()
-            .ok()?
-            .to_canonical();
-        (!ip.is_unspecified()).then_some((ptr, std::net::SocketAddr::new(ip, port)))
+        Server::new(ptr, &host, u16::try_from(number(&port)).ok()?)
     }
     fn rows(&self, _mode: usize) -> Option<Vec<Row>> {
         let ptr = number(&copy::<4>(self.chat_slot)?) as usize;

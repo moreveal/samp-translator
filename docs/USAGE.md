@@ -1,4 +1,4 @@
-# SAMP Translator 2.3 · player guide
+# SAMP Translator 2.4 · player guide
 
 Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
 
@@ -61,7 +61,7 @@ The plugin keeps checking even when translation is paused. With no saved result,
 
 Check the **Server code page** lines in the startup log. A provisional page is the initial estimate. A confirmed page has sustained support from incoming bytes. Monitoring means the detector checks only the saved page. It resumes comparing candidates if three of the last four informative messages look garbled.
 
-On compatible replacement chats, **On-screen text** also controls chat settings labels, list values and task rows. Unrecognized controls keep their original text. This integration still needs an in-game check.
+On compatible replacement chats, **On-screen text** also controls room tab names, chat settings labels, list values and task rows. Unrecognized controls keep their original text. This integration still needs an in-game check.
 
 When chat already requests all required characters, the translator leaves the font setup alone. The built-in chat font can use missing letters from an installed Windows font. If you choose a custom font, the translator requests additional characters from that font and keeps your choice. Pick one with the letters you need, such as Č, Ć, Đ, Š and Ž for Serbian Latin.
 

@@ -58,6 +58,7 @@ pub(super) fn delta(
     let mut embedding = vec![0.; model.width];
     let mut reduced = Vec::with_capacity(memory.len());
     for (pos, &id) in tokens.iter().enumerate() {
+        crate::progress::step();
         let prefix = cells.clone();
         let full = model
             .engine
