@@ -205,7 +205,7 @@ public OnPlayerSpawn(playerid)
     SendClientMessage(playerid, -1, "/d0 .. /d5, /commands, /commandtable, /menu, /draw, /glyph, /bind, /change, /hide, /game, /burst, /say, /reuse, /room");
     SendClientMessage(playerid, -1, "/game3 red tea, /game4 green discount. /gameglyph shows both. Use /game within 5 seconds to replace only red tea.");
     SendClientMessage(playerid, -1, "/minimenu opens Test with One and Two. /market or /menu opens Market. Row index 10 shows tea and discount.");
-    SendClientMessage(playerid, -1, "Ctrl + Alt + T > Server encoding > UTF-8 for /utf8. Use /latin for English. Restore Windows-1251 for other tests.");
+    SendClientMessage(playerid, -1, "Use /utf8 for UTF-8 chat and TextDraws, /latin for English or /burst for Windows-1251 chat. Detection is automatic.");
     SendClientMessage(playerid, -1, "Panels north of spawn: /signs, /signupdate, /signreuse, /signplain.");
     return 1;
 }
@@ -279,9 +279,10 @@ public OnPlayerCommandText(playerid, cmdtext[])
         if (IsTextDrawVisibleForPlayer(playerid, banner)) CancelSelectTextDraw(playerid);
         if (!strcmp(cmdtext, "/utf8", true))
         {
+            for (new i; i < sizeof utf8Samples; i++) SendClientMessage(playerid, -1, utf8Samples[i]);
             TextDrawSetString(banner, stationUtf8);
             PlayerTextDrawSetString(playerid, personal[playerid], airportUtf8);
-            SendClientMessage(playerid, -1, "Ctrl + Alt + T > Server encoding > UTF-8. Choose Russian (top) or Korean (bottom) as Server language, English as Your language.");
+            SendClientMessage(playerid, -1, "Choose Russian (top) or Korean (bottom) as Server language and English as Your language. Check code page 65001 in startup.log.");
         }
         else
         {

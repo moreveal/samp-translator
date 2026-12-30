@@ -11,7 +11,6 @@ namespace {
 
 Snapshot latest;
 int scrollTest = -1;
-int codecTest = -1;
 int localeTest = -1;
 ImVec2 localePoint{};
 bool localeOpened = false;
@@ -45,8 +44,6 @@ void showTip(int item, const char *text) {
         tipProbe.shown = text;
     ImGui::SetTooltip("%s", text);
 }
-bool codecOpened = false;
-ImVec2 codecPoint{};
 int listWheel = 0;
 ImVec2 scrollPoint{};
 bool scrolled = false;
@@ -59,7 +56,7 @@ ImVec2 menuOffset{}, menuMeasured{448, 400};
 bool menuDragging = false;
 int moveTest = -1;
 ImVec2 movePoint{}, moveStart{};
-int choice = 0, codec = 0, src = 0, dst = 1, locale = 0;
+int choice = 0, src = 0, dst = 1, locale = 0;
 constexpr int englishLocale = 1, chineseLocale = 3;
 int textLocale = 0;
 bool menuHanAvailable = false;
@@ -86,7 +83,6 @@ const char *languages[][languageCount] = {
      "Китайська", "Арабська", "Іврит"},
     {"英语", "俄语", "乌克兰语", "白俄罗斯语", "意大利语", "保加利亚语", "西班牙语", "德语", "波兰语",
      "塞尔维亚语", "法语", "罗马尼亚语", "葡萄牙语", "韩语", "中文", "阿拉伯语", "希伯来语"}};
-const char *pages[] = {"Windows-1251", "Windows-1252", "Windows-949", "UTF-8", "Windows-1250"};
 const char *locales[] = {"RU", "EN", "UA", "ZH"};
 const char *localeHelp() {
     if (locale == chineseLocale && !menuHanAvailable)
@@ -356,8 +352,7 @@ std::string visualLine(const char *text, int len) {
     return result;
 }
 
-bool pick(const char *id, int &index, const char **items, int count, float width,
-          const std::array<std::string, 5> *samples = nullptr) {
+bool pick(const char *id, int &index, const char **items, int count, float width) {
     using namespace ImGui;
     auto p = GetCursorScreenPos();
     SetNextItemWidth(width);
@@ -367,12 +362,6 @@ bool pick(const char *id, int &index, const char **items, int count, float width
                      {GetStyle().WindowPadding.x, GetStyle().ItemSpacing.y * .5f});
         SetNextWindowSizeConstraints({width + 30, 0}, {width + 30, 7 * GetTextLineHeightWithSpacing()});
     }
-    bool preview =
-        samples && std::any_of(samples->begin(), samples->end(), [](const auto &v) { return !v.empty(); });
-    if (preview && codecTest >= 0)
-        codecPoint = {p.x + 12, p.y + 12};
-    if (preview)
-        SetNextWindowSizeConstraints({320, 0}, {320, 320});
     const bool flags = items == locales;
     if (flags && (localeTest >= 0 || chineseMenuTest >= 0))
         localePoint = {p.x + 14, p.y + GetFrameHeight() * .5f};
@@ -398,13 +387,6 @@ bool pick(const char *id, int &index, const char **items, int count, float width
             scrollPoint = {GetWindowPos().x + 28, GetWindowPos().y + 38};
             scrolled = false;
         }
-        if (preview) {
-            codecOpened = true;
-            TextColored(
-                muted, "%s",
-                tr("Пример в каждой кодировке", "Sample in each encoding", "Приклад у кожному кодуванні", "各编码下的示例"));
-            Separator();
-        }
         int fullRows = 0;
         for (int i = 0; i < count; ++i) {
             auto pos = GetCursorScreenPos();
@@ -414,7 +396,7 @@ bool pick(const char *id, int &index, const char **items, int count, float width
             bool selected = i == index;
             if (selected)
                 PushStyleColor(ImGuiCol_Text, accent);
-            if (Selectable(items[i], selected, 0, {0, preview ? GetTextLineHeight() * 2 + 3 : 0.f})) {
+            if (Selectable(items[i], selected)) {
                 index = i;
                 changed = true;
             }
@@ -433,36 +415,6 @@ bool pick(const char *id, int &index, const char **items, int count, float width
                 }
                 SetItemDefaultFocus();
                 PopStyleColor();
-            }
-            if (preview) {
-                const auto &line = (*samples)[i];
-                const char *label = line.empty()
-                                        ? tr("Не удалось прочитать", "Cannot decode", "Не вдалося прочитати", "无法解码")
-                                        : line.c_str();
-                auto visual = visualLine(label, int(strlen(label)));
-                if (!visual.empty())
-                    label = visual.c_str();
-                const char *end = label + strlen(label);
-                const float allowed = GetContentRegionAvail().x - 6;
-                bool cut = CalcTextSize(label).x > allowed;
-                if (cut) {
-                    const float limit = allowed - CalcTextSize("…").x;
-                    const char *it = label;
-                    while (it < end) {
-                        auto next = it + 1;
-                        while (next < end && (*next & 0xc0) == 0x80)
-                            ++next;
-                        if (CalcTextSize(label, next).x > limit)
-                            break;
-                        it = next;
-                    }
-                    end = it;
-                }
-                std::string shown(label, end);
-                if (cut)
-                    shown += "…";
-                GetWindowDrawList()->AddText({pos.x, pos.y + GetTextLineHeight() + 2}, GetColorU32(muted),
-                                             shown.c_str());
             }
         }
         if (scrollTest >= 0 && count > 7)
@@ -610,9 +562,9 @@ void featureTip(unsigned bit, bool available, bool toggle, const char *help) {
     EndTooltip();
 }
 
-void settings(const Frame &f, bool demo) {
+void settings(const Frame &f) {
     using namespace ImGui;
-    const int oldSrc = src, oldDst = dst, oldCodec = codec, oldLocale = locale;
+    const int oldSrc = src, oldDst = dst, oldLocale = locale;
     const unsigned oldOptions = options;
     const bool oldEnabled = enabled;
     auto size = GetIO().DisplaySize;
@@ -786,33 +738,8 @@ void settings(const Frame &f, bool demo) {
         selectLanguage(dst, src, nextDestination);
         enabled = true;
     }
-    if (!demo) {
-        TextColored(muted, "%s", tr("Кодировка сервера", "Server encoding", "Кодування сервера", "服务器编码"));
-        SameLine(pad + half + 48);
-    }
-    TextColored(muted, "%s", tr("Режим перевода", "Translation mode", "Режим перекладу", "翻译模式"));
-    if (!demo) {
-        pick("##codec", codec, pages, 5, half, &f.samples);
-        SameLine(pad + half + 48);
-    }
-    {
-        const float modeWidth = demo ? w : half;
-        auto bp = GetCursorScreenPos();
-        PushStyleVar(ImGuiStyleVar_ButtonTextAlign, {0.f, .5f});
-        if (Button(profileLabel(), {modeWidth, GetFrameHeight()})) {
-            panel = !panel;
-            if (panel) {
-                hubPanel = true;
-                online_form(provider, &form, 0);
-            }
-        }
-        PopStyleVar();
-        float bx = bp.x + modeWidth - 15, by = bp.y + GetFrameHeight() * .5f;
-        for (float k : {-4.f, 4.f})
-            d->AddLine({bx - 2, by + k}, {bx + 2, by}, GetColorU32(accent), 1.7f);
-        if (hoverTip(2))
-            showTip(2, tr("Настроить перевод", "Configure translation", "Налаштувати переклад", "配置翻译"));
-    }
+    SetCursorPosY(GetCursorPosY() + (tight ? 3 : 4));
+    connectionButton(w, h + 6);
     const float gap = tight ? 18 : 32, cell = (w - gap) * .5f;
     auto section = [&](const char *title, bool outgoing) {
         if (!tight)
@@ -900,9 +827,9 @@ void settings(const Frame &f, bool demo) {
                "Translate text you type in server dialogs. Password fields are skipped.",
                "Перекладати текст, який ви вводите у вікнах сервера. Поля паролів пропускаються.", "翻译你在服务器对话框中输入的内容，密码字段会跳过。"));
     choice = route();
-    if (oldSrc != src || oldDst != dst || oldEnabled != enabled || oldLocale != locale || oldCodec != codec ||
+    if (oldSrc != src || oldDst != dst || oldEnabled != enabled || oldLocale != locale ||
         oldOptions != options) {
-        apply_settings(codec, choice, (enabled ? 0 : 16) | (options & optionMask) | (unsigned(locale) << 6), f.profile);
+        apply_settings(choice, (enabled ? 0 : 16) | (options & optionMask) | (unsigned(locale) << 6), f.profile);
     }
     if (enabled && choice == f.mode && f.status != 0) {
         Separator();
@@ -911,7 +838,7 @@ void settings(const Frame &f, bool demo) {
                         tr("Не удалось загрузить модель", "Download failed", "Помилка завантаження", "下载失败"));
             SameLine();
             if (Button(tr("Повторить", "Retry", "Повторити", "重试")))
-                apply_settings(codec, choice, (options & optionMask) | (unsigned(locale) << 6), f.profile);
+                apply_settings(choice, (options & optionMask) | (unsigned(locale) << 6), f.profile);
         } else {
             bool reverse = f.status > 128;
             int progress = f.status - (reverse ? 128 : 0) - 2;
@@ -1354,10 +1281,9 @@ extern "C" bool st_check_chat_version() {
 }
 
 extern "C" void st_publish(unsigned profile, int page, int mode, int status, unsigned flags, bool external, const Message *data,
-                           unsigned count, const char *const *samples) {
+                           unsigned count, unsigned codePage) {
     auto f = std::make_shared<Frame>();
-    for (int i = 0; i < 5; ++i)
-        f->samples[i] = samples[i];
+    f->codePage = codePage;
     f->external = external;
     f->profile = profile;
     f->flags = flags;
@@ -1439,7 +1365,6 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         SecureZeroMemory(&form, sizeof form);
         panel = false;
         choice = (demo && !check && !f.mode) ? 1 : f.mode;
-        codec = f.page;
 
         options = f.flags & optionMask;
         locale = (f.flags >> 6) & 3;
@@ -1549,11 +1474,6 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MouseDown[0] = step == 1 || step == 5 || step == 10;
     } else {
         chineseMenuTest = -1;
-    }
-    if (check == 11) {
-        ++codecTest;
-        io.MousePos = codecPoint;
-        io.MouseDown[0] = codecTest == 3;
     }
     if (check == 7 || check == 13) {
         if (testDestination != (check == 13)) {
@@ -1762,19 +1682,17 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         sample.flags &= ~((4u | 8u) << 16);
         const unsigned saved = options;
         options &= ~(4u | 8u);
-        settings(sample, false);
+        settings(sample);
         options = saved;
     } else if (check == 6 || check == 11) {
         panel = false;
         Frame sample = f;
         sample.status = check == 6 ? 68 : 0;
-        sample.samples[3] =
-            "Добро пожаловать на сервер! Для начала игры откройте меню и выберите нужный раздел.";
         enabled = true;
         menu = true;
-        settings(sample, false);
+        settings(sample);
     } else if (menu)
-        settings(f, demo && !check);
+        settings(f);
     Render();
     auto draws = GetDrawData();
     if (scale < 1.f) {
@@ -1831,7 +1749,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         return locale == chineseLocale && compact && io.Fonts->TexID && readable;
     }
     if (check == 11)
-        return codecOpened;
+        return menuMeasured.y < 460 && GetIO().Fonts->Fonts[0]->FindGlyphNoFallback(0x10c) &&
+               GetIO().Fonts->Fonts[0]->FindGlyphNoFallback(0x160);
     if (check == 13) {
         const auto hebrew = visualLine("שלום 42", sizeof("שלום 42") - 1);
         const auto arabic = visualLine("سلام 123", sizeof("سلام 123") - 1);

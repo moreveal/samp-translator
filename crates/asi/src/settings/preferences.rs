@@ -1,4 +1,5 @@
-use crate::view::{MODES, PAGES};
+use crate::view::MODES;
+use samp_text::Page;
 use std::{
     fs,
     net::SocketAddr,
@@ -50,7 +51,24 @@ fn route(src: &str, dst: &str) -> Option<usize> {
         .iter()
         .position(|m| m.0.split_once('-') == Some((src, dst)))
 }
-pub fn store(dir: &Path, addr: Option<SocketAddr>, page: usize, mode: usize, flags: u32) {
+pub fn detected(dir: Option<&Path>, addr: Option<SocketAddr>) -> Option<Page> {
+    let path = endpoint(dir?, addr?).with_file_name("encoding");
+    Page::from_id(fs::read_to_string(path).ok()?.trim().strip_prefix("stable ")?.parse().ok()?)
+}
+
+pub fn remember(dir: &Path, addr: SocketAddr, page: Option<Page>) -> std::io::Result<()> {
+    let path = endpoint(dir, addr).with_file_name("encoding");
+    if let Some(page) = page {
+        save(&path, &format!("stable {}", page.windows_id()))
+    } else {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
+pub fn store(dir: &Path, addr: Option<SocketAddr>, mode: usize, flags: u32) {
     if let Some((src, dst)) = MODES[mode].0.split_once('-') {
         // A failed player write must not combine the new server language
         // with the previous target and outgoing flags on restart.
@@ -58,19 +76,15 @@ pub fn store(dir: &Path, addr: Option<SocketAddr>, page: usize, mode: usize, fla
             return;
         }
         if let Some(a) = addr {
-            let _ = save(&endpoint(dir, a), &format!("{src} {page}"));
+            let _ = save(&endpoint(dir, a), src);
         }
     }
 }
-pub fn load(
-    dir: Option<&Path>,
-    addr: Option<SocketAddr>,
-    legacy: (usize, usize, u32),
-) -> (usize, usize, u32) {
+pub fn load(dir: Option<&Path>, addr: Option<SocketAddr>, legacy: (usize, u32)) -> (usize, u32) {
     // Legacy files cannot prove which endpoint supplied their source language.
     // Migrate only the player fields, even if a connection is already active.
     let fallback = MODES
-        .get(legacy.1)
+        .get(legacy.0)
         .and_then(|m| m.0.split_once('-'))
         .map(|(_, dst)| dst);
     let player = dir.and_then(|path| fs::read_to_string(path.join("player")).ok());
@@ -89,7 +103,7 @@ pub fn load(
         Some(settings) => settings,
         None => {
             let Some(dst) = fallback else {
-                return (0, 0, legacy.2 | 16);
+                return (0, legacy.1 | 16);
             };
             // A missing player file alongside existing profiles is data loss,
             // not a first launch. Re-importing the installation's flags would
@@ -98,10 +112,10 @@ pub fn load(
                 && matches!(path.join("player").try_exists(), Ok(false))
                 && matches!(path.join("servers").try_exists(), Ok(false))
             {
-                let _ = save(&path.join("player"), &format!("{dst} {}", legacy.2));
-                (dst, legacy.2)
+                let _ = save(&path.join("player"), &format!("{dst} {}", legacy.1));
+                (dst, legacy.1)
             } else {
-                (dst, legacy.2 & !(256 | 512))
+                (dst, legacy.1 & !(256 | 512))
             }
         }
     };
@@ -109,16 +123,15 @@ pub fn load(
         .zip(addr)
         .and_then(|(path, a)| fs::read_to_string(endpoint(path, a)).ok())
         .unwrap_or_default();
-    let (src, codec) = server.split_once(' ').unwrap_or(("", ""));
-    let page = codec.parse::<usize>().ok().filter(|n| *n < PAGES.len());
+    // A legacy page index (including malformed or obsolete values) carries no evidence.
+    let src = server.split_whitespace().next().unwrap_or_default();
     let configured = route(src, dst);
     let mode = configured
         .or_else(|| route(if dst == "en" { "ru" } else { "en" }, dst))
         .unwrap_or(0);
     (
-        page.unwrap_or(0),
         mode,
-        if saved.is_none() || configured.is_none() || page.is_none() {
+        if saved.is_none() || configured.is_none() {
             flags | 16
         } else {
             flags
@@ -145,21 +158,21 @@ mod tests {
         let b = Some("127.0.0.1:7778".parse().unwrap());
         let first = route("ru", "en").unwrap();
         let swapped = route("en", "ru").unwrap();
-        let legacy = (1, first, 47);
+        let legacy = (first, 47);
         let chinese_menu = 33 | (3 << 6) | 4096;
-        store(&alice, a, 2, route("ko", "en").unwrap(), 33);
-        store(&alice, b, 3, first, 33);
-        store(&alice, b, 3, swapped, chinese_menu);
-        store(&bob, a, 0, first, 47);
+        store(&alice, a, route("ko", "en").unwrap(), 33);
+        store(&alice, b, first, 33);
+        store(&alice, b, swapped, chinese_menu);
+        store(&bob, a, first, 47);
         let cache = root.join("cache");
         save(&cache.join("observation"), "sample").unwrap();
         fs::remove_dir_all(cache).unwrap();
         assert_eq!(
             load(Some(&alice), a, legacy),
-            (2, route("ko", "ru").unwrap(), chinese_menu)
+            (route("ko", "ru").unwrap(), chinese_menu)
         );
-        assert_eq!(load(Some(&alice), b, legacy), (3, swapped, chinese_menu));
-        assert_eq!(load(Some(&bob), a, legacy), (0, first, 47));
+        assert_eq!(load(Some(&alice), b, legacy), (swapped, chinese_menu));
+        assert_eq!(load(Some(&bob), a, legacy), (first, 47));
         // Deny replacement, as another Windows process may do while reading.
         use std::os::windows::fs::OpenOptionsExt;
         let player = alice.join("player");
@@ -169,14 +182,14 @@ mod tests {
             .open(&player)
             .unwrap();
         assert!(save(&player, "en 768").is_err());
-        store(&alice, b, 0, first, 768);
+        store(&alice, b, first, 768);
         assert!(
             !player
                 .with_extension(format!("{}.tmp", std::process::id()))
                 .exists()
         );
         drop(held);
-        assert_eq!(load(Some(&alice), b, legacy), (3, swapped, chinese_menu));
+        assert_eq!(load(Some(&alice), b, legacy), (swapped, chinese_menu));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -198,66 +211,73 @@ mod tests {
         );
         let a = Some(address);
         let b = Some("127.0.0.1:7778".parse().unwrap());
-        let start = (2, route("ko", "ru").unwrap(), 47);
-        assert_eq!(load(Some(&dir), a, start).2 & 16, 16);
+        let start = (route("ko", "ru").unwrap(), 47);
+        assert_eq!(load(Some(&dir), a, start).1 & 16, 16);
         assert!(!endpoint(&dir, address).exists());
         assert_eq!(fs::read_to_string(dir.join("player")).unwrap(), "ru 47");
-        store(&dir, a, start.0, start.1, start.2 | 1024 | 2048);
-        assert_eq!(load(Some(&dir), a, start).2, start.2 | 1024 | 2048);
-        store(&dir, a, start.0, start.1, start.2);
+        store(&dir, a, start.0, start.1 | 1024 | 2048);
+        assert_eq!(load(Some(&dir), a, start).1, start.1 | 1024 | 2048);
+        store(&dir, a, start.0, start.1);
         assert_eq!(load(Some(&dir), a, start), start);
-        assert_eq!(load(Some(&dir), b, start).2 & 16, 16);
-        store(&dir, b, 1, route("ru", "en").unwrap(), 33);
-        assert_eq!(
-            load(Some(&dir), a, start),
-            (2, route("ko", "en").unwrap(), 33)
-        );
-        assert_eq!(
-            load(Some(&dir), b, start),
-            (1, route("ru", "en").unwrap(), 33)
-        );
+        assert_eq!(load(Some(&dir), b, start).1 & 16, 16);
+        store(&dir, b, route("ru", "en").unwrap(), 33);
+        assert_eq!(load(Some(&dir), a, start), (route("ko", "en").unwrap(), 33));
+        assert_eq!(load(Some(&dir), b, start), (route("ru", "en").unwrap(), 33));
         let ipv6 = "[2001:db8::1]:7777".parse().unwrap();
         assert_eq!(
             endpoint(&dir, ipv6),
             dir.join("servers/2001_db8__1_7777/settings")
         );
-        store(&dir, Some(ipv6), 3, route("uk", "en").unwrap(), 33);
+        store(&dir, Some(ipv6), route("uk", "en").unwrap(), 33);
         assert_eq!(
             load(
                 Some(&dir),
                 Some("[2001:0db8:0:0:0:0:0:1]:7777".parse().unwrap()),
                 start
             ),
-            (3, route("uk", "en").unwrap(), 33)
+            (route("uk", "en").unwrap(), 33)
         );
-        assert_eq!(load(Some(&dir.join("player")), a, start).2 & 16, 16);
-        assert_eq!(load(None, a, start).2 & 16, 16);
-        assert_eq!(load(Some(&dir), None, start).2 & 16, 16);
-        for damaged in ["ko 999", "bad 0", "ko", "ko -1"] {
+        assert_eq!(load(Some(&dir.join("player")), a, start).1 & 16, 16);
+        assert_eq!(load(None, a, start).1 & 16, 16);
+        assert_eq!(load(Some(&dir), None, start).1 & 16, 16);
+        for legacy in ["ko 3", "ko 999", "ko", "ko -1"] {
+            save(&endpoint(&dir, address), legacy).unwrap();
+            assert_eq!(load(Some(&dir), a, start), (route("ko", "en").unwrap(), 33));
+            assert_eq!(detected(Some(&dir), a), None);
+        }
+        save(&endpoint(&dir, address).with_file_name("encoding"), "950").unwrap();
+        assert_eq!(detected(Some(&dir), a), None);
+        remember(&dir, address, Some(Page::Cp950)).unwrap();
+        assert_eq!(detected(Some(&dir), a), Some(Page::Cp950));
+        assert_eq!(detected(Some(&dir), b), None);
+        store(&dir, a, route("ko", "en").unwrap(), 33);
+        assert_eq!(detected(Some(&dir), a), Some(Page::Cp950));
+        remember(&dir, address, None).unwrap();
+        assert_eq!(detected(Some(&dir), a), None);
+        save(&endpoint(&dir, address).with_file_name("encoding"), "stable 3").unwrap();
+        assert_eq!(detected(Some(&dir), a), None);
+        for damaged in ["bad 0", ""] {
             save(&endpoint(&dir, address), damaged).unwrap();
-            assert_eq!(load(Some(&dir), a, start).2 & 16, 16);
-            assert_eq!(
-                load(Some(&dir), b, start),
-                (1, route("ru", "en").unwrap(), 33)
-            );
+            assert_eq!(load(Some(&dir), a, start).1 & 16, 16);
+            assert_eq!(load(Some(&dir), b, start), (route("ru", "en").unwrap(), 33));
         }
         let v6 = Some("[::ffff:127.0.0.1]:7778".parse().unwrap());
         assert_eq!(load(Some(&dir), v6, start), load(Some(&dir), b, start));
         fs::remove_file(dir.join("player")).unwrap();
-        let old_installation = (0, route("ru", "en").unwrap(), 768);
+        let old_installation = (route("ru", "en").unwrap(), 768);
         for _ in 0..2 {
-            let (_, _, flags) = load(Some(&dir), b, old_installation);
+            let (_, flags) = load(Some(&dir), b, old_installation);
             assert_eq!(flags & (16 | 768), 16);
             assert!(!dir.join("player").exists());
         }
         for broken in ["en 99999", "missing", "bogus 768", "ru -1"] {
             save(&dir.join("player"), broken).unwrap();
-            assert_eq!(load(Some(&dir), b, old_installation).2 & (16 | 768), 16);
+            assert_eq!(load(Some(&dir), b, old_installation).1 & (16 | 768), 16);
         }
-        store(&dir, b, 1, route("ru", "en").unwrap(), 33);
+        store(&dir, b, route("ru", "en").unwrap(), 33);
         assert_eq!(
             load(Some(&dir), b, old_installation),
-            (1, old_installation.1, 33)
+            (old_installation.0, 33)
         );
         let _ = fs::remove_dir_all(dir);
     }

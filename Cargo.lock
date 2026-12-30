@@ -587,6 +587,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "unicode-segmentation",
+ "windows-codec",
 ]
 
 [[package]]
@@ -904,6 +905,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "windows-codec"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

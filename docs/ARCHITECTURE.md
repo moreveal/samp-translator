@@ -25,6 +25,50 @@ The session hands backend selection and ownership changes to [translators.rs](..
 3. The service admits work when capacity is available. The next available result updates the service revision. The session sees that change and rebuilds the chat view from the cached answer.
 4. The chat frame publishes temporary buffers to C++. The C++ consumer copies them during the call. The native renderer still checks that a prepared row belongs to the current draw.
 
+### Automatic server encoding
+
+The [detector](../crates/samp-text/src/detection.rs) runs on the session thread before translation scheduling. It compares retained rows without their moving slot and consumes only new chat bodies from the native history or its SDK producers. A reconnect drops accumulated evidence and skips any retained tail. No votes come from prefixes, drafts, model output, the demo, or the UTF-8 room and world callbacks. On a renderer-only connection there may be no evidence. The player language never selects the input page.
+
+The candidate set is Windows-1250 through 1258, 874, 932, 936, 949, 950 and UTF-8. On Windows the [codec boundary](../crates/windows-codec/src/lib.rs) uses explicit Windows page numbers, rejects invalid sequences and disables best-fit output. Encoded text must decode back exactly. UTF-8 uses strict Rust conversion. Portable builds use encoding_rs for legacy pages. Its WHATWG GBK accepts GB18030 four-byte sequences and Big5 includes HKSCS mappings, so those decoders cannot define the Windows wire contract. The Windows tests compare representative mappings and exercise both differences.
+
+The last 128 normalized byte keys suppress repeats, including changing counters and color tags. Only the duplicate check uses those keys. The detector scores original bytes under each candidate using script consistency, character frequencies, case, combining marks, punctuation and repetition. Identical decoded strings receive equal support. Pure ASCII adds nothing. If every score is below six, a zero row ages the 12-observation window. A server language hint contributes two points once to the total. Before confirmation, use the saved automatic page or the language fallback.
+
+Initial confirmation requires three strong readings among the last four, a five-point lead and at least two wins against each rival. A change requires five of six, a ten-point lead and four wins per rival. A separate 100-row window controls persistence. At least 90 rows must strongly support the same winner, with at least 60 outright wins and a cumulative lead of 200 points against each alternative. Three of the last four rows must still be plausible. This test excludes the language hint. A page change resets the long window. The detector needs no model, network or GPU.
+
+An endpoint's encoding file contains a stable marker followed by the Windows ID. Previous numeric estimates and manual choices cannot activate monitoring. In monitoring mode, including immediately after reconnect, the detector decodes only the saved page. It skips neutral short fragments, shared punctuation and weak single UTF-8 accents. Three suspect observations in the last four remove the saved result, replay the suspect bytes once through the full scorer and restore normal switching hysteresis. A plausible but incorrect reading can go undetected if the byte repertoires overlap. Deleting the encoding file while disconnected restarts detection. Revisit these limits if independent mixed streams fail to converge.
+
+A change rebuilds the visible history from original bytes, invalidates the surface and draft generations, and resets both directions without requesting a new model. A separate recovery path retries a previously running incoming CPU worker from installed files at most once in 30 seconds.
+
+### Unicode output and font coverage
+
+The server page controls native input and outgoing wire bytes. The stock chat can reuse a local narrow draw only after exact conversion, with UTF-16 runs available for wide rendering. The room adapter passes UTF-8 directly to the host. A correct Unicode string can still encounter a missing glyph.
+
+The main D135A5CD atlas omits Latin Extended-A. Its two embedded fonts contain Šš and Žž but lack Čč, Ćć and Đđ. Requesting a wider range alone can recover Š, while Č still requires glyph data. The translator's own menu atlas is independent.
+
+### Replacement chat fonts
+
+The [font adapter](../crates/asi/native/display/room_fonts.inl) expands text and outline ranges for both the built-in and the selected custom face. The host still controls font selection, merge order, texture invalidation and upload. An already built atlas can be refreshed without depending on plugin load order.
+
+[Instruction analysis](../crates/asi/src/display/room_layout.rs) follows the deferred branch through the selected and default rebuilds to repeated face registrations. It accepts both an inline reset and a separate reset routine. Both must invalidate device resources and clear the same byte tested by the branch. [PE checks](../crates/asi/native/display/room_font_layout.inl) require a committed writable flag and a sorted, terminated, read-only table of 32-bit Unicode ranges. Only verified calls that pass this table to the range argument can substitute the union.
+
+For each target script, subtract the host's sorted intervals from the requested union. A split or coalesced table with the same coverage needs no change. When the difference is empty at startup, leave the original pointers in place, skip both font hooks, skip opening system fonts and do not request an atlas refresh. Install the callbacks only on the first uncovered script. Returning to native coverage restores the original ranges with a single deferred refresh. Existing callbacks then pass through. The coverage test uses the host's declared ranges. A font file may still lack individual glyphs.
+
+The host receives the union for its own text and outline registrations, including the player's custom file. Its font builder filters unavailable characters and keeps existing glyphs first. Avoid parsing player font files a second time. Only the borrowed Windows face gets the difference, which excludes all code points already requested by the host. Require the data and length arguments for both merge registrations to come from the verified optional font slot.
+
+The optional supplement uses the host's own missing-glyph merge slot. Require the built-in selection, an empty non-null slot, a shared text and outline loader, borrowed font data and a matching ownership check at cleanup. A mapped Windows face (Arial Bold or Segoe UI Semibold, with script-specific choices for East Asian text) stays alive across device resets. An absent face or incompatible ownership contract leaves range expansion available. Custom selections never receive this supplement, including when a selected file fails to load.
+
+An immutable, sorted union retains the original ranges and adds extended Latin, Cyrillic and combining marks. Greek, Hebrew, Arabic, Korean, Chinese and Japanese ranges depend on the target code. Greek and Japanese have no selectable translation route yet. The host can register eight faces including outlines. To limit texture growth, use the common ImGui Han sets and the 2,350 KS X 1001 syllables instead of whole CJK blocks. This leaves rare characters outside those sets. Shaping and bidirectional layout remain host responsibilities. Revisit the range budget after measuring large fonts and device resets in a private client.
+
+### Detector verification on Windows
+
+At the automatic encoding checkpoint, an x86 release probe tried every byte separately with each decoder. Windows-1250, 1251, 1252, 1254, 1256 and 1258 each accepted all 256 values. A policy of permanently locking the only remaining strict decoder cannot distinguish even those six pages.
+
+For an independent check, feed the bubble, skills, market and chat fixtures from crates/samp-text/tests/fixtures with a Korean hint, once per source encoding in a fresh detector. Both CP1251 checkout bytes and UTF-8 Git bytes confirmed their respective pages. A separate x86 release probe compared 5,000 variants per encoding under both modes, resetting every 80 rows so that the full scorer could not enter monitoring. Median times on the same host were 35.9 versus 5.7 microseconds for CP1251 and 43.3 versus 4.6 microseconds for UTF-8. These are session-thread observation times, excluding rendering and translation.
+
+A synthetic replay fed 180 unique variants of the international test rows per page, then repeated the stream on a fresh detector with the saved result. All 15 retained the correct page in monitoring mode.
+
+A second replay restored a trusted Windows-1251 result, then supplied the first 12 Russian source rows from bench/rp.tsv as UTF-8 and the first 30 as Windows-1251. With Russian, Korean and English hints, the fifth UTF-8 message switched the page and the eighth legacy message switched it back. The private server fixture can emit these streams with /utf8 and /burst. Its startup check covered compilation and binding to loopback only.
+
 ## Documents and pending work
 
 A verified DXUT draw copies the static list body before observing controls. The session waits for that draw to finish, then orders the caption, headings and buttons ahead of data. A tab stop remains a native column even if an earlier column is empty. Duplicate strings can share inference. The display checks the live subscription again when publishing. Changing the dialog ID, style or table header discards its online context. An unverified list still uses independently owned native draws. The original prompt, selection and hit testing stay in the client.
@@ -40,6 +84,12 @@ The [compatibility layer](../crates/asi/src/game/compat.rs) combines independent
 The [native image reader](../crates/asi/native/compat.h) checks PE sections for the replacement renderers and object text. Room and world discovery share one module snapshot before either attaches callbacks. Each keeps its own candidate and rejects ambiguous ownership. Stock client layouts share checked memory reads and relative call checks. TextDraw can verify a covered field read through its constructor, setter and scratch copy. Both callback sites must remain intact. Missing key expansion affects fields that require it.
 
 The [room adapter](../crates/asi/native/display/chat_layout.inl) searches readable code for related operations on rows, children and the editor. It accepts both inline and split implementations. If one virtual method changes, its verified sibling can identify a candidate in the same table. The candidate must still use the expected text fields, calling convention and font operation. A missing child leaves plain rows available.
+
+The [room UI adapter](../crates/asi/native/display/room_controls.inl) shares the existing On-screen text switch, menu queue and translation route. It uses UTF-8 independently of the server code page. A bounded cache holds up to 128 labels. Labels use a read-only source offset or a dynamic content key, with the original bytes checked before reuse.
+
+Discovery decodes the owner's x86 calls at attachment. The hidden-ID delimiter loop may be inline or shared. Measurement and both plain and clipped renderers must agree on the label path and draw ABI. The draw list alone has lost the widget identity. A per-thread measurement links an exact visible span to one draw in the same frame and translation epoch. The widget keeps the original ID. An optional combo getter distinguishes preview text from selectable items. The explicit caption span beside a numeric editor follows the wrapped text path. Status rows require their own measurement followed by the background and progress rectangles and the short text draw inside a loop. The short overload may delegate or share the underlying font renderer. Arbitrary strings on that font, input buffers and unrelated draws remain native.
+
+Ambiguous paths stay disabled independently. The adapter uses no UI phrases or binary version keys. Recheck the calling convention, argument ownership and lifetime before admitting a new renderer. The native layout still limits long translations and may clip them.
 
 The [world adapter](../crates/asi/src/display/world.rs) checks that measurement and drawing are used together, then traces callers through centered lines to a label pool or timed bubbles. The font also draws unrelated player information. The [native bridge](../crates/asi/native/display/world_text.inl) checks the calling site and scopes ownership to one invocation when both sources share a renderer. Older direct label draws and separate bubble styles remain independent.
 

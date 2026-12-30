@@ -6,9 +6,20 @@ pub(super) struct Diagnostics {
     recorded: u32,
     recorded_display: u32,
     selection: Option<(bool, u32)>,
+    decoding: Option<(Page, &'static str)>,
 }
 
 impl Diagnostics {
+    pub(super) fn encoding(&mut self, root: &std::path::Path, page: Page, state: &'static str) {
+        use std::io::Write;
+        if self.decoding.replace((page, state)) == Some((page, state)) {
+            return;
+        }
+        if let Ok(mut log) = std::fs::OpenOptions::new().append(true).create(true).open(root.join("startup.log")) {
+            let _ = writeln!(log, "Server code page {} ({state})", page.windows_id());
+        }
+    }
+
     pub(super) fn selection(&mut self, root: &std::path::Path, state: &compat::Selection) {
         use std::io::Write;
         if self.selection == Some((state.active, state.frame)) {
@@ -43,7 +54,11 @@ impl Diagnostics {
                               HudShow, HudOwnedMessage, HudPrint, HudTranslated, HudFit,
                               MaterialObserved, MaterialTranslated, MaterialBound,
                               MaterialDeviceLost, MaterialRejected,
-                              WorldLabelDrawn, WorldBubbleDrawn] {
+                              WorldLabelDrawn, WorldBubbleDrawn,
+                              RoomFontRefreshRequested, RoomFontRangesSubmitted,
+                              RoomFontRefreshRejected, RoomDefaultFontSupplement,
+                              RoomFontSupplementUnavailable, RoomFontNativeCoverage, RoomFontHookUnavailable,
+                              RoomControlObserved, RoomControlDrawn] {
                     if (display & !self.recorded_display) & (1 << stage as u32) != 0 {
                         let _ = writeln!(log, "display: {stage:?}");
                     }

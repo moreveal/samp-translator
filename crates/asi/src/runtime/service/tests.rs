@@ -1,7 +1,7 @@
 use super::process::BIN;
 use sha2::{Digest, Sha256};
 use super::*;
-pub(super) fn ready_service(
+pub(crate) fn ready_service(
     shared: bool,
 ) -> (
     Service,

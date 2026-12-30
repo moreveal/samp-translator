@@ -704,4 +704,4 @@ pub(crate) static MODEL_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 #[cfg(test)]
 #[path = "service/tests.rs"]
-mod tests;
+pub(crate) mod tests;

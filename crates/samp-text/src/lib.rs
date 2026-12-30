@@ -3,6 +3,7 @@
 //! No platform locale, renderer or translation engine is required.
 
 pub mod conversation;
+pub mod detection;
 pub mod glyphs;
 pub mod presentation;
 pub mod wrap;

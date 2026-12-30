@@ -13,11 +13,13 @@ For server-created signs, open **Ctrl + Alt + T** and enable **Object text**. Th
 1. Close GTA. Make sure only one copy of the translator loads at startup.
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
 3. Launch SA-MP and press **Ctrl + Alt + T**. Turn on **Enable translation**. You can also use `/translate` when the command is available.
-4. Choose the server language and your language. Open the server encoding list to compare the same chat message in each encoding. Many Russian servers use Windows-1251. Changes apply immediately.
+4. Choose the server language and your language. The plugin detects the server encoding locally from incoming chat. It saves a stable result for each address and port. After reconnecting, it checks only that encoding unless several messages look garbled. ASCII alone cannot identify the encoding.
 
-To use an API without a model download, select **Translation mode → Add service** before enabling translation. Save the service and model in the connection hub. In the main menu, use the gear beside each translation switch to select the saved connection and configure local fallback. New profiles start with fallback enabled. Selected services receive text and may charge you for drafts, messages and test translations. The refresh icon checks the network without sending player text. Choose **On CPU** for local translation.
+To use an API without a model download, select **Connections → Add service** before enabling translation. Save the service and model in the connection hub. In the main menu, use the gear beside each translation switch to select the saved connection and configure local fallback. New profiles start with fallback enabled. Selected services receive text and may charge you for drafts, messages and test translations. The refresh icon checks the network without sending player text. Choose **On CPU** for local translation.
 
 The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
+
+![Language pickers and the Connections button](setup.png)
 
 ## Offline translation
 
@@ -46,13 +48,22 @@ Press **Win + R** and open `%LOCALAPPDATA%\SAMPTranslator`. All game installatio
 | --- | --- |
 | `models\` | Firefox language packs |
 | `v1\player` | Your language, menu language, translation and display preferences |
-| `v1\servers\45.66.166.172_7777\settings` | Server language and encoding for `45.66.166.172:7777`. Each address and port gets its own folder. |
+| `v1\servers\45.66.166.172_7777\settings` | Server language for `45.66.166.172:7777`. Each address and port gets its own folder. |
+| `v1\servers\45.66.166.172_7777\encoding` | Stable automatic code page for this endpoint. The plugin ignores old manual choices. |
 
-You can replace the game build without copying these files. On first use, the mod imports shared preferences from the old installation when available. Choose the server language and encoding once for each new address. If the client cannot supply an address, its server settings last for the current session.
+You can replace the game build without copying these files. On first use, the mod imports shared preferences from the old installation when available. Choose the server language once for each new address. If the client cannot supply an address, its server settings last for the current session.
 
 When you request a language pair, the mod can reuse verified files from the current game’s old model folder. It leaves the old files in place. If shared model storage is unavailable, the mod uses the local model folder.
 
+The plugin keeps checking even when translation is paused. With no saved result, it starts with an estimate based on the server language. A single foreign line will not change a confirmed page. The server still limits what you can send. A missing letter in a translation can also mean the chat font lacks that glyph.
+
 ## Diagnostics
+
+Check the **Server code page** lines in the startup log. A provisional page is the initial estimate. A confirmed page has sustained support from incoming bytes. Monitoring means the detector checks only the saved page. It resumes comparing candidates if three of the last four informative messages look garbled.
+
+On compatible replacement chats, **On-screen text** also controls chat settings labels, list values and task rows. Unrecognized controls keep their original text. This integration still needs an in-game check.
+
+When chat already requests all required characters, the translator leaves the font setup alone. The built-in chat font can use missing letters from an installed Windows font. If you choose a custom font, the translator requests additional characters from that font and keeps your choice. Pick one with the letters you need, such as Č, Ć, Đ, Š and Ž for Serbian Latin.
 
 Look in `SAMPTranslator` beside the game for runtime files, `startup.log`. A read-only installation falls back to `%LOCALAPPDATA%\SAMPTranslator`. The startup log records client and rendering events without chat contents.
 

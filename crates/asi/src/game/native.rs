@@ -41,18 +41,18 @@ fn take_settings() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn apply_settings(page: i32, mode: i32, flags: u32, profile: u32) {
-    if (0..PAGES.len() as i32).contains(&page) && (0..MODES.len() as i32).contains(&mode) {
-        let action = 1 + ((page as u32) << 9) + mode as u32 + ((flags & SETTINGS_MASK) << 16);
+extern "C" fn apply_settings(mode: i32, flags: u32, profile: u32) {
+    if (0..MODES.len() as i32).contains(&mode) {
+        let action = 1 + mode as u32 + ((flags & SETTINGS_MASK) << 16);
         let _ = ACTION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             (old >> 32 == profile as u64).then_some((profile as u64) << 32 | action as u64)
         });
     }
 }
 
-fn unpack_action(action: u32) -> (usize, usize, u32) {
+fn unpack_action(action: u32) -> (usize, u32) {
     let v = action - 1;
-    (((v >> 9) & 127) as usize, (v & 511) as usize, v >> 16)
+    ((v & 0xffff) as usize, v >> 16)
 }
 use crate::compat::{self, Features, SCREEN_TEXT_OFF};
 
@@ -92,8 +92,14 @@ unsafe extern "C" {
         external: bool,
         data: *const Message,
         count: u32,
-        samples: *const *const i8,
+        code_page: u32,
     );
+    fn room_controls_extra() -> u32;
+    fn room_controls_status() -> u32;
+    #[cfg(test)]
+    fn room_font_pair_available() -> bool;
+    fn room_font_status() -> u32;
+    fn room_font_language(code: *const i8);
     fn renderer_start(world: *mut u32, failure: *mut u32) -> u32;
     fn material_text_start(module: HMODULE, size: u32) -> u32;
     fn st_check_editor() -> i32;
@@ -144,6 +150,32 @@ pub(crate) enum DisplayEvent {
     MaterialRejected,
     WorldLabelDrawn,
     WorldBubbleDrawn,
+    RoomFontRefreshRequested,
+    RoomFontRangesSubmitted,
+    RoomFontRefreshRejected,
+    RoomDefaultFontSupplement,
+    RoomFontSupplementUnavailable,
+    RoomFontNativeCoverage,
+    RoomFontHookUnavailable,
+    RoomControlObserved,
+    RoomControlDrawn,
+}
+#[unsafe(no_mangle)]
+extern "C" fn room_control_drawn() {
+    DisplayEvent::RoomControlDrawn.record();
+}
+#[unsafe(no_mangle)]
+extern "C" fn room_font_event(stage: u32) {
+    use DisplayEvent::*;
+    match stage {
+        1 => RoomFontRefreshRequested,
+        2 => RoomFontRangesSubmitted,
+        4 => RoomDefaultFontSupplement,
+        5 => RoomFontSupplementUnavailable,
+        6 => RoomFontNativeCoverage,
+        7 => RoomFontHookUnavailable,
+        _ => RoomFontRefreshRejected,
+    }.record();
 }
 #[unsafe(no_mangle)]
 extern "C" fn world_drawn(kind: u32) {
@@ -275,6 +307,25 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
             let (mut world, mut reason) = (0, 0);
             let room = unsafe { renderer_start(&mut world, &mut reason) };
             log += &format!("Chat room capabilities: {room:#x}\n");
+            if room & 1 != 0 {
+                log += match unsafe { room_controls_status() } {
+                    3 => {
+                        screen_text_available();
+                        "Room UI labels attached to on-screen text\n"
+                    }
+                    2 => "Room UI labels unavailable: measurement or draw callback busy\n",
+                    _ => "Room UI labels unavailable: measurement and label drawing not verified\n",
+                };
+                if unsafe { room_controls_status() } == 3 {
+                    let extra = unsafe { room_controls_extra() };
+                    log += &format!("Room UI list values: {}, status rows: {}, field captions: {}\n",
+                        extra & 1 != 0, extra & 2 != 0, extra & 4 != 0);
+                }
+                log += match unsafe { room_font_status() } {
+                    4 => "Room font loader verified. Extend ranges only when needed.\n",
+                    _ => "Room font ranges, registration or deferred refresh not verified\n",
+                };
+            }
             log += &format!("World text adapter capabilities: {world:#x}\n");
             let missing = 12 & !(*flags | world);
             if missing != 0 {

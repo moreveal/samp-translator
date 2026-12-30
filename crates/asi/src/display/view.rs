@@ -1,14 +1,8 @@
 use crate::{client::Row, pipeline::Part, service::Service};
-use samp_text::{Document, Kind, Page};
+use samp_text::{Document, Kind};
+#[cfg(test)]
+use samp_text::Page;
 include!(concat!(env!("OUT_DIR"), "/routes.rs"));
-pub const PAGES: [(Page, &str); 5] = [
-    (Page::Cp1251, "1251 · Кириллица"),
-    (Page::Cp1252, "1252 · Западная"),
-    (Page::Cp949, "949 · 한국어"),
-    (Page::Utf8, "UTF-8"),
-    (Page::Cp1250, "Windows-1250"),
-];
-
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Line(pub Vec<(u32, String)>);
 

@@ -17,6 +17,8 @@ void updateDraft(const Frame &, bool, bool);
 void editDraft();
 void *inputCallback(unsigned);
 void afterChat();
+void room_refresh_fonts();
+void room_frame();
 bool testDraft();
 
 inline std::string testedTranslation;

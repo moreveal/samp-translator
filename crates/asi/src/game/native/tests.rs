@@ -121,7 +121,31 @@ fn room_and_world_activation() {
         let room = renderer_start(&mut world, &mut reason);
         println!("room={room:#x} world={world:#x} reason={reason} time={:?}", start.elapsed());
         assert_eq!((room,world,reason), (31,12,0));
+        assert_eq!(room_controls_status(), 3, "label measurement and drawing");
+        assert_eq!(room_controls_extra(), 7, "list values, status rows and field captions");
+        unsafe extern "C" {
+            fn room_native_coverage_fixture() -> bool;
+        }
+        assert!(room_native_coverage_fixture(), "native coverage must skip all font hooks");
+        assert!(room_font_pair_available(), "optional default face supplement");
+        assert_eq!(room_font_status(), 3, "font registration and deferred refresh");
     }
+}
+
+#[test]
+fn room_font_refresh_preserves_selected_face_and_icons() {
+    unsafe extern "C" {
+        fn room_font_fixture() -> i32;
+    }
+    assert_eq!(unsafe { room_font_fixture() }, 0, "room font fixture line");
+}
+
+#[test]
+fn room_controls_require_a_matched_label_measurement() {
+    unsafe extern "C" {
+        fn room_controls_fixture() -> i32;
+    }
+    assert_eq!(unsafe { room_controls_fixture() }, 0, "room label fixture line");
 }
 
 #[test]
@@ -131,11 +155,15 @@ fn room_profile() {
     };
     unsafe extern "C" {
         fn room_layout(module: HMODULE, sites: *mut *mut c_void) -> u32;
+        fn room_controls_layout(module: HMODULE, offsets: *mut u32) -> bool;
+        fn room_font_layout(module: HMODULE, offsets: *mut u32) -> bool;
     }
     let name: Vec<_> = path.encode_wide().chain([0]).collect();
     unsafe {
         let image = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
         assert!(!image.is_null());
+        let mut offsets = [0; 4];
+        assert!(room_font_layout(image, offsets.as_mut_ptr()));
         let world = crate::world::tests::layout(image);
         for &site in &[world[0], world[2]] {
             MinHook::create_hook(site as *mut c_void, st_callback(0)).unwrap();
@@ -202,6 +230,68 @@ fn room_profile() {
             assert_eq!(room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()), 511);
             assert_eq!(second[0] as usize - copy.as_ptr() as usize, draw);
         }
+        for i in 0..(u32_at(pe + 4) >> 16) {
+            let header = section_table + i * 40;
+            if u32_at(header + 36) & 0xe0000000 != 0x40000000 { continue; }
+            let start = u32_at(header + 12);
+            let len = u32_at(header + 8).min(u32_at(header + 16));
+            let offset = u32_at(header + 20);
+            copy[start..start + len].copy_from_slice(&file[offset..offset + len]);
+        }
+        let mut found = [0; 4];
+        let base = copy.as_mut_ptr().cast();
+        assert!(room_font_layout(base, found.as_mut_ptr()));
+        assert_eq!(offsets, found);
+        let mut controls = [0; 5];
+        assert!(room_controls_layout(base, controls.as_mut_ptr()));
+        assert!(controls.iter().all(|&x| x != 0));
+        crate::room_layout::check_variants(&copy, controls[0]);
+        // Change temporary stack allocation without changing the ABI.
+        // This build reserves two scratch words by pushing ECX twice.
+        let scratch = controls[0] as usize + 3;
+        assert_eq!(&copy[scratch..scratch+2], &[0x51, 0x51]);
+        copy[scratch..scratch+2].copy_from_slice(&[0x50, 0x52]);
+        let mut varied = [0; 5];
+        assert!(room_controls_layout(base, varied.as_mut_ptr()));
+        assert_eq!(controls, varied);
+        copy[scratch..scratch+2].fill(0x51);
+        for (i, &site) in controls.iter().enumerate() {
+            let pos = site as usize - if i >= 3 { 5 } else { 0 };
+            let original = copy[pos];
+            copy[pos] = 0xcc;
+            let mut changed = [0; 5];
+            assert_eq!(room_controls_layout(base, changed.as_mut_ptr()), i > 1);
+            if i > 1 {
+                assert_eq!(changed[i], 0);
+                for other in 2..5 {
+                    if i != other { assert_eq!(changed[other], controls[other]); }
+                }
+            }
+            assert!(room_font_layout(base, found.as_mut_ptr()));
+            assert_eq!(room_layout(base, second.as_mut_ptr()), 511);
+            copy[pos] = original;
+        }
+        let pair = offsets[3] as usize;
+        assert_ne!(pair, 0);
+        let ownership = pair + copy[pair..pair+128].windows(5)
+            .position(|w| w == [0xc6,0x44,0x24,0x20,2]).unwrap() + 4;
+        copy[ownership] = 1;
+        assert!(room_font_layout(base, found.as_mut_ptr()));
+        assert_eq!(found[3], 0);
+        assert_eq!(room_layout(base, second.as_mut_ptr()), 511);
+        copy[ownership] = 2;
+        let reset = (u32_at(pe + 52) + offsets[2] as usize) as u32;
+        let clear = copy.windows(31).position(|w| {
+            w[..2] == [0x38, 0x1d] && w[2..6] == reset.to_le_bytes()
+                && w[25..27] == [0x88, 0x1d] && w[27..] == reset.to_le_bytes()
+        }).unwrap() + 25;
+        for pos in [offsets[1] as usize, clear] {
+            copy[pos] ^= 1;
+            assert!(!room_font_layout(base, found.as_mut_ptr()));
+            assert!(room_controls_layout(base, controls.as_mut_ptr()));
+            assert_eq!(room_layout(base, second.as_mut_ptr()), 511);
+            copy[pos] ^= 1;
+        }
         FreeLibrary(image);
     }
 }
@@ -219,6 +309,18 @@ fn previous_room_image() {
     }
     let mut sites = [null_mut(); 9];
     assert_eq!(unsafe { room_layout(image.as_mut_ptr().cast(), sites.as_mut_ptr()) }, 511);
+    unsafe extern "C" {
+        fn room_controls_layout(module: HMODULE, offsets: *mut u32) -> bool;
+        fn room_font_layout(module: HMODULE, offsets: *mut u32) -> bool;
+    }
+    let mut controls = [0; 5];
+    let mut fonts = [0; 4];
+    let base = image.as_mut_ptr().cast();
+    assert!(unsafe {room_controls_layout(base, controls.as_mut_ptr())});
+    assert!(controls.iter().all(|&x| x!=0), "{controls:x?}");
+    assert!(unsafe {room_font_layout(base, fonts.as_mut_ptr())});
+    assert_ne!(fonts[3], 0);
+    crate::room_layout::check_variants(&image, controls[0]);
     crate::world::tests::check_copy(&mut image);
 }
 
@@ -436,24 +538,19 @@ fn client_layout() {
 #[test]
 fn settings_round_trip() {
     let a = next_profile();
-    apply_settings(2, 1, 768, a);
+    apply_settings(1, 768, a);
     let b = next_profile();
     assert_eq!(take_settings(), 0);
-    apply_settings(3, 2, 47, b);
-    apply_settings(2, 1, 768, a);
-    assert_eq!(unpack_action(take_settings()), (3, 2, 47));
+    apply_settings(2, 47, b);
+    apply_settings(1, 768, a);
+    assert_eq!(unpack_action(take_settings()), (2, 47));
     let profile = next_profile();
-    apply_settings(3, 2, 47, b);
+    apply_settings(2, 47, b);
     assert_eq!(take_settings(), 0);
-    for page in 0..PAGES.len() as i32 {
-        for mode in 0..MODES.len() as i32 {
-            for flags in 0..=SETTINGS_MASK {
-                apply_settings(page, mode, flags, profile);
-                assert_eq!(
-                    unpack_action(take_settings()),
-                    (page as usize, mode as usize, flags)
-                );
-            }
+    for mode in 0..MODES.len() as i32 {
+        for flags in 0..=SETTINGS_MASK {
+            apply_settings(mode, flags, profile);
+            assert_eq!(unpack_action(take_settings()), (mode as usize, flags));
         }
     }
 }

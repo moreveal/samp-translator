@@ -1,0 +1,715 @@
+//! Optional rendering capabilities of an already identified room owner.
+//! Only index direct calls here. A candidate must decode from an entry,
+//! satisfy its argument contract and converge with the other callers.
+//! The compiler can inline the label splitter, clipping or atlas reset.
+use iced_x86::{
+    Decoder, DecoderOptions, Instruction as Ins,
+    Mnemonic::*,
+    OpKind,
+    Register::{self, EAX, EBP, ESP},
+};
+use std::collections::BTreeMap;
+
+struct Code<'a> {
+    bytes: &'a [u8],
+    base: u32,
+    incoming: BTreeMap<u32, Vec<u32>>,
+}
+
+fn call(i: &Ins) -> Option<u32> {
+    (i.mnemonic() == Call && i.op0_kind() == OpKind::NearBranch32).then(|| i.near_branch32())
+}
+
+fn calls(f: &[Ins]) -> impl Iterator<Item = (usize, u32)> + '_ {
+    f.iter()
+        .enumerate()
+        .filter_map(|(n, i)| Some((n, call(i)?)))
+}
+
+fn unique<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
+    let v = values.next()?;
+    values.next().is_none().then_some(v)
+}
+
+fn memory(i: &Ins) -> bool {
+    i.op0_kind() == OpKind::Memory || i.op1_kind() == OpKind::Memory
+}
+
+fn global(i: &Ins) -> bool {
+    memory(i) && i.memory_base() == Register::None && i.memory_index() == Register::None
+}
+
+fn immediate(i: &Ins, value: u32) -> bool {
+    match i.op1_kind() {
+        OpKind::Immediate8 => i.immediate8() as u32 == value,
+        OpKind::Immediate8to32 => i.immediate8to32() as u32 == value,
+        OpKind::Immediate32 => i.immediate32() == value,
+        _ => false,
+    }
+}
+
+fn returns(f: &[Ins], pop: u16) -> bool {
+    f.last().is_some_and(|i| {
+        i.mnemonic() == Ret
+            && if pop == 0 {
+                i.op_count() == 0
+            } else {
+                i.op_count() == 1 && i.immediate16() == pop
+            }
+    })
+}
+
+// Normalize frame-pointer and stack-pointer addressing for the arguments
+// read before a callee can change ESP. Offsets exclude the return address.
+fn argument(f: &[Ins], index: usize) -> Option<u32> {
+    let i = &f[index];
+    if !memory(i) || i.memory_index() != Register::None {
+        return Option::None;
+    }
+    let disp = i.memory_displacement32();
+    if i.memory_base() == EBP
+        && f[..index]
+            .iter()
+            .any(|j| j.mnemonic() == Mov && j.op0_register() == EBP && j.op1_register() == ESP)
+    {
+        return disp.checked_sub(4);
+    }
+    if i.memory_base() != ESP {
+        return Option::None;
+    }
+    let depth = f[..index]
+        .iter()
+        .map(|j| match j.mnemonic() {
+            Push => 4,
+            Pop => -4,
+            Sub if j.op0_register() == ESP
+                && matches!(j.op1_kind(), OpKind::Immediate8to32 | OpKind::Immediate32) =>
+            {
+                j.immediate(1) as i32
+            }
+            Add if j.op0_register() == ESP
+                && matches!(j.op1_kind(), OpKind::Immediate8to32 | OpKind::Immediate32) =>
+            {
+                (j.immediate(1) as i32).wrapping_neg()
+            }
+            _ => 0,
+        })
+        .fold(0i32, i32::wrapping_add);
+    disp.checked_sub(depth as u32)
+}
+
+fn reads(f: &[Ins], offset: u32, op: iced_x86::Mnemonic) -> bool {
+    f.iter()
+        .enumerate()
+        .any(|(n, i)| i.mnemonic() == op && argument(f, n) == Some(offset))
+}
+
+impl<'a> Code<'a> {
+    fn new(bytes: &'a [u8], base: u32) -> Self {
+        let mut incoming = BTreeMap::<_, Vec<_>>::new();
+        for i in Decoder::with_ip(32, bytes, base.into(), DecoderOptions::NONE) {
+            if let Some(dest) = call(&i) {
+                if (dest.wrapping_sub(base) as usize) < bytes.len() {
+                    incoming.entry(dest).or_default().push(i.ip32());
+                }
+            }
+        }
+        Self {
+            bytes,
+            base,
+            incoming,
+        }
+    }
+
+    fn sites(&self, dest: u32) -> &[u32] {
+        self.incoming
+            .get(&dest)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn body(&self, entry: u32, limit: usize) -> Vec<Ins> {
+        let Some(bytes) = self.bytes.get(entry.wrapping_sub(self.base) as usize..) else {
+            return vec![];
+        };
+        let mut result = Vec::new();
+        let mut end = entry;
+        for i in Decoder::with_ip(
+            32,
+            &bytes[..limit.min(bytes.len())],
+            entry.into(),
+            DecoderOptions::NONE,
+        ) {
+            if i.is_invalid() || i.mnemonic() == Int3 {
+                break;
+            }
+            if i.mnemonic() == Nop {
+                continue;
+            }
+            if i.is_jcc_short_or_near() || i.is_jmp_short_or_near() {
+                end = end.max(i.near_branch32());
+            }
+            result.push(i);
+            if i.mnemonic() == Ret && i.ip32() >= end {
+                break;
+            }
+        }
+        result
+    }
+
+    // Decode from a known caller entry, including early-return branches.
+    fn parents(&self, dest: u32, limit: usize) -> Vec<(u32, Vec<Ins>)> {
+        let mut result = BTreeMap::new();
+        for &site in self.sites(dest) {
+            for (&entry, _) in self
+                .incoming
+                .range(site.saturating_sub(limit as u32)..site)
+                .rev()
+                .take(6)
+            {
+                if result.contains_key(&entry) {
+                    break;
+                }
+                let f = self.body(entry, limit);
+                if f.iter().any(|i| i.ip32() == site && call(i) == Some(dest)) {
+                    result.insert(entry, f);
+                    break;
+                }
+            }
+        }
+        result.into_iter().collect()
+    }
+}
+
+// FindRenderedTextEnd stops at two consecutive hash characters, advancing
+// by one byte around a loop. Some builds inline it at every use.
+fn splitter(f: &[Ins]) -> bool {
+    f.iter().enumerate().any(|(n, i)| {
+        if i.mnemonic() != Cmp || !immediate(i, b'#'.into()) {
+            return false;
+        }
+        let tail = &f[n + 1..];
+        tail.iter().take(6).any(|j| {
+            j.mnemonic() == Cmp
+                && j.op0_kind() == OpKind::Memory
+                && j.memory_displacement32() == 1
+                && (j.op1_register() == i.op0_register() || immediate(j, b'#'.into()))
+        }) && tail
+            .iter()
+            .take(12)
+            .any(|j| j.is_jcc_short_or_near() && j.near_branch32() < i.ip32())
+    })
+}
+
+fn unbounded(f: &[Ins]) -> bool {
+    f.iter()
+        .any(|i| i.mnemonic() == Mov && immediate(i, f32::MAX.to_bits()))
+}
+
+impl Code<'_> {
+    fn visible(&self, f: &[Ins]) -> bool {
+        splitter(f)
+            || calls(f)
+                .take(3)
+                .any(|(_, dest)| splitter(&self.body(dest, 128)))
+    }
+
+    fn controls(&self) -> Option<[u32; 11]> {
+        let mut measures = vec![];
+        let mut draws = vec![];
+        for (&entry, sites) in &self.incoming {
+            if sites.len() < 2 {
+                continue;
+            }
+            let f = self.body(entry, 512);
+            if returns(&f, 0)
+                && unbounded(&f)
+                && reads(&f, 16, Cmp)
+                && reads(&f, 20, Movss)
+                && reads(&f, 4, Mov)
+                && self.visible(&f)
+            {
+                measures.push(entry);
+            }
+            // ImDrawList::AddText has two extra trailing parameters here.
+            if returns(&f, 40)
+                && reads(&f, 24, Mov)
+                && reads(&f, 8, Movss)
+                && f.iter().enumerate().any(|(n, i)| {
+                    i.mnemonic() == Test && immediate(i, 0xff000000) && argument(&f, n) == Some(16)
+                })
+            {
+                draws.push(entry);
+            }
+        }
+        let measure = unique(measures.into_iter())?;
+        let add = unique(draws.into_iter())?;
+        let mut direct = vec![];
+        let mut clipped = vec![];
+        for (entry, f) in self.parents(add, 1024) {
+            if !returns(&f, 0) {
+                continue;
+            }
+            let Some((at, _)) = unique(calls(&f).filter(|&(_, d)| d == add)) else {
+                continue;
+            };
+            let before = &f[..at];
+            let after = f[at].next_ip32();
+            if reads(before, 20, Cmp) && self.visible(before) {
+                direct.push((entry, after));
+            } else if calls(before).any(|(_, d)| d == measure) {
+                for (parent, p) in self.parents(entry, 256) {
+                    if returns(&p, 0) && self.visible(&p) {
+                        clipped.push((parent, after))
+                    }
+                }
+            } else if unbounded(before) && self.visible(before) {
+                clipped.push((entry, after));
+            }
+        }
+        let (plain_entry, plain) = unique(direct.into_iter())?;
+        let (clip_entry, clip) = unique(clipped.into_iter())?;
+        let (combo, preview) = self
+            .combo(measure, plain_entry, clip_entry)
+            .unwrap_or_default();
+        let (size, draw, short) = self.panel(measure, add).unwrap_or_default();
+        let (field_size, wrapped) = self.fields(measure, plain_entry, add).unwrap_or_default();
+        Some([
+            measure, add, plain, clip, combo, preview, size, draw, short, field_size, wrapped,
+        ])
+    }
+
+    // Numeric controls split the caption from the editor, then call TextEx
+    // with an explicit end. Its long path uses the plain renderer for
+    // individual lines. The short path measures once and forwards wrap.
+    fn fields(&self, measure: u32, plain: u32, add: u32) -> Option<(u32, u32)> {
+        let mut fields = vec![];
+        for (_, f) in self.parents(plain, 2048) {
+            if calls(&f).filter(|&(_, d)| d == measure).count() < 2 {
+                continue;
+            }
+            let Some((at, _)) = calls(&f).filter(|&(_, d)| d == measure).last() else {
+                continue;
+            };
+            let Some((_, wrap)) = calls(&f[at + 1..]).last() else {
+                continue;
+            };
+            let w = self.body(wrap, 320);
+            if !returns(&w, 0) || !reads(&w, 20, Movss) {
+                continue;
+            }
+            if let Some((n, _)) = unique(calls(&w).filter(|&(_, d)| d == add)) {
+                fields.push((f[at].next_ip32(), w[n].next_ip32()));
+            }
+        }
+        unique(fields.into_iter())
+    }
+
+    // The preview and selectable list both call the getter supplied in
+    // argument three. Only the preview may receive a different pointer.
+    fn combo(&self, measure: u32, plain: u32, clip: u32) -> Option<(u32, u32)> {
+        let widgets = self.parents(clip, 3072);
+        let mut matches = vec![];
+        for (begin, f) in &widgets {
+            if !calls(f).any(|(_, d)| d == plain) || !calls(f).any(|(_, d)| d == measure) {
+                continue;
+            }
+            for (entry, p) in self.parents(*begin, 1024) {
+                if !returns(&p, 0) {
+                    continue;
+                }
+                let getters: Vec<_> = p
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, i)| i.mnemonic() == Call && i.op0_kind() == OpKind::Memory)
+                    .collect();
+                let [(first, a), (second, b)] = getters[..] else {
+                    continue;
+                };
+                if argument(&p, first) != Some(12)
+                    || argument(&p, second) != Some(12)
+                    || a.memory_base() != b.memory_base()
+                    || !calls(&p[first..second]).any(|(_, d)| d == *begin)
+                    || !calls(&p[second..]).any(|(_, d)| {
+                        widgets.iter().any(|(w, h)| {
+                            *w == d && d != *begin && calls(h).any(|(_, v)| v == measure)
+                        })
+                    })
+                {
+                    continue;
+                }
+                if p[first + 1..second]
+                    .iter()
+                    .take(4)
+                    .any(|i| i.mnemonic() == Add && i.op0_register() == ESP && immediate(i, 12))
+                {
+                    matches.push((entry, a.next_ip32()))
+                }
+            }
+        }
+        unique(matches.into_iter())
+    }
+
+    // A status row measures an owned string, draws the same rectangle
+    // twice (background + bounded progress), then draws the string and
+    // advances to the next node. Other uses of the short overload are out.
+    fn panel(&self, measure: u32, add: u32) -> Option<(u32, u32, u32)> {
+        let full = self.body(add, 512);
+        let mut panels = vec![];
+        for &site in self.sites(measure) {
+            let f = self.body(site, 768);
+            let mut edges = calls(&f);
+            let (Some((_, m)), Some((a, background)), Some((b, fill)), Some((c, short))) =
+                (edges.next(), edges.next(), edges.next(), edges.next())
+            else {
+                continue;
+            };
+            if m != measure
+                || background != fill
+                || !f[a..b].iter().any(|i| i.mnemonic() == Minss)
+                || !f[a..b].iter().any(|i| i.mnemonic() == Mulss)
+                || !f[b..c].iter().any(|i| {
+                    i.mnemonic() == Cmp && immediate(i, 15) && i.memory_displacement32() == 20
+                })
+                || !f[c..]
+                    .iter()
+                    .take(28)
+                    .any(|i| i.is_jcc_short_or_near() && i.near_branch32() < site)
+            {
+                continue;
+            }
+            let s = self.body(short, 256);
+            if !returns(&s, 24) || !reads(&s, 16, Mov) && !reads(&s, 16, Push) {
+                continue;
+            }
+            // Either delegate to AddText or inline it and share its final font renderer.
+            if calls(&s).any(|(_, d)| d == add)
+                || (s
+                    .iter()
+                    .any(|i| i.mnemonic() == Test && immediate(i, 0xff000000))
+                    && calls(&s).any(|(_, d)| calls(&full).any(|(_, target)| target == d)))
+            {
+                panels.push((f[0].next_ip32(), f[c].next_ip32(), short))
+            }
+        }
+        unique(panels.into_iter())
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn room_find_controls(start: *const u8, len: usize, out: *mut [u32; 11]) -> bool {
+    let code = Code::new(
+        unsafe { std::slice::from_raw_parts(start, len) },
+        start as u32,
+    );
+    let Some(sites) = code.controls() else {
+        return false;
+    };
+    unsafe { *out = sites };
+    true
+}
+
+// Atlas discovery starts at a deferred flag, not at a particular frame
+// routine. Verify both sides of the flag before returning a writable site.
+impl Code<'_> {
+    fn fonts(&self) -> Option<[u32; 9]> {
+        let checks = Decoder::with_ip(32, self.bytes, self.base.into(), DecoderOptions::NONE)
+            .into_iter()
+            .filter(|i| i.mnemonic() == Cmp && global(i) && i.memory_size().size() == 1);
+        unique(checks.filter_map(|test| self.refresh(test)))
+    }
+
+    fn refresh(&self, test: Ins) -> Option<[u32; 9]> {
+        let f = self.body(test.ip32(), 768);
+        let branch = f.get(1)?;
+        if branch.mnemonic() != Je {
+            return None;
+        }
+        let exit = f.iter().position(|i| i.ip32() == branch.near_branch32())?;
+        if exit < 5 || calls(f.get(exit..)?).take(3).count() < 3 {
+            return None;
+        }
+        let flag = test.memory_displacement32();
+        let clear = &f[exit - 1];
+        if clear.mnemonic() != Mov
+            || !global(clear)
+            || clear.op0_kind() != OpKind::Memory
+            || clear.memory_displacement32() != flag
+            || clear.memory_size().size() != 1
+            || !(immediate(&test, 0) && immediate(clear, 0)
+                || test.op1_kind() == OpKind::Register
+                    && test.op1_register() == clear.op1_register())
+        {
+            return None;
+        }
+        let conditional = &f[2..exit - 1];
+        let (last, invalidate) = calls(conditional).last()?;
+        if !self.invalidates(invalidate) {
+            return None;
+        }
+        let change = &conditional[..last];
+        if let Some((_, reset)) = unique(calls(change)) {
+            self.rebuild(&self.body(reset, 1024), flag)
+        } else {
+            self.rebuild(change, flag)
+        }
+    }
+
+    fn invalidates(&self, entry: u32) -> bool {
+        let mut f = self.body(entry, 256);
+        if let Some(i) = f.first().filter(|i| i.is_jmp_short_or_near()) {
+            f = self.body(i.near_branch32(), 256);
+        }
+        // DX9 releases several resources through IUnknown::Release and
+        // clears the corresponding slots, including the atlas texture.
+        returns(&f, 0)
+            && f.windows(2)
+                .filter(|w| {
+                    w[0].mnemonic() == Call
+                        && w[0].op0_kind() == OpKind::Memory
+                        && w[0].memory_displacement32() == 8
+                        && w[1].mnemonic() == Mov
+                        && w[1].op0_kind() == OpKind::Memory
+                })
+                .count()
+                >= 3
+    }
+
+    fn rebuild(&self, f: &[Ins], flag: u32) -> Option<[u32; 9]> {
+        // The selected file and default fallback share a builder. Each
+        // builder registers multiple sizes of a face/outline pair.
+        let mut layouts = vec![];
+        for (first, build) in calls(f) {
+            if calls(&f[..first]).any(|(_, d)| d == build)
+                || !calls(&f[first + 1..]).any(|(_, d)| d == build)
+            {
+                continue;
+            }
+            let b = self.body(build, 3072);
+            for (at, pair) in calls(&b) {
+                if calls(&b[..at]).any(|(_, d)| d == pair)
+                    || !calls(&b[at + 1..]).any(|(_, d)| d == pair)
+                {
+                    continue;
+                }
+                let p = self.body(pair, 1536);
+                if !returns(&p, 28) {
+                    continue;
+                }
+                if let Some((getter, table, sites)) = self.registrations(&p) {
+                    let selection = self.selection(&f[..first], &p, sites).unwrap_or_default();
+                    layouts.push([
+                        getter, table, flag, selection, sites[0], sites[1], sites[2], sites[3],
+                        pair,
+                    ]);
+                }
+            }
+        }
+        unique(layouts.into_iter())
+    }
+
+    fn registrations(&self, p: &[Ins]) -> Option<(u32, u32, [u32; 4])> {
+        let mut cases = Vec::new();
+        for (n, getter) in calls(p) {
+            let g = self.body(getter, 32);
+            let [value, ret] = g.as_slice() else { continue };
+            if value.mnemonic() != Mov
+                || value.op0_register() != EAX
+                || value.op1_kind() != OpKind::Immediate32
+                || ret.mnemonic() != Ret
+                || ret.op_count() != 0
+            {
+                continue;
+            }
+            let tail = &p[n + 1..];
+            let (next, add) = calls(tail).next()?;
+            let pushes: Vec<_> = tail[..next]
+                .iter()
+                .filter(|i| i.mnemonic() == Push)
+                .collect();
+            if pushes.len() != 5
+                || pushes[0].op0_register() != EAX
+                || pushes[3].op0_kind() != OpKind::Memory
+                || pushes[4].op0_kind() != OpKind::Memory
+                || pushes[3].memory_base() != pushes[4].memory_base()
+                || pushes[3].memory_displacement32() != 4
+                || pushes[4].memory_displacement32() != 0
+            {
+                continue;
+            }
+            cases.push((getter, value.immediate32(), add, p[n].next_ip32()));
+        }
+        let [
+            (getter, table, add, a),
+            (_, _, _, b),
+            (_, _, _, c),
+            (_, _, _, d),
+        ] = cases[..]
+        else {
+            return None;
+        };
+        if !cases.iter().all(|&(g, _, t, _)| g == getter && t == add) {
+            return None;
+        }
+        let register = self.body(add, 512);
+        if !returns(&register, 20)
+            || !register
+                .iter()
+                .any(|i| i.mnemonic() == Movsd && i.has_rep_prefix())
+            || !register.iter().enumerate().any(|(n, i)| {
+                i.mnemonic() == Mov
+                    && argument(&register, n) == Some(20)
+                    && register[n + 1..]
+                        .iter()
+                        .any(|j| j.mnemonic() == Cmovne && j.op1_register() == i.op0_register())
+            })
+        {
+            return None;
+        }
+        Some((getter, table, [a, b, c, d]))
+    }
+
+    // Only borrow a font if both registrations use argument five, copy
+    // the non-owning config and the host frees exclusively owned blobs.
+    fn selection(&self, before: &[Ins], p: &[Ins], sites: [u32; 4]) -> Option<u32> {
+        let (_, load) = p
+            .iter()
+            .enumerate()
+            .find(|(n, i)| i.mnemonic() == Mov && argument(p, *n) == Some(20))?;
+        let blob = load.op0_register();
+        // The extension-only range is safe exclusively for the merge
+        // slot of each pair. Require the data and size from argument five.
+        for (index, site) in sites.into_iter().enumerate() {
+            let start = p.iter().position(|i| i.next_ip32() == site)? + 1;
+            let source = p[start..]
+                .iter()
+                .take_while(|i| i.mnemonic() != Call)
+                .filter(|i| i.mnemonic() == Push)
+                .last()?;
+            if (source.memory_base() == blob) != (index % 2 == 1) {
+                return None;
+            }
+        }
+        let copy = p
+            .iter()
+            .position(|i| i.mnemonic() == Movsd && i.has_rep_prefix())?;
+        let field = |reg| {
+            p[..copy]
+                .iter()
+                .rev()
+                .find(|i| i.mnemonic() == Lea && i.op0_register() == reg)
+        };
+        let src = field(Register::ESI)?;
+        let dst = field(Register::EDI)?;
+        if !p[..copy].iter().any(|i| {
+            i.mnemonic() == Mov
+                && immediate(i, 2)
+                && i.memory_base() == src.memory_base()
+                && i.memory_displacement32() == src.memory_displacement32().wrapping_add(8)
+        }) || !p[copy + 1..].iter().take(6).any(|i| {
+            i.mnemonic() == Mov
+                && i.memory_base() == dst.memory_base()
+                && i.memory_displacement32() == dst.memory_displacement32().wrapping_add(60)
+                && i.memory_size().size() == 1
+        }) {
+            return None;
+        }
+        let (at, reset) = calls(before).last()?;
+        let clear = self.body(reset, 512);
+        if !owned_only(&clear)
+            && !calls(&clear)
+                .take(1)
+                .any(|(_, d)| owned_only(&self.body(d, 512)))
+        {
+            return None;
+        }
+        let rest = &before[at + 1..];
+        unique(rest.windows(3).filter_map(|w| {
+            let [load, test, jump] = w else { return None };
+            if load.mnemonic() != Mov
+                || !global(load)
+                || load.op1_kind() != OpKind::Memory
+                || test.mnemonic() != Test
+                || test.op0_register() != load.op0_register()
+                || test.op1_register() != load.op0_register()
+                || jump.mnemonic() != Jne
+            {
+                return None;
+            }
+            let custom = rest.iter().position(|i| i.ip32() == jump.near_branch32())?;
+            let index = load.op0_register();
+            let scale = &rest[custom];
+            let indexed = (scale.mnemonic() == Imul && scale.op1_register() == index)
+                || (scale.mnemonic() == Lea
+                    && scale.memory_base() == index
+                    && scale.memory_index() == index);
+            indexed.then(|| load.memory_displacement32())
+        }))
+    }
+}
+
+fn owned_only(f: &[Ins]) -> bool {
+    f.windows(2).any(|w| {
+        w[0].mnemonic() == Cmp
+            && immediate(&w[0], 1)
+            && w[0].memory_displacement32() == 8
+            && w[0].memory_size().size() == 1
+            && w[1].mnemonic() == Jne
+            && f.iter().any(|i| {
+                call(i).is_some() && i.ip32() > w[1].ip32() && i.ip32() < w[1].near_branch32()
+            })
+    }) && f.iter().any(|i| i.mnemonic() == Add && immediate(i, 120))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn room_find_fonts(start: *const u8, len: usize, out: *mut [u32; 9]) -> bool {
+    let code = Code::new(
+        unsafe { std::slice::from_raw_parts(start, len) },
+        start as u32,
+    );
+    let Some(sites) = code.fonts() else {
+        return false;
+    };
+    unsafe { *out = sites };
+    true
+}
+
+/// Exercise the same decoded graph at a new address and with two equally
+/// valid implementations. Only relative code edges move in these copies.
+#[cfg(test)]
+pub(crate) fn check_variants(image: &[u8], measure: u32) {
+    let word = |i| u32::from_le_bytes(image[i..i + 4].try_into().unwrap()) as usize;
+    let pe = word(60);
+    let headers = pe + 24 + (word(pe + 20) & 65535);
+    let (base, code) = (0..word(pe + 4) >> 16)
+        .find_map(|i| {
+            let header = headers + i * 40;
+            let start = word(header + 12);
+            let end = start + word(header + 8);
+            (start..end)
+                .contains(&(measure as usize))
+                .then(|| (start as u32, &image[start..end]))
+        })
+        .unwrap();
+    let original = Code::new(code, base);
+    let mut padded = vec![0x90; 37];
+    padded.extend_from_slice(code);
+    let delta = 0x5000_0000;
+    let moved = Code::new(&padded, base + delta);
+    let shift = delta + 37;
+    assert_eq!(
+        moved.controls().unwrap(),
+        original.controls().unwrap().map(|site| site + shift)
+    );
+    let mut fonts = original.fonts().unwrap();
+    // The table, refresh flag and selection are absolute data operands.
+    for index in [0, 4, 5, 6, 7, 8] {
+        fonts[index] += shift;
+    }
+    assert_eq!(moved.fonts().unwrap(), fonts);
+    padded.extend([0xcc; 32]);
+    padded.extend_from_slice(code);
+    let duplicate = Code::new(&padded, base + delta);
+    assert!(duplicate.controls().is_none());
+    assert!(duplicate.fonts().is_none());
+}

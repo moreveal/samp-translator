@@ -167,10 +167,9 @@ static int __cdecl tryEntry(void *chat, const char *src, RECT rect, unsigned col
     hits[slot] = Hit{};
     if (item.raw.size() != n || memcmp(src, item.raw.data(), n))
         return 0;
-    const UINT pages[] = {1251, 1252, 949, 65001, 1250};
     bool passthrough =
         item.original == item.display &&
-        (pages[frame->page] == GetACP() ||
+        (frame->codePage == GetACP() ||
          std::all_of(item.raw.begin(), item.raw.end(), [](unsigned char c) { return c < 128; }));
     LONG width = 0;
     int result = paint(chat, item, rect, color, width, passthrough);
@@ -222,6 +221,7 @@ static int __cdecl finishChat(void *chat, int busy) {
     D3DDEVICE_CREATION_PARAMETERS cp{};
     if (FAILED(dev->GetCreationParameters(&cp)))
         return 0;
+    room_frame();
     bindChatKeys(cp.hFocusWindow);
     if (displayChanged.exchange(false)) {
         needSize = true;

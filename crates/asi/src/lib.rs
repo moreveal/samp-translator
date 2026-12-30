@@ -24,6 +24,8 @@ mod gta;
 mod hud;
 #[path = "display/replacement.rs"]
 mod replacement;
+#[path = "display/room_layout.rs"]
+mod room_layout;
 #[path = "display/surfaces.rs"]
 mod surfaces;
 #[path = "display/view.rs"]

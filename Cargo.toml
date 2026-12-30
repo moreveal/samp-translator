@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/samp-text", "crates/worker", "crates/asi"]
+members = ["crates/samp-text", "crates/windows-codec", "crates/worker", "crates/asi"]
 resolver = "3"
 
 [profile.release]

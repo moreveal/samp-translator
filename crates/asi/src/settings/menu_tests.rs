@@ -444,10 +444,10 @@ fn observer_rechecks_layout_after_reentry_and_profile_failures() {
         .join("../../target/preview")
         .join(format!("observer-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    let profile = (1, MODES.iter().position(|v| v.0 == "ru-en").unwrap(), 33);
+    let profile = (MODES.iter().position(|v| v.0 == "ru-en").unwrap(), 33);
     let a = Some("127.0.0.1:17777".parse().unwrap());
     let b = Some("127.0.0.1:17778".parse().unwrap());
-    preferences::store(&root, a, profile.0, profile.1, profile.2);
+    preferences::store(&root, a, profile.0, profile.1);
     let path = root.join("servers/127.0.0.1_17777/settings");
     let good = fs::read(&path).unwrap();
     // The observer has no profile file. Settings failures pause automatic
@@ -478,7 +478,7 @@ fn observer_rechecks_layout_after_reentry_and_profile_failures() {
             _ => preferences::load(Some(&root), a, profile),
         };
         if matches!(pass, 1 | 3 | 4) {
-            assert_ne!(current.2 & 16, 0);
+            assert_ne!(current.1 & 16, 0);
         } else {
             assert_eq!(current, profile);
         }

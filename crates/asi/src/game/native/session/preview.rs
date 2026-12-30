@@ -13,7 +13,7 @@ extern "C" fn preview_setting(profile: u32, expected: u32) -> bool {
         && if expected == 0 {
             pending == 0
         } else {
-            pending != 0 && unpack_action(pending) == (PREVIEW_PAGE, PREVIEW_MODE, expected)
+            pending != 0 && unpack_action(pending) == (PREVIEW_MODE, expected)
         }
 }
 
@@ -142,7 +142,7 @@ pub(super) fn check_preview(
         (5, "waiting.bmp"),
         (6, "download.bmp"),
         (7, "languages.bmp"),
-        (11, "encoding.bmp"),
+        (11, "compact-menu.bmp"),
         (13, "your-language.bmp"),
         (14, "menu-original.bmp"),
         (15, "menu-draft.bmp"),

@@ -15,6 +15,23 @@ pub struct Row {
     pub stamp: u32,
 }
 
+pub(crate) fn retained(old: &[Row], rows: &[Row]) -> usize {
+    // The native array shifts toward slot zero as new rows arrive.
+    // Compare whole observations, ignoring only the moving slot.
+    (1..=old.len().min(rows.len()))
+        .rev()
+        .find(|&n| {
+            old[old.len() - n..].iter().zip(rows).all(|(a, b)| {
+                a.stamp == b.stamp
+                    && a.body == b.body
+                    && a.prefix == b.prefix
+                    && a.color == b.color
+                    && a.prefix_color == b.prefix_color
+            })
+        })
+        .unwrap_or(0)
+}
+
 pub trait ChatSource {
     fn connection(&self) -> Option<(usize, std::net::SocketAddr)> {
         None

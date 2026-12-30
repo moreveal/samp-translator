@@ -4,7 +4,7 @@ Firefox Translations runs on the CPU. Click the gear beside a translation switch
 
 The language pickers include Chinese, Arabic and Hebrew. Firefox uses Simplified Chinese and separate English input and Chinese output vocabularies. Serbian translations use Latin script. The menu language stays independent.
 
-Choose the encoding used by the server. UTF-8 can carry all these scripts. A legacy encoding may prevent sending a translation. The draft and hover panels use installed Windows fonts and Windows ICU for right-to-left layout. The game controls font coverage in native chat and dialogs.
+The plugin detects the server encoding locally from incoming chat, independently of the translation model. UTF-8 can carry all these scripts. A legacy encoding may prevent sending a translation. The draft and hover panels use installed Windows fonts and Windows ICU for right-to-left layout. The game controls font coverage in native chat and dialogs.
 
 ## Letter case and punctuation
 

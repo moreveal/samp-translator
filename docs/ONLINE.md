@@ -1,6 +1,6 @@
 # Online translation in SAMP Translator 2.3
 
-Open **Ctrl + Alt + T → Translation mode**. To avoid a local download, choose the online routes before enabling translation.
+Open **Ctrl + Alt + T → Connections**. To avoid a local download, choose the online routes before enabling translation.
 
 The connection hub shows Firefox Translations and saved API connections. Provider and model names remain the same in every UI language.
 

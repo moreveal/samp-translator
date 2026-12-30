@@ -1,0 +1,219 @@
+// Static host labels keep their original IDs. A widget computes its ID
+// before measuring the visible part. Plain and clipped labels then pass
+// that same byte span to the host draw list.
+extern "C" unsigned room_control_label(unsigned, const char *, unsigned, char *);
+extern "C" bool room_control_current(unsigned);
+extern "C" void room_control_drawn();
+
+namespace room::controls {
+using namespace discovery;
+struct Layout {
+    Code measure = nullptr, add = nullptr, plain = nullptr, clipped = nullptr;
+    Code base = nullptr;
+    Code combo = nullptr, preview = nullptr, panelSize = nullptr, panelDraw = nullptr, shortAdd = nullptr;
+    Code fieldSize = nullptr, wrapped = nullptr;
+    std::array<Span, 8> literals{};
+};
+
+extern "C" bool room_find_controls(Code, unsigned, Code *);
+
+bool identify(HMODULE module, Layout &out) {
+    unsigned used = 0;
+    bool conflict = false;
+    out.base = reinterpret_cast<Code>(module);
+    if (!compat::forEachSpan<false>(module, [&](Code p, unsigned n) {
+        if (used < out.literals.size()) out.literals[used++] = {p, p+n};
+    }) || !used) return false;
+    if (!compat::forEachCode(module, [&](Code start, unsigned length) {
+        Code sites[11]{};
+        if (!room_find_controls(start, length, sites)) return;
+        if (out.measure) { conflict = true; return; }
+        out.measure = sites[0];
+        out.add = sites[1];
+        out.plain = sites[2];
+        out.clipped = sites[3];
+        out.combo = sites[4];
+        out.preview = sites[5];
+        out.panelSize = sites[6];
+        out.panelDraw = sites[7];
+        out.shortAdd = sites[8];
+        out.fieldSize = sites[9];
+        out.wrapped = sites[10];
+    })) return false;
+    return !conflict && out.measure && out.add;
+}
+
+unsigned literal(const Layout &owner, const char *text, const char *end) {
+    if (!text) return 0;
+    auto p = reinterpret_cast<Code>(text);
+    for (auto section : owner.literals) {
+        if (!section.contains(p, 1)) continue;
+        auto limit = std::min<size_t>(257, section.end-p);
+        if (end) {
+            auto n = uintptr_t(end) - uintptr_t(text);
+            if (n > limit) return 0;
+            limit = n;
+        }
+        for (unsigned i = 0; i < limit; ++i) {
+            if (!text[i] || (text[i] == '#' && i+1 < limit && text[i+1] == '#')) return i;
+        }
+        return end && limit <= 256 ? unsigned(limit) : 0;
+    }
+    return 0;
+}
+
+struct Label {
+    const char *begin = nullptr;
+    unsigned length = 0, epoch = 0;
+    bool panel = false, wrapped = false;
+    char value[801]{};
+};
+struct Measurements {
+    std::array<Label, 8> items{};
+    unsigned next = 0;
+    Label &start(const char *text, unsigned n, bool panel, bool wrapped = false) {
+        for (auto &old : items) if (old.begin == text) old.begin = nullptr;
+        auto &slot = items[next++ % items.size()];
+        slot.begin = text;
+        slot.length = n;
+        slot.epoch = 0;
+        slot.panel = panel;
+        slot.wrapped = wrapped;
+        return slot;
+    }
+    Label *take(const Layout &owner, Code caller, const char *text, const char *end) {
+        if (!caller || (caller != owner.plain && caller != owner.clipped &&
+                        caller != owner.wrapped && caller != owner.panelDraw))
+            return nullptr;
+        for (auto &label : items) {
+            if (text && label.begin == text && label.epoch && end == text + label.length &&
+                label.panel == (caller == owner.panelDraw) && label.wrapped == (caller == owner.wrapped)) {
+                label.begin = nullptr;
+                return &label;
+            }
+        }
+        return nullptr;
+    }
+    void clear() { for (auto &item : items) item.begin = nullptr; }
+};
+thread_local Measurements labels;
+using Measure = float *(__cdecl *)(float *, const char *, const char *, bool, float);
+using Add = void (__thiscall *)(void *, void *, float, const float *, unsigned, const char *,
+                                const char *, float, const void *, unsigned, unsigned);
+Layout host;
+Measure measure = nullptr;
+Add draw = nullptr;
+using Short = void (__thiscall *)(void *, const float *, unsigned, const char *, const char *, unsigned, unsigned);
+Short panelDraw = nullptr;
+std::atomic<unsigned> status{};
+
+using Getter = bool (__cdecl *)(void *, int, const char **);
+using Combo = bool (__cdecl *)(const char *, int *, Getter, void *, int, int);
+Combo combo = nullptr;
+struct Options {
+    Getter get;
+    void *data;
+    const char *value = nullptr;
+    char preview[801]{};
+};
+thread_local Options *options = nullptr;
+bool __cdecl option(void *context, int index, const char **value) {
+    auto list = static_cast<Options *>(context);
+    bool ok = list->get(list->data, index, value);
+    list->value = ok && value ? *value : nullptr;
+    if (list->value && _ReturnAddress() == host.preview) {
+        auto n = strnlen_s(list->value, 257);
+        if (n && n <= 256 && room_control_label(0, list->value, unsigned(n), list->preview))
+            *value = list->preview;
+    }
+    return ok;
+}
+bool __cdecl onCombo(const char *label, int *index, Getter get, void *data, int count, int height) {
+    if (!get || !literal(host, label, nullptr)) return combo(label, index, get, data, count, height);
+    Options list{get, data};
+    auto previous = options;
+    options = &list;
+    bool changed = combo(label, index, option, &list, count, height);
+    options = previous;
+    return changed;
+}
+
+float *__cdecl size(float *out, const char *text, const char *end, bool hide, float wrap) {
+    if (status == 3 && text && wrap <= 0) {
+        auto caller = static_cast<Code>(_ReturnAddress());
+        bool panel = panelDraw && caller == host.panelSize;
+        bool choice = options && options->value == text && hide;
+        bool field = end && caller == host.fieldSize;
+        unsigned n = (hide || field) ? literal(host, text, end) : 0;
+        unsigned key = uintptr_t(text) - uintptr_t(host.base);
+        if (panel || choice) {
+            // The synchronous host call owns the NUL-terminated string.
+            auto count = end ? uintptr_t(end) - uintptr_t(text) : strnlen_s(text, 257);
+            n = count <= 256 ? unsigned(count) : 0;
+            if (hide)
+                for (unsigned i = 0; i+1 < n; ++i)
+                    if (text[i] == '#' && text[i+1] == '#') { n = i; break; }
+            key = 0;
+        }
+        if (n) {
+            auto &item = labels.start(text, n, panel, field);
+            item.epoch = room_control_label(key, text, n, item.value);
+            if (item.epoch)
+                return measure(out, item.value, nullptr, false, wrap);
+        }
+    }
+    return measure(out, text, end, hide, wrap);
+}
+
+void __fastcall paint(void *list, void *, void *font, float px, const float *pos, unsigned color,
+                      const char *text, const char *end, float wrap, const void *clip,
+                      unsigned first, unsigned second) {
+    if (status == 3) {
+        auto item = labels.take(host, static_cast<Code>(_ReturnAddress()), text, end);
+        if (item && room_control_current(item->epoch)) {
+            text = item->value;
+            end = text + strlen(text);
+            room_control_drawn();
+        }
+    }
+    draw(list, font, px, pos, color, text, end, wrap, clip, first, second);
+}
+
+void __fastcall paintPanel(void *list, void *, const float *pos, unsigned color,
+                           const char *text, const char *end, unsigned first, unsigned second) {
+    auto caller = static_cast<Code>(_ReturnAddress());
+    if (caller == host.panelDraw) {
+        auto item = labels.take(host, caller, text, end);
+        if (item && room_control_current(item->epoch)) {
+            text = item->value;
+            end = text + strlen(text);
+            room_control_drawn();
+        }
+    }
+    panelDraw(list, pos, color, text, end, first, second);
+}
+
+void attach(HMODULE module) {
+    if (!identify(module, host)) { status = 1; return; }
+    // A partially attached pair remains a pass-through.
+    status = room_attach(const_cast<unsigned char *>(host.add), reinterpret_cast<void *>(paint),
+                         reinterpret_cast<void **>(&draw)) &&
+             room_attach(const_cast<unsigned char *>(host.measure), reinterpret_cast<void *>(size),
+                         reinterpret_cast<void **>(&measure)) ? 3 : 2;
+    if (status == 3 && host.shortAdd)
+        room_attach(const_cast<unsigned char *>(host.shortAdd), reinterpret_cast<void *>(paintPanel),
+                    reinterpret_cast<void **>(&panelDraw));
+    if (status == 3 && host.combo)
+        room_attach(const_cast<unsigned char *>(host.combo), reinterpret_cast<void *>(onCombo),
+                    reinterpret_cast<void **>(&combo));
+}
+}
+void room_frame() {
+    room_refresh_fonts();
+    if (room::controls::status == 3) room::controls::labels.clear();
+}
+extern "C" unsigned room_controls_extra() {
+    return (room::controls::combo ? 1u : 0u) | (room::controls::panelDraw ? 2u : 0u) |
+           (room::controls::host.wrapped ? 4u : 0u);
+}
+extern "C" unsigned room_controls_status() { return room::controls::status.load(); }

@@ -8,6 +8,8 @@
 
 Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
 
+On compatible replacement chats, **On-screen text** also translates settings labels, list options and task rows. If chat limits the character set, the translator requests extra letters from your chosen font. Only the built-in font can also borrow missing letters from Windows. In-game verification is pending.
+
 For server-created signs, open **Ctrl + Alt + T** and enable **Object text**. This experimental option is off by default. Choose a provider with its gear. The original stays visible if the translation cannot fit or the font or Windows code page cannot display it. Text embedded in images stays unchanged.
 
 
@@ -16,9 +18,9 @@ For server-created signs, open **Ctrl + Alt + T** and enable **Object text**. Th
 1. Close GTA. Make sure only one copy of the translator loads at startup.
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
 3. Launch SA-MP and press **Ctrl + Alt + T**. Turn on the main switch at the top of the menu. You can also use `/translate` when the command is available.
-4. Choose the server language and your language. Open the server encoding list to compare the same chat message in each encoding. Many Russian servers use Windows-1251. Changes apply immediately.
+4. Choose the server language and your language. The plugin detects the server encoding locally from incoming chat. It saves a stable result for each address and port. After reconnecting, it checks only that encoding unless several messages look garbled. ASCII alone cannot identify the encoding.
 
-To use an API without a model download, select **Translation mode → Add service** before enabling translation. Save the service and model in the connection hub, then select that connection for incoming or outgoing text. Use the gear beside a translation switch to override its default or change local fallback for that item. New profiles start with fallback enabled. Selected services receive text you request for translation and may charge for translations and connection tests. The refresh icon checks the network without sending player text. Choose **On this PC** for local translation.
+To use an API without a model download, select **Connections → Add service** before enabling translation. Save the service and model in the connection hub, then select that connection for incoming or outgoing text. Use the gear beside a translation switch to override its default or change local fallback for that item. New profiles start with fallback enabled. Selected services receive text you request for translation and may charge for translations and connection tests. The refresh icon checks the network without sending player text. Choose **On this PC** for local translation.
 
 The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
 

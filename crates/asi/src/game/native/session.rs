@@ -1,4 +1,10 @@
 use super::*;
+use samp_text::detection::Detector;
+
+fn server_language(mode: usize) -> &'static str {
+    MODES[mode].0.split_once('-').map_or("", |(src, _)| src)
+}
+
 use chat_frame::publish_chat;
 use diagnostics::Diagnostics;
 use preview::{check_menu_locale, check_preview};
@@ -11,7 +17,6 @@ const DIALOG_REPLIES: u32 = 512;
 const OUTGOING_INPUT: u32 = OUTGOING_CHAT | DIALOG_REPLIES;
 const MENU_LOCALE_MASK: u32 = 3 << 6;
 const CHINESE_MENU: u32 = 3 << 6;
-const PREVIEW_PAGE: usize = 3;
 const PREVIEW_MODE: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,27 +65,30 @@ pub(crate) fn session(
     let mut fields = saved
         .split_whitespace()
         .map(|x| x.parse::<usize>().unwrap_or_default());
-    let mut page = fields.next().unwrap_or_default() % PAGES.len();
+    fields.next(); // Discard the installation-wide legacy page index.
     let mut mode = fields.next().unwrap_or_default() % MODES.len();
     let mut flags = fields.next().unwrap_or(47) as u32 & SETTINGS_MASK;
-    let legacy = (page, mode, flags);
+    let legacy = (mode, flags);
     let prefs = preferences::dir();
     let mut connection = source.connection();
     let mut profile = next_profile();
     if !demo {
-        (page, mode, flags) = preferences::load(prefs.as_deref(), connection.map(|x| x.1), legacy);
+        (mode, flags) = preferences::load(prefs.as_deref(), connection.map(|x| x.1), legacy);
     }
-    if demo && saved.is_empty() {
-        page = 3;
-    }
+    let mut saved_page = if demo {
+        Some(Page::Utf8)
+    } else {
+        preferences::detected(prefs.as_deref(), connection.map(|x| x.1))
+    };
+    let mut detector = Detector::new(saved_page);
+    let mut page = detector.active(server_language(mode)) as usize;
     if check {
-        page = PREVIEW_PAGE;
         mode = PREVIEW_MODE;
         flags = preview::PAUSED_CHAT;
     }
     let features = Features::session(AVAILABLE.load(Ordering::Acquire), demo);
     if preview_check == Some(PreviewCheck::RestoreChineseMenu) {
-        if (page, mode, flags & MENU_LOCALE_MASK) != (PREVIEW_PAGE, PREVIEW_MODE, CHINESE_MENU) {
+        if (mode, flags & MENU_LOCALE_MASK) != (PREVIEW_MODE, CHINESE_MENU) {
             let _ = std::fs::write(
                 root.join("status.txt"),
                 "DX9 did not reload the saved Chinese menu",
@@ -100,7 +108,6 @@ pub(crate) fn session(
                 flags: features.select(mode, flags).frame,
             },
             demo,
-            &[],
             &[],
         );
         check_menu_locale(&root, hwnd, 48, "menu-zh-restored.bmp")?;
@@ -157,10 +164,11 @@ pub(crate) fn session(
             connection = current;
             gta = crate::gta::Worker::default();
             profile = next_profile();
-            (page, mode, flags) = preferences::load(prefs.as_deref(), current.map(|x| x.1), legacy);
+            (mode, flags) = preferences::load(prefs.as_deref(), current.map(|x| x.1), legacy);
             replacement::reset();
             CHAT_EVENTS.fetch_and(!(1 << 25), Ordering::Relaxed);
-            previous.clear();
+            saved_page = preferences::detected(prefs.as_deref(), current.map(|x| x.1));
+            detector = Detector::new(saved_page);
             translators.reset_connection();
             crate::surfaces::configure(0, page as u32);
             start = true;
@@ -168,8 +176,8 @@ pub(crate) fn session(
         let action = take_settings();
         if preview_checked
             && (action == 0 || {
-                let (new_page, new_mode, new_flags) = unpack_action(action);
-                (new_page, new_mode, new_flags & MENU_LOCALE_MASK) != (page, mode, CHINESE_MENU)
+                let (new_mode, new_flags) = unpack_action(action);
+                (new_mode, new_flags & MENU_LOCALE_MASK) != (mode, CHINESE_MENU)
             })
         {
             let _ = std::fs::write(
@@ -180,20 +188,15 @@ pub(crate) fn session(
         }
         let mut toggled = 0;
         if action > 0 {
-            let (old_mode, old_page, old_flags) = (mode, page, flags);
+            let (old_mode, old_flags) = (mode, flags);
 
-            (page, mode, flags) = unpack_action(action);
+            (mode, flags) = unpack_action(action);
             flags = features.save(old_flags, flags);
-            if page != old_page {
-                gta = crate::gta::Worker::default();
-            }
             if mode != old_mode {
                 translators.reset_direction();
-            } else if page != old_page {
-                translators.reset_decoder();
             }
             if demo {
-                let saved = preferences::save(&config, &format!("{page} {mode} {flags}"));
+                let saved = preferences::save(&config, &format!("auto {mode} {flags}"));
                 if preview_checked {
                     if let Err(error) = saved {
                         let _ = std::fs::write(
@@ -205,13 +208,46 @@ pub(crate) fn session(
                     return Some(());
                 }
             } else if let Some(dir) = prefs.as_deref() {
-                preferences::store(dir, connection.map(|x| x.1), page, mode, flags);
+                preferences::store(dir, connection.map(|x| x.1), mode, flags);
             }
             toggled = flags ^ old_flags;
             start |= mode != old_mode
-                || page != old_page
                 || toggled & TRANSLATION_PAUSED != 0
                 || toggled == 0;
+        }
+        let (rows, external) = replacement::snapshot(&source, mode, demo);
+        let language = server_language(mode);
+        // Both CChat and the replacement SDK producers expose original bytes.
+        // Keep the previous tail across reconnect to exclude retained old rows.
+        if !demo && rows != previous {
+            let retained = client::retained(&previous, &rows);
+            for row in &rows[retained..] {
+                detector.observe(&row.body, language);
+            }
+            let trusted = detector.trusted();
+            if saved_page != trusted
+                && let (Some(dir), Some((_, address))) = (prefs.as_deref(), connection)
+                && preferences::remember(dir, address, trusted).is_ok()
+            {
+                saved_page = trusted;
+            }
+        }
+        let codec = detector.active(language);
+        if !demo {
+            let state = if detector.trusted().is_some() {
+                "monitoring"
+            } else if detector.confirmed().is_some() {
+                "confirmed"
+            } else {
+                "provisional"
+            };
+            diagnostics.encoding(&root, codec, state);
+        }
+        let decoder_changed = codec as usize != page;
+        if decoder_changed {
+            page = codec as usize;
+            gta = crate::gta::Worker::default();
+            translators.reset_decoder();
         }
         let selected = features.select(mode, flags);
         if !demo {
@@ -221,7 +257,12 @@ pub(crate) fn session(
         let routes = route_update.changes;
         let effective = selected.flags;
         let active = selected.active;
-        if start {
+        if start && !demo {
+            let target = MODES[mode].0.split_once('-').map_or("", |(_, dst)| dst);
+            let name = CString::new(target).unwrap();
+            unsafe { room_font_language(name.as_ptr()) };
+        }
+        if start || decoder_changed {
             crate::surfaces::configure(if active { effective } else { 0 }, page as u32);
             echoes = Default::default();
             scheduler = crate::scheduler::Scheduler::default();
@@ -243,7 +284,7 @@ pub(crate) fn session(
         if routes.incoming() {
             router.invalidate_paths(routes.0);
         }
-        let gpu_switch = translators.advance(
+        let worker_switch = translators.advance(
             &root,
             route_update,
             WorkerSettings {
@@ -256,7 +297,7 @@ pub(crate) fn session(
             },
         );
         start = false;
-        if let Some(switched) = gpu_switch {
+        if let Some(switched) = worker_switch {
             crate::surfaces::invalidate_routes(switched);
             if switched.0 & CHAT_TRANSLATION as u16 != 0 {
                 last = None;
@@ -275,8 +316,6 @@ pub(crate) fn session(
             forward: mut service,
             reverse,
         } = workers;
-        let codec = if demo { Page::Utf8 } else { PAGES[page].0 };
-        let (rows, external) = replacement::snapshot(&source, mode, demo);
         let visible = !external || events & (1 << 25) != 0;
         let state = ChatViewState {
             page,
@@ -357,7 +396,7 @@ pub(crate) fn session(
             }
         });
         if refresh {
-            publish_chat(profile, state, demo, &rows, &items);
+            publish_chat(profile, state, demo, &items);
             previous = rows;
             last = Some(state);
             if check && flags == preview::PAUSED_CHAT {
@@ -368,7 +407,7 @@ pub(crate) fn session(
                 if flags == preview::RESUMED_CHAT {
                     preview::check_resumed(&root, hwnd, state, &items)?;
                     // Restore the original preview setup for the remaining captures.
-                    apply_settings(page as i32, mode as i32, 47 | 64 | OBJECT_TEXT, profile);
+                    apply_settings(mode as i32, 47 | 64 | OBJECT_TEXT, profile);
                     continue;
                 }
                 check_preview(&root, hwnd, &items, since, || {

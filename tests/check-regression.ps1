@@ -127,7 +127,7 @@ if ($report -notmatch '/shop\b' -or $report -notmatch '500\$' -or $report -notma
 $frames = @(Get-Content -LiteralPath (Get-CurrentPreviewFile 'frame-times-us.txt').FullName)
 if ($frames.Count -ne 100 -or ($frames -notmatch '^[1-9]\d*$')) { throw 'Incomplete DX9 frame samples' }
 $captures = @('preview','menu','paused','draft','command-draft','command-id','waiting','download','languages',
-              'encoding','your-language','menu-original','menu-draft','locale','online','yandex-free','yandex-cloud','openai','connections','connections-local','path-settings',
+              'compact-menu','your-language','menu-original','menu-draft','locale','online','yandex-free','yandex-cloud','openai','connections','connections-local','path-settings',
               'menu-zh-selected','menu-zh-restored','menu-zh-font-fallback','materials',
               'disabled-label','disabled-bubble','paused-chat','enabled-chat','chat-before','chat-after')
 foreach ($language in 'ru','en','uk') {

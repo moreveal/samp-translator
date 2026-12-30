@@ -5,5 +5,13 @@ edition = "2024"
 publish = false
 
 [dependencies]
-encoding_rs = "0.8"
 unicode-segmentation = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-codec = { path = "../windows-codec" }
+
+[target.'cfg(not(windows))'.dependencies]
+encoding_rs = "0.8"
+
+[dev-dependencies]
+encoding_rs = "0.8"

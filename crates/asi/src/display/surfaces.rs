@@ -315,7 +315,7 @@ impl Queue {
         // A protected result belongs to a draw, never the text-only pool.
         // Leave matching subscriptions to the visible queue.
         let raw = raw.filter(|bytes| {
-            let Some(&(page, _)) = crate::view::PAGES.get(self.page as usize) else { return true };
+            let Some(&page) = Page::ALL.get(self.page as usize) else { return true };
             self.labels.ticket(bytes).is_some()
                 || self.receipts.protect_bytes(bytes, page, Instant::now(), || {
                     Document::new(bytes, page, &[])
@@ -356,7 +356,7 @@ impl Queue {
             _ => {}
         }
         if (kind.is_label() || matches!(kind, Surface::Dialog | Surface::Material))
-            && let Some(&(page, _)) = crate::view::PAGES.get(self.page as usize)
+            && let Some(&page) = Page::ALL.get(self.page as usize)
             && let Some(result) = dynamic::replay(kind, page, bytes)
             && let Some(text) = result.tagged(base).filter(|s| s.len() < 8192)
         {
@@ -463,9 +463,9 @@ unsafe extern "C" fn surface_text(
     if raw.is_null() || out.is_null() || len == 0 || len > 4096 {
         return 0;
     }
-    let Some((codec, local)) = crate::view::PAGES
+    let Some((codec, local)) = Page::ALL
         .get(page as usize)
-        .map(|p| (p.0, local_page()))
+        .map(|&p| (p, local_page()))
     else {
         return 0;
     };
@@ -579,14 +579,7 @@ pub unsafe extern "C" fn chat_presentation(
 }
 
 fn local_page() -> Option<Page> {
-    match unsafe { windows_sys::Win32::Globalization::GetACP() } {
-        1250 => Some(Page::Cp1250),
-        1251 => Some(Page::Cp1251),
-        1252 => Some(Page::Cp1252),
-        949 => Some(Page::Cp949),
-        65001 => Some(Page::Utf8),
-        _ => None,
-    }
+    Page::from_id(unsafe { windows_sys::Win32::Globalization::GetACP() })
 }
 pub struct Reverse {
     service: Service,

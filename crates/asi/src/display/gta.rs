@@ -50,7 +50,7 @@ impl Replay {
         }
         let text = render(doc, &mut &self.answers, 16, false).tagged(0xffffff)?;
         if !display.complete(&request, text, now) { return None; }
-        encode_native(doc, display.replacement(source.field, now, |_| true)?, self.output, 800).ok()
+        screen_bytes(source.field, doc, display.replacement(source.field, now, |_| true)?, self.output)
     }
 }
 
@@ -72,7 +72,8 @@ struct Draws {
 }
 
 static DRAWS: LazyLock<Mutex<Draws>> = LazyLock::new(Default::default);
-const LIMIT: usize = 2304 + 27 + 7;
+const LABEL_LIMIT: usize = 128;
+const LIMIT: usize = 2304 + 27 + 7 + LABEL_LIMIT;
 const FRESH: Duration = Duration::from_millis(750);
 
 impl Draws {
@@ -107,6 +108,15 @@ impl Draws {
         let previous = self.fields.remove(&field);
         if previous.is_some() {
             self.waiting.retain(|v| v.field != field);
+        }
+        if matches!(field, Field::MenuLabel(_)) && previous.is_none()
+            && self.fields.keys().filter(|f| matches!(f, Field::MenuLabel(_))).count() >= LABEL_LIMIT
+        {
+            let (&stale, _) = self.fields.iter()
+                .filter(|(f, live)| matches!(f, Field::MenuLabel(_)) && now.saturating_duration_since(live.seen) >= FRESH)
+                .min_by_key(|(_, live)| live.seen)?;
+            self.fields.remove(&stale);
+            self.waiting.retain(|v| v.field != stale);
         }
         if raw.is_empty()
             || self.fields.len() >= LIMIT
@@ -254,6 +264,52 @@ unsafe extern "C" fn st_gta_cell(
     )
 }
 
+// Only the visible UTF-8 span enters the existing screen-text queue.
+// Static labels use a module offset. Dynamic fields use a bounded cache
+// keyed by the content, never by a pointer into host storage.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn room_control_label(
+    mut offset: u32, text: *const u8, len: u32, translated: *mut u8,
+) -> u32 {
+    if text.is_null() || translated.is_null() || !(1..=256).contains(&len) {
+        return 0;
+    }
+    let raw = unsafe { std::slice::from_raw_parts(text, len as usize) };
+    let Ok(value) = std::str::from_utf8(raw) else { return 0 };
+    if value.contains(['#', '~']) || (offset != 0 && value.contains('%')) || value.chars().any(char::is_control)
+        || !value.chars().any(char::is_alphabetic)
+    {
+        return 0;
+    }
+    if offset == 0 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = DefaultHasher::new();
+        raw.hash(&mut key);
+        offset = (key.finish() as u32) | 0x8000_0000;
+    }
+    crate::native::DisplayEvent::RoomControlObserved.record();
+    let epoch = display_epoch();
+    let out = unsafe { std::slice::from_raw_parts_mut(translated, 801) };
+    if !replacement(Field::MenuLabel(offset), Surface::Menu, 0, raw, None, out) {
+        return 0;
+    }
+    epoch
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn room_control_current(epoch: u32) -> bool {
+    epoch == display_epoch() && DRAWS.try_lock().is_ok_and(|q| q.enabled && q.epoch == epoch)
+}
+
+fn screen_bytes(field: Field, doc: &samp_text::Document, value: &str,
+                output: Option<samp_text::glyphs::Profile>) -> Option<Vec<u8>> {
+    if matches!(field, Field::MenuLabel(_)) {
+        return (value.len() <= 800 && !value.contains("##") && !value.chars().any(char::is_control))
+            .then(|| value.as_bytes().to_vec());
+    }
+    encode_native(doc, value, output, 800).ok()
+}
+
 // All adapters keep their own native storage. A failed lookup never changes it.
 pub(crate) fn replacement(
     field: Field,
@@ -338,6 +394,8 @@ impl Worker {
                 draws.finish(&source, result);
             }
         };
+        let label = matches!(source.field, Field::MenuLabel(_));
+        let page = if label { Page::Utf8 } else { page };
         if !self
             .active
             .as_ref()
@@ -355,7 +413,7 @@ impl Worker {
                 until: source.until,
             };
             let before = self.fonts.state();
-            let request = if russian {
+            let request = if russian && !label {
                 self.display.replace_russian(input, &mut self.fonts)
             } else {
                 self.display.replace(input, |c| c.russian_reading())
@@ -420,7 +478,7 @@ impl Worker {
         let bytes = self
             .display
             .replacement(source.field, now, |_| true)
-            .and_then(|s| encode_native(request.document(), s, output, 800).ok());
+            .and_then(|s| screen_bytes(source.field, request.document(), s, output));
         if let Ok(mut draws) = DRAWS.lock() {
             draws.finish(&source, bytes);
             if let Some(answers) = answers
@@ -694,6 +752,41 @@ pub fn check_layout(base: usize, p: crate::profiles::Screen) {
 mod tests {
     use super::*;
     #[test]
+    fn room_control_labels_share_the_menu_queue_and_keep_unicode() {
+        let field = Field::MenuLabel(38);
+        let mut draws = Draws::default();
+        let now = Instant::now();
+        let raw = "Размер шрифта".as_bytes();
+        let mut display = Display::default();
+        let input = Snapshot { field, surface: Surface::Menu, raw, page: Page::Utf8, profile: None, until: None };
+        let request = display.replace(input, |_| panic!()).unwrap().unwrap();
+        assert_eq!(request.document().text(), "Размер шрифта");
+        let text = "Veličina slova";
+        assert!(display.complete(&request, text.to_owned(), now));
+        let output = screen_bytes(field, request.document(), text, None).unwrap();
+        assert_eq!(output, text.as_bytes());
+        assert!(screen_bytes(field, request.document(), "x##id", None).is_none());
+        assert!(draws.observe(field, Surface::Menu, raw, 0, now, None).is_none());
+        let ticket = draws.next(now).unwrap();
+        draws.finish(&ticket, Some(output));
+        assert_eq!(draws.observe(field, Surface::Menu, raw, 0, now, None), Some(text.as_bytes()));
+        assert!(draws.observe(Field::MenuTitle, Surface::Menu, raw, 0, now, None).is_none());
+    }
+
+    #[test]
+    fn room_status_icons_survive_screen_translation() {
+        let raw = "\u{f0c9} Ожидание 45 секунд".as_bytes();
+        let field = Field::MenuLabel(88);
+        let mut display = Display::default();
+        let input = Snapshot { field, surface: Surface::Menu, raw, page: Page::Cp1251, profile: None, until: None };
+        let request = display.replace(input, |_| panic!()).unwrap().unwrap();
+        assert_eq!(request.document().spans().next(), Some((samp_text::Kind::Literal, "\u{f0c9}")));
+        let now = Instant::now();
+        assert!(!display.complete(&request, "Wait 45 seconds".into(), now));
+        assert!(display.complete(&request, "\u{f0c9} Wait 45 seconds".into(), now));
+    }
+
+    #[test]
     fn document_textdraw_replays_values_with_native_controls() {
         use crate::pipeline::{Answer, Engine};
         struct Offline;
@@ -885,6 +978,44 @@ mod tests {
                 assert_eq!(raw, format!("~g~{input}~w~"));
                 break;
             }
+        }
+        configure(false);
+    }
+
+    #[test]
+    #[ignore = "requires installed offline ru-en model"]
+    fn room_labels_and_status_use_the_real_screen_worker() {
+        let _model = crate::service::MODEL_FIXTURE.lock().unwrap();
+        let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+        let mut service = Service::installed(root.clone(), "ru-en").unwrap();
+        let mode = MODES.iter().position(|m| m.0 == "ru-en").unwrap();
+        let mut worker = Worker::default();
+        let mut router = Router::default();
+        let start = Instant::now();
+        let mut out = [0u8; 801];
+        configure(true);
+        for (id, text) in [(31, "Размер шрифта"), (0, "\u{f0c9} Задание: Поиграйте на гитаре 5 минут")] {
+            let draw = |out: &mut [u8;801]| unsafe {
+                room_control_label(id, text.as_ptr(), text.len() as u32, out.as_mut_ptr())
+            };
+            let epoch = loop {
+                assert!(service.poll() && start.elapsed() < Duration::from_secs(30));
+                let epoch = draw(&mut out);
+                if epoch != 0 { break epoch; }
+                worker.tick(Page::Cp1251, mode, &root, &mut router, &mut service);
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            let result = std::str::from_utf8(out.split(|&v| v == 0).next().unwrap()).unwrap();
+            assert!(result.chars().any(|c| c.is_ascii_alphabetic()), "{result}");
+            if id == 0 {
+                assert!(result.starts_with('\u{f0c9}') && result.contains('5'), "{result}");
+            }
+            assert!(room_control_current(epoch));
+            configure(false);
+            assert!(!room_control_current(epoch));
+            assert_eq!(draw(&mut out), 0);
+            configure(true);
         }
         configure(false);
     }

@@ -145,7 +145,7 @@ pub(super) unsafe extern "C" fn outgoing_result(out: *mut u8, cap: u32) -> i32 {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn decode_reply(page: u32, raw: *const u8, len: u32, out: *mut u8) -> u32 {
-    let Some(&(codec, _)) = crate::view::PAGES.get(page as usize) else {
+    let Some(&codec) = Page::ALL.get(page as usize) else {
         return 0;
     };
     if raw.is_null() || out.is_null() || !(1..=128).contains(&len) {
@@ -173,7 +173,7 @@ unsafe extern "C" fn encode_command_draft(
     if raw.is_null() || bytes.is_null() || len > 512 || body == 0 || body >= len {
         return -1;
     }
-    let Some(&(page, _)) = crate::view::PAGES.get(page as usize) else { return -1 };
+    let Some(&page) = Page::ALL.get(page as usize) else { return -1 };
     let Ok(value) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(raw, len as usize) })
     else { return -1 };
     let Some((prefix, text)) = value.split_at_checked(body as usize) else { return -1 };
@@ -207,7 +207,7 @@ fn command_draft_keeps_the_prefix_inside_the_wire_limit() {
         if n > 0 {
             assert_eq!(buffer[n as usize], 0);
             assert_eq!(buffer[n as usize + 1], 0xac);
-            let decoded = crate::view::PAGES[page as usize].0.decode(&buffer[..n as usize]).unwrap();
+            let decoded = Page::ALL[page as usize].decode(&buffer[..n as usize]).unwrap();
             assert_eq!(decoded, value);
         } else {
             assert!(buffer.iter().all(|&b| b == 0xac));
@@ -241,7 +241,7 @@ unsafe extern "C" fn encode_draft(
     if raw.is_null() || bytes.is_null() || rest.is_null() || len == 0 || len > 4095 {
         return -1;
     }
-    let Some(&(page, _)) = crate::view::PAGES.get(page as usize) else {
+    let Some(&page) = Page::ALL.get(page as usize) else {
         return -1;
     };
     let Ok(value) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(raw, len as usize) })

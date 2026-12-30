@@ -12,6 +12,7 @@ pub enum Field {
     Personal(u16),
     GameText(u8),
     MenuTitle,
+    MenuLabel(u32),
     MenuHeader(u8),
     MenuCell { row: u8, column: u8 },
 }
@@ -119,6 +120,7 @@ impl Display {
             (Field::GameText(_), Surface::GameText) if until.is_some() => {}
             (
                 Field::MenuTitle
+                | Field::MenuLabel(_)
                 | Field::MenuHeader(0..=1)
                 | Field::MenuCell {
                     row: 0..=11,
@@ -128,8 +130,13 @@ impl Display {
             ) => {}
             _ => return Ok(None),
         }
-        let Some(decoded) = decode_with_fonts(surface, raw, page, profile, decide, fonts)? else {
-            return Ok(None);
+        let decoded = if matches!(field, Field::MenuLabel(_)) {
+            Decoded::menu_label(raw)?
+        } else {
+            let Some(decoded) = decode_with_fonts(surface, raw, page, profile, decide, fonts)? else {
+                return Ok(None);
+            };
+            decoded
         };
         let source = Arc::new(decoded);
         self.active.insert(
@@ -167,18 +174,18 @@ impl Display {
             return false;
         }
         // A translation must never introduce a new native directive or key.
-        let Ok(Some(translated)) =
-            decode(request.surface, value.as_bytes(), Page::Utf8, None, |_| {
-                Reading::Plain
-            })
-        else {
-            return false;
+        let label = matches!(request.field, Field::MenuLabel(_));
+        let translated = if label {
+            Decoded::menu_label(value.as_bytes()).map(Some)
+        } else {
+            decode(request.surface, value.as_bytes(), Page::Utf8, None, |_| Reading::Plain)
         };
+        let Ok(Some(translated)) = translated else { return false };
         let controls = |(kind, _): &(Kind, &str)| {
             matches!(
                 kind,
                 Kind::Control | Kind::Color(_) | Kind::Tab | Kind::Newline | Kind::Command
-            )
+            ) || (label && *kind == Kind::Literal)
         };
         if !request
             .document()

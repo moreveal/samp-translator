@@ -60,7 +60,7 @@ try {
         [BitConverter]::GetBytes([int]$field[1]).CopyTo($bmp, $field[0])
     }
     $names = @('preview','menu','paused','draft','command-draft','command-id','waiting','download','languages',
-               'encoding','your-language','menu-original','menu-draft','locale',
+               'compact-menu','your-language','menu-original','menu-draft','locale',
                'online','yandex-free','yandex-cloud','openai','connections','connections-local','path-settings',
                'menu-zh-selected','menu-zh-restored','menu-zh-font-fallback','disabled-label','disabled-bubble',
                'paused-chat','enabled-chat','chat-before','chat-after')

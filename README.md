@@ -50,7 +50,7 @@ or translate offline on your CPU.
 
 ### Connect your own API
 
-1. Press **Ctrl + Alt + T** and open **Translation mode → + Add service**. For online-only use, set up your service before enabling translation.
+1. Press **Ctrl + Alt + T** and open **Connections → + Add service**. For online-only use, set up your service before enabling translation.
 2. Pick a preset or **OpenAI Compatible**. For a custom server, enter the base URL, such as `https://api.example.com/v1`. The plugin appends `/chat/completions` for you.
 3. Enter a key if required. Pick a model from the list or type its ID. Click **Test translation**, then **Add connection**.
 4. Return to the main menu. Click the gear beside the item you want to translate and choose the saved connection. Changes apply immediately.
@@ -117,7 +117,7 @@ If the service is unavailable, local fallback tries an installed model. If trans
 
 1. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip), close GTA and remove older copies of the translator.
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
-3. Launch the game and press **Ctrl + Alt + T**. Check the server language, your language and the server encoding. Choose a mode and turn on the main switch in the header.
+3. Launch the game and press **Ctrl + Alt + T**. Choose the server language and your language. The plugin remembers the encoding for each server once it has enough evidence. It resumes detection if messages start looking garbled. Open **Connections** to manage translation services. Turn on the main switch in the header.
 
 The game, ASI loader and models are separate downloads. Local translation runs without an API key, Python, MoonLoader or SAMPFUNCS. [Model setup](INSTALL.md)
 
@@ -136,6 +136,8 @@ Chat, dialogs, speech bubbles and 3D labels translate in place. The original sta
 With outgoing chat translation on, the draft shows the **full command**. The first word, including the slash, stays exactly as typed. The rest goes through normal translation. Check the draft before sending, especially if the server expects specific parameters. Use the arrow to edit it or **Alt + Enter** to send the original. Turn off outgoing translation before entering sensitive information in chat.
 
 When the main switch is off, translation is paused for every feature. Individual switches keep their settings. Click a feature name or switch to change it. Hover a dimmed feature to see why it is unavailable.
+
+On compatible replacement chats, **On-screen text** also translates settings labels, list options and task rows. If chat limits the character set, the translator requests extra letters from your chosen font. Only the built-in font can also borrow missing letters from Windows. In-game verification is pending.
 
 Turn on **Object text** to translate signs that the server draws on objects. This experimental option starts disabled. Text baked into images stays unchanged. If the translation cannot fit or the font or Windows code page cannot display it, the original stays visible.
 

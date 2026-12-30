@@ -16,17 +16,56 @@ void cpuIcon(ImDrawList *draw, ImVec2 center) {
 constexpr float sideGap = 8;
 constexpr float sideWidth() { return 480.f; }
 bool compactPanel() { return ImGui::GetIO().DisplaySize.x < 952.f; }
-const char *profileLabel() {
+const char *hubTitle() {
+    return tr("Подключения", "Connections", "Підключення", "连接");
+}
+
+void connectionButton(float width, float height) {
+    using namespace ImGui;
+    // Keep the feature pickers in sync even when the hub is closed.
     online_hub(&hub, false);
-    bool cpu = false, api = false;
-    for (unsigned i = 0; i < 9; ++i) {
-        unsigned slot = hub.path[i] == ~0u ? hub.defaultFor(i) : hub.path[i];
-        if (slot) api = true;
-        else cpu = true;
+    entryCount = online_entries(entries, IM_ARRAYSIZE(entries));
+    auto draw = GetWindowDrawList();
+    const auto origin = GetCursorScreenPos();
+    const float mid = origin.y + height * .5f;
+    const float y = std::round(mid - GetTextLineHeight() * .5f);
+    if (InvisibleButton("##connections", {width, height})) {
+        panel = !panel;
+        if (panel) {
+            hubPanel = true;
+            online_form(provider, &form, 0);
+        }
     }
-    if (!api)
-        return providerName(0);
-    return cpu ? "CPU + API" : tr("Подключения", "Connections", "Підключення", "连接");
+    const bool lit = panel || IsItemHovered();
+    const auto end = GetItemRectMax();
+    draw->AddRectFilled(origin, end, lit ? IM_COL32(58, 42, 85, 255) : IM_COL32(37, 29, 54, 255), 7);
+    draw->AddRect(origin, end, IM_COL32(177, 136, 255, lit ? 136 : 48), 7);
+    const auto tint = GetColorU32(accent);
+    const ImVec2 node{origin.x + 15, mid};
+    for (float dy : {-6.f, 6.f}) {
+        const ImVec2 peer{node.x + 11, mid + dy};
+        draw->AddLine(node, peer, tint, 1.5f);
+        draw->AddCircleFilled(peer, 2.6f, tint);
+    }
+    draw->AddCircleFilled(node, 3.2f, tint);
+    draw->AddText({origin.x + 39, y}, IM_COL32_WHITE, hubTitle());
+
+    // Summarize the available connections, independent of routing or activity.
+    const float available = width - 84 - CalcTextSize(hubTitle()).x;
+    std::string summary = "Firefox Translations";
+    for (size_t i = 0; i < entryCount; ++i) {
+        const auto next = summary + "  ·  " + providerName(entries[i].kind);
+        if (CalcTextSize(next.c_str()).x + (i + 1 < entryCount ? 36 : 0) > available) {
+            summary += "  +" + std::to_string(entryCount - i);
+            break;
+        }
+        summary = next;
+    }
+    draw->AddText({end.x - 31 - CalcTextSize(summary.c_str()).x, y}, GetColorU32(muted), summary.c_str());
+    chevron({end.x - 14, mid}, true);
+    if (hoverTip(2))
+        showTip(2, tr("Управление сервисами перевода", "Manage translation services",
+                      "Керування сервісами перекладу", "管理翻译服务"));
 }
 void selectionMark(ImDrawList *draw, ImVec2 at) {
     draw->AddCircleFilled(at, 8, IM_COL32(143, 89, 240, 255), 24);
@@ -54,7 +93,7 @@ void modelPanel() {
     float w = width - 30;
     auto at = [&](float x, float y) { return ImVec2(origin.x + x, origin.y + y); };
     const auto soft = GetColorU32(muted), violet = IM_COL32(194, 164, 255, 255);
-    const char *title = hubPanel ? tr("Подключения", "Connections", "Підключення", "连接")
+    const char *title = hubPanel ? hubTitle()
                         : creatingConnection ? tr("Новое подключение", "New connection", "Нове підключення", "新连接")
                                              : tr("Подключение", "Connection", "Підключення", "连接");
     draw->AddText(heading, heading->FontSize, at(42, 14), IM_COL32_WHITE, title);

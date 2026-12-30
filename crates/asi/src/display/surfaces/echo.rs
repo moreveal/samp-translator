@@ -173,20 +173,7 @@ impl ChatRows {
         if old == rows {
             return rows.len();
         }
-        // The native array shifts toward slot zero as new rows arrive.
-        // Compare whole observations, ignoring only the moving slot.
-        let retained = (1..=old.len().min(rows.len()))
-            .rev()
-            .find(|&n| {
-                old[old.len() - n..].iter().zip(rows).all(|(a, b)| {
-                    a.stamp == b.stamp
-                        && a.body == b.body
-                        && a.prefix == b.prefix
-                        && a.color == b.color
-                        && a.prefix_color == b.prefix_color
-                })
-            })
-            .unwrap_or(0);
+        let retained = crate::client::retained(old, rows);
         self.0.drain(..self.0.len().saturating_sub(retained));
         self.0.resize_with(retained, || None);
         let Ok(mut q) = QUEUE.lock() else { return rows.len() };
@@ -243,7 +230,7 @@ impl Queue {
             if let Some(i) = existing {
                 self.forget_view(i);
             }
-            let page = crate::view::PAGES.get(self.page as usize)?.0;
+            let &page = Page::ALL.get(self.page as usize)?;
             let view = self
                 .receipts
                 .protect_bytes(bytes, kind.encoding(page), now, || {

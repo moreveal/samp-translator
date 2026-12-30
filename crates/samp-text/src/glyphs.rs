@@ -142,6 +142,22 @@ pub struct Decoded {
 }
 
 impl Decoded {
+    pub(crate) fn menu_label(raw: &[u8]) -> Result<Self, Error> {
+        let document = Document::renderer_utf8(raw, |c| {
+            matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10fffd}')
+                || (c > '\u{ffff}' && !c.is_alphanumeric())
+        })?;
+        Ok(Self {
+            profile: None,
+            runs: vec![Run {
+                bytes: 0..raw.len(),
+                utf8: 0..raw.len(),
+                representation: Representation::Text(Reading::Plain),
+            }],
+            document,
+        })
+    }
+
     pub fn document(&self) -> &Document {
         &self.document
     }

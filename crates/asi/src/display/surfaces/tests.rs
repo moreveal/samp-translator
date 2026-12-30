@@ -1485,3 +1485,29 @@ fn opt_in_and_input_validation() {
         assert!(!outgoing(b"a\nb".as_ptr(), 3));
     }
 }
+
+#[test]
+fn serbian_room_output_survives_legacy_input_and_decoder_change_cancels_drafts() {
+    let _lock = FIXTURE.lock().unwrap();
+    let body = "Где вокзал?".as_bytes();
+    let mut buf = [0; 128];
+    let flags = 1 | 256 | 512;
+    configure(flags, Page::Cp1251 as u32);
+    let old = outgoing_epoch();
+    assert_eq!(host(body, &mut buf, 0), 0);
+    let value = "Čekam kod škole. Šta radiš?";
+    assert!(Page::Cp1251.encode_chat(value, 128).is_err());
+    let work = QUEUE.lock().unwrap().front_work().unwrap();
+    assert!(QUEUE.lock().unwrap().deliver(work.clone(), Ready::Text(value.into())));
+    let size = host(body, &mut buf, 0);
+    assert_eq!(&buf[..size], value.as_bytes());
+    assert!(unsafe { outgoing(b"Hello".as_ptr(), 5) });
+    QUEUE.lock().unwrap().reply = Some("Привет".into());
+    assert_eq!(unsafe { outgoing_result(buf.as_mut_ptr(), 128) }, 1);
+    configure(flags, Page::Cp950 as u32);
+    assert_ne!(old, outgoing_epoch());
+    assert_eq!(unsafe { outgoing_result(buf.as_mut_ptr(), 128) }, 0);
+    assert!(!QUEUE.lock().unwrap().deliver(work, Ready::Text("obsolete".into())));
+    assert_eq!(host(body, &mut buf, 0), 0);
+    configure(0, 0);
+}

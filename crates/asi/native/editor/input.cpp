@@ -11,7 +11,13 @@ extern "C" bool outgoing_route(const char *, unsigned, bool);
 extern "C" int outgoing_result(char *, unsigned);
 extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr);
 extern "C" int encode_command_draft(unsigned, const char *, unsigned, unsigned, char *);
+#include <intrin.h>
+#include "imgui.h"
 #include "room.inl"
+#include "../display/room_controls.inl"
+#include "../display/room_fonts.inl"
+#include "../fixture/room_fonts.inl"
+#include "../fixture/room_controls.inl"
 #include "../display/world_text.inl"
 namespace {
 #include "routes.h"
@@ -1240,6 +1246,10 @@ static unsigned attachRoom(const compat::Candidate<room::Layout> &candidate) {
         }
     }
     // Retain a reference while any callbacks can execute.
+    if (active & 1) {
+        room::atlas::attach(owner);
+        room::controls::attach(owner);
+    }
     if (!active && !room::widget)
         FreeLibrary(owner);
     return active;

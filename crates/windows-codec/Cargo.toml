@@ -1,0 +1,8 @@
+[package]
+name = "windows-codec"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }

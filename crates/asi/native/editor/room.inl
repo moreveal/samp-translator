@@ -22,6 +22,7 @@ template <unsigned Count> struct Sites {
 using Layout = Sites<9>;
 
 #include "../display/chat_layout.inl"
+#include "../display/room_font_layout.inl"
 struct Text {
     union { char local[16]; const char *remote; };
     unsigned length, capacity;
@@ -136,6 +137,7 @@ static float __fastcall presentInline(InlineText *item, void *, float *position)
 }
 
 static void __fastcall present(Plain *row, void *, float *position) {
+    room_refresh_fonts();
     auto previous = ownerRow;
     ownerRow = nullptr;
     bool handled = false;

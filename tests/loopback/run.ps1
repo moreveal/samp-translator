@@ -27,6 +27,13 @@ $samples = @(Get-Content "$PSScriptRoot/../../bench/rp.tsv","$PSScriptRoot/../..
 })
 if ($samples.Count -lt 48) {throw 'Need at least 48 benchmark lines'}
 [IO.File]::WriteAllText("$run/samples.inc", ('new const samples[][128] = {' + "`n" + ($samples -join ",`n") + "`n};`n"), $codec)
+# The Pawn file uses CP1251. Numeric byte arrays keep /utf8 independent of that choice.
+$utf8 = @($samples | ForEach-Object {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($_.Trim('"'))
+    if ($bytes.Length -le 127 -and $_ -match '[А-Яа-я]') { '{' + ($bytes -join ',') + ',0}' }
+} | Select-Object -First 12)
+if ($utf8.Count -ne 12) { throw 'Need twelve UTF-8 chat samples' }
+[IO.File]::AppendAllText("$run/samples.inc", ('new const utf8Samples[][128] = {' + "`n" + ($utf8 -join ",`n") + "`n};`n"), $codec)
 Push-Location $run
 try {
     & $compilerPath translator.pwn "-i$include" "-ogamemodes/translator.amx" *> compile.log
