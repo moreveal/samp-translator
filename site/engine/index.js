@@ -126,7 +126,9 @@ class Session {
     this.controller.signal.throwIfAborted();
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
-      const timer = setTimeout(() => this.stop(new Error('Translation timed out')), 60_000);
+      // Initialization downloads the WASM runtime alongside the first pack.
+      const timeout = name === 'initialize' ? 120_000 : 60_000;
+      const timer = setTimeout(() => this.stop(new Error('Translation timed out')), timeout);
       this.pending.set(id, { resolve, reject, timer });
       this.worker.postMessage({ id, name, args }, transfer);
     });
