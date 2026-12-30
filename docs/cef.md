@@ -41,6 +41,14 @@ including the initial translation across six subsequent redraws. It counts
 bridge requests. Model execution and live client rendering require separate
 checks.
 
+Both transports use one module list one second after the chat adapter starts.
+An absent host leaves no background search running. The external transport
+checks for a unique callback pair and a browser resolver before copying
+only the resolver owner's image. If that allocation fails, external discovery
+stops and the in-process API remains independent. See `startup.log` for both
+results. A host library loaded after this check is skipped for the session.
+Revisit the timing if a supported launcher loads its library later.
+
 The in-process transport discovers CEF interfaces in loaded modules,
 verifies the selected ABI without changing it and posts work to the CEF
 UI thread. It supports the C API layouts verified with the installed
@@ -66,6 +74,12 @@ Source text remains session-scoped.
 
 ## Verification
 
+- The x86 test `image_allocation_failure_is_recoverable` reserves address
+  ranges in an isolated process without committing them. It checks that
+  the 89,407,488-byte request observed in build E30AD00FFBC3BF4A can
+  fail without terminating the process. Check the missing-host and owner
+  selection tests separately. On a client without CEF, verify one startup
+  result and no repeated discovery after switching windows.
 - The owner confirmed replacement in the actual external-host Arizona client
   using the earlier isolated ASI.
 - The common DOM fixture passed capture, replacement, external change,

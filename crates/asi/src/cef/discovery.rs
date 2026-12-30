@@ -94,6 +94,9 @@ impl Image<'_> {
             .filter(|(_, b)| *b == text)
             .map(|(p, _)| self.base + p as u32)
             .collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
         let mut command_ids = BTreeSet::new();
         for p in (0..self.data.len().saturating_sub(4)).step_by(4) {
             let ptr = u32::from_le_bytes(self.data[p..p + 4].try_into().unwrap());
@@ -113,6 +116,9 @@ impl Image<'_> {
                     command_ids.insert(index as u16);
                 }
             }
+        }
+        if command_ids.is_empty() {
+            return Vec::new();
         }
         let mut functions = Vec::new();
         for &(start, end) in &self.executable {

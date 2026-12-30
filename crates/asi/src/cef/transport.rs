@@ -5,30 +5,13 @@ use std::{
     ffi::c_void,
     mem, ptr,
     sync::{Mutex, OnceLock},
-    time::Duration,
 };
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetProcAddress(module: usize, name: *const u8) -> usize;
     fn GetCurrentThreadId() -> u32;
-    fn CreateThread(
-        a: usize,
-        b: usize,
-        f: unsafe extern "system" fn(usize) -> u32,
-        d: usize,
-        e: u32,
-        id: usize,
-    ) -> usize;
-    fn CloseHandle(h: usize) -> i32;
     fn VirtualQuery(address: *const c_void, info: *mut Region, length: usize) -> usize;
-    fn K32EnumProcessModules(
-        process: isize,
-        modules: *mut usize,
-        size: u32,
-        needed: *mut u32,
-    ) -> i32;
-    fn GetCurrentProcess() -> isize;
 }
 #[repr(C)]
 struct Region {
@@ -69,43 +52,92 @@ pub(super) unsafe fn readable(address: usize, size: usize) -> bool {
         true
     }
 }
+// Both callback exports must share an owner. The browser resolver can live
+// in a separate module. Only its owner needs an image for sender discovery.
+#[derive(Debug, PartialEq)]
+struct Interfaces {
+    mainloop: usize,
+    connect: usize,
+    browser: usize,
+    getter: usize,
+}
+fn interfaces(
+    modules: &[usize],
+    lookup: impl Fn(usize, &'static [u8]) -> usize,
+) -> Option<Interfaces> {
+    let mut events = None;
+    let mut resolver = None;
+    for &module in modules {
+        let mainloop = lookup(module, b"onMainloop_c\0");
+        if mainloop != 0 {
+            let connect = lookup(module, b"onInjectCode_c\0");
+            if connect != 0 && events.replace((mainloop, connect)).is_some() {
+                return None;
+            }
+        }
+        let getter = lookup(module, b"getBrowserShowState\0");
+        if getter != 0 && resolver.replace((module, getter)).is_some() {
+            return None;
+        }
+    }
+    let (mainloop, connect) = events?;
+    let (browser, getter) = resolver?;
+    Some(Interfaces {
+        mainloop,
+        connect,
+        browser,
+        getter,
+    })
+}
+
+fn image_buffer(size: usize) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(size).ok()?;
+    data.resize(size, 0);
+    Some(data)
+}
+
 unsafe fn module_image(base: usize) -> Option<(Vec<u8>, Vec<(usize, usize)>, Vec<(usize, usize)>)> {
     unsafe {
-        if !readable(base, 4096) {
+        let header = crate::client::copy::<4096>(base)?;
+        let pe = u32::from_le_bytes(header[60..64].try_into().ok()?) as usize;
+        if pe > 2048 || &header[..2] != b"MZ" || &header[pe..pe + 4] != b"PE\0\0" {
             return None;
         }
-        let pe = *(base.wrapping_add(0x3c) as *const u32) as usize;
-        if pe > 2048 || *(base as *const u16) != 0x5a4d || *((base + pe) as *const u32) != 0x4550 {
+        let opt = pe + 24;
+        let size = u32::from_le_bytes(header[opt + 56..opt + 60].try_into().ok()?) as usize;
+        if !(4096..=128 * 1024 * 1024).contains(&size) {
             return None;
         }
-        let opt = base + pe + 24;
-        let size = *((opt + 56) as *const u32) as usize;
-        if size > 128 * 1024 * 1024 {
-            return None;
-        }
+        let limit = base.checked_add(size)?;
         let mut executable = Vec::new();
         let mut writable = Vec::new();
-        let mut data = vec![0u8; size];
+        let mut data = image_buffer(size)?;
         let mut offset = 0;
         while offset < size {
             let mut region: Region = mem::zeroed();
             if VirtualQuery((base + offset) as _, &mut region, mem::size_of::<Region>()) == 0 {
                 return None;
             }
-            let end = (region.base + region.size).min(base + size) - base;
-            if end <= offset {
+            let end = region
+                .base
+                .checked_add(region.size)?
+                .min(limit)
+                .checked_sub(base)?;
+            if end <= offset || region.allocation != base {
                 return None;
             }
             if region.state == 0x1000 && region.protect & 0x101 == 0 {
-                data[offset..end].copy_from_slice(std::slice::from_raw_parts(
-                    (base + offset) as *const u8,
-                    end - offset,
-                ));
+                if !crate::client::read_into(base + offset, &mut data[offset..end]) {
+                    return None;
+                }
                 let protection = region.protect & 0xff;
                 if matches!(protection, 0x10 | 0x20 | 0x40 | 0x80) {
+                    executable.try_reserve(1).ok()?;
                     executable.push((offset, end));
                 }
                 if matches!(protection, 0x04 | 0x08 | 0x40 | 0x80) {
+                    writable.try_reserve(1).ok()?;
                     writable.push((offset, end));
                 }
             }
@@ -148,14 +180,10 @@ unsafe extern "C" fn observe(name: usize, _text: usize) {
         }
     }
 }
-unsafe fn identity(module: usize) -> Option<(usize, usize, usize)> {
+unsafe fn identity(getter: usize) -> Option<(usize, usize, usize)> {
     unsafe {
-        let getter = GetProcAddress(module, b"getBrowserShowState\0".as_ptr());
-        if getter == 0 || !readable(getter, 160) {
-            return None;
-        }
-        let bytes = std::slice::from_raw_parts(getter as *const u8, 160);
-        let decoder = Decoder::with_ip(32, bytes, getter as u64, DecoderOptions::NONE);
+        let bytes = crate::client::copy::<160>(getter)?;
+        let decoder = Decoder::with_ip(32, &bytes, getter as u64, DecoderOptions::NONE);
         let mut resolver = None;
         let mut stride = None;
         let mut registry = None;
@@ -257,93 +285,45 @@ unsafe extern "C" fn tick() {
         }
     }
 }
-unsafe extern "system" fn worker(_: usize) -> u32 {
+pub(super) unsafe fn install(loaded: &[usize]) -> Result<(), &'static str> {
     unsafe {
-        let mut modules = [0usize; 512];
-        let mut bytes = 0;
-        for _ in 0..90 {
-            std::thread::sleep(Duration::from_secs(1));
-            if K32EnumProcessModules(
-                GetCurrentProcess(),
-                modules.as_mut_ptr(),
-                mem::size_of_val(&modules) as u32,
-                &mut bytes,
-            ) == 0
-            {
-                continue;
-            }
-            let mut event_module = 0;
-            let mut candidates = Vec::new();
-            let mut identities = Vec::new();
-            let mut returns = Vec::new();
-            for &module in modules.iter().take((bytes as usize / 4).min(modules.len())) {
-                if GetProcAddress(module, b"onMainloop_c\0".as_ptr()) != 0
-                    && GetProcAddress(module, b"onInjectCode_c\0".as_ptr()) != 0
-                {
-                    event_module = module
-                }
-                if let Some((data, executable, writable)) = module_image(module) {
-                    if !data.windows(10).any(|s| s == b"ExecuteJs\0") {
-                        continue;
-                    }
-                    let image = Image {
-                        base: module as u32,
-                        data: &data,
-                        executable,
-                        writable,
-                    };
-                    let discovered = image.discover();
-                    if !discovered.is_empty() {
-                        if let Some(address) = image.return_dispatch() {
-                            returns.push(address);
-                        }
-                        if let Some(value) = identity(module) {
-                            identities.push(value);
-                        }
-                    }
-                    candidates.extend(discovered);
-                }
-            }
-
-            if event_module == 0 || candidates.is_empty() {
-                continue;
-            }
-            if candidates.len() != 1 || identities.len() != 1 {
-                return 1;
-            }
-            let candidate = candidates.remove(0);
-
-            if returns.len() != 1 || !return_bridge::install(returns[0] as usize) {
-                return 1;
-            }
-            let (resolve, registry, stride) = identities.remove(0);
-            STATE
-                .set(State {
-                    candidate,
-                    resolve,
-                    registry,
-                    stride,
-                })
-                .ok();
-            let connect: unsafe extern "C" fn(unsafe extern "C" fn(usize, usize)) -> u32 =
-                mem::transmute(GetProcAddress(event_module, b"onInjectCode_c\0".as_ptr()));
-            let mainloop: unsafe extern "C" fn(unsafe extern "C" fn()) -> u32 =
-                mem::transmute(GetProcAddress(event_module, b"onMainloop_c\0".as_ptr()));
-            connect(observe);
-            mainloop(tick);
-
-            return 0;
+        let api = interfaces(loaded, |module, name| GetProcAddress(module, name.as_ptr()))
+            .ok_or("missing or ambiguous browser interfaces")?;
+        let (resolve, registry, stride) = identity(api.getter).ok_or("resolver unavailable")?;
+        let (data, executable, writable) =
+            module_image(api.browser).ok_or("snapshot unavailable")?;
+        let image = Image {
+            base: api.browser as u32,
+            data: &data,
+            executable,
+            writable,
+        };
+        let Ok([candidate]) = <[_; 1]>::try_from(image.discover()) else {
+            return Err("missing or ambiguous sender");
+        };
+        let Some(dispatch) = image.return_dispatch() else {
+            return Err("missing or ambiguous dispatcher");
+        };
+        drop(data);
+        if !return_bridge::install(dispatch as usize) {
+            return Err("dispatcher unavailable");
         }
+        STATE
+            .set(State {
+                candidate,
+                resolve,
+                registry,
+                stride,
+            })
+            .ok();
+        let connect: unsafe extern "C" fn(unsafe extern "C" fn(usize, usize)) -> u32 =
+            mem::transmute(api.connect);
+        let mainloop: unsafe extern "C" fn(unsafe extern "C" fn()) -> u32 =
+            mem::transmute(api.mainloop);
+        connect(observe);
+        mainloop(tick);
 
-        1
-    }
-}
-pub(super) unsafe fn start() {
-    unsafe {
-        let h = CreateThread(0, 0, worker, 0, 0, 0);
-        if h != 0 {
-            CloseHandle(h);
-        }
+        Ok(())
     }
 }
 #[cfg(test)]
@@ -355,6 +335,69 @@ mod tests {
         fn VirtualProtect(address: usize, size: usize, protection: u32, old: *mut u32) -> i32;
         fn VirtualFree(address: usize, size: usize, operation: u32) -> i32;
     }
+    #[test]
+    fn only_the_external_browser_owner_can_request_an_image() {
+        let lookup = |module: usize, name: &[u8]| match (module, name) {
+            (1 | 3 | 4, b"onMainloop_c\0") => 10,
+            (1 | 3 | 5, b"onInjectCode_c\0") => 11,
+            (2 | 3, b"getBrowserShowState\0") => 12,
+            _ => 0,
+        };
+        let unrelated = [9; 512];
+        assert_eq!(interfaces(&unrelated, lookup), None);
+        for missing_or_ambiguous in [&[1, 9][..], &[2, 9], &[4, 5, 2], &[1, 3], &[2, 3]] {
+            assert_eq!(interfaces(missing_or_ambiguous, lookup), None);
+        }
+        for (loaded, browser) in [(&[9, 2, 1][..], 2), (&[3, 9], 3)] {
+            assert_eq!(
+                interfaces(loaded, lookup),
+                Some(Interfaces {
+                    mainloop: 10,
+                    connect: 11,
+                    browser,
+                    getter: 12,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn image_allocation_failure_is_recoverable() {
+        use std::{os::windows::process::CommandExt, process::Command};
+        const CHILD: &str = "SAMP_TEST_CEF_ADDRESS_SPACE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cef::transport::tests::image_allocation_failure_is_recoverable",
+                ])
+                .env(CHILD, "1")
+                .creation_flags(0x08000000)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        // Reserve address ranges without committing RAM, only in this x86
+        // child. Reproduce the failed allocation from the release dump.
+        let mut ranges = [0; 64];
+        unsafe {
+            for range in &mut ranges {
+                *range = VirtualAlloc(0, 64 * 1024 * 1024, 0x2000, 0x01);
+                if *range == 0 {
+                    break;
+                }
+            }
+            let failed = image_buffer(89_407_488).is_none();
+            for address in ranges.into_iter().take_while(|&v| v != 0) {
+                assert_ne!(VirtualFree(address, 0, 0x8000), 0);
+            }
+            assert!(failed);
+        }
+        assert_eq!(image_buffer(4096).unwrap(), [0; 4096]);
+    }
+
     #[test]
     fn context_across_different_page_protections() {
         unsafe {

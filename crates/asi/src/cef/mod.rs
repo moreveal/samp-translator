@@ -42,11 +42,41 @@ static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(|| {
         pending: VecDeque::new(),
     })
 });
-pub(crate) fn start() {
-    unsafe {
-        transport::start();
-        in_process::start();
-    }
+pub(crate) fn start(root: &std::path::Path) {
+    use std::io::Write;
+    use windows_sys::Win32::System::{
+        ProcessStatus::K32EnumProcessModules, Threading::GetCurrentProcess,
+    };
+    let log = root.join("startup.log");
+    let _ = std::thread::Builder::new().spawn(move || {
+        // Share one startup snapshot. Browser instances may appear later
+        // inside a supported host, but an absent host needs no polling.
+        std::thread::sleep(Duration::from_secs(1));
+        let mut modules = [0usize; 512];
+        let capacity = std::mem::size_of_val(&modules) as u32;
+        let mut bytes = 0;
+        let ok = unsafe {
+            K32EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr().cast(), capacity, &mut bytes)
+        };
+        let mut log = std::fs::OpenOptions::new().append(true).open(log).ok();
+        if ok == 0 || bytes > capacity {
+            if let Some(file) = log.as_mut() {
+                let _ = writeln!(file, "CEF unavailable: incomplete module list");
+            }
+            return;
+        }
+        let loaded = &modules[..bytes as usize / size_of::<usize>()];
+        let external = unsafe { transport::install(loaded) };
+        let internal = unsafe { in_process::install(loaded) };
+        if let Some(mut file) = log {
+            let _ = writeln!(file, "CEF external: {}. In-process: {}.",
+                external.err().unwrap_or("active"),
+                if internal { "active" } else { "no compatible API" });
+        }
+        if internal {
+            unsafe { in_process::run() };
+        }
+    });
 }
 pub(crate) fn configure(enabled: bool) {
     let epoch = crate::surfaces::cef_epoch();
@@ -290,6 +320,19 @@ pub(crate) fn tick(service: Option<&mut Service>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_cef_host_leaves_both_transports_inactive() {
+        let host = unsafe {
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null())
+        };
+        assert!(!host.is_null());
+        let modules = [host as usize];
+        unsafe {
+            assert!(transport::install(&modules).is_err());
+            assert!(!in_process::install(&modules));
+        }
+    }
+
     #[test]
     fn bootstrap_commands_stay_small_after_configuration() {
         let config=json!({"enabled":true,"epoch":u32::MAX,"external":false,"bridge":"samp-translator-4294967295"}).to_string();

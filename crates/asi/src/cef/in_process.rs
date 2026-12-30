@@ -10,24 +10,8 @@ use std::{
 };
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn K32EnumProcessModules(
-        process: isize,
-        modules: *mut usize,
-        size: u32,
-        needed: *mut u32,
-    ) -> i32;
-    fn GetCurrentProcess() -> isize;
     fn GetProcAddress(module: usize, name: *const u8) -> usize;
     fn GetCurrentProcessId() -> u32;
-    fn CreateThread(
-        a: usize,
-        b: usize,
-        f: unsafe extern "system" fn(usize) -> u32,
-        d: usize,
-        e: u32,
-        id: usize,
-    ) -> usize;
-    fn CloseHandle(h: usize) -> i32;
 }
 #[repr(C)]
 struct Base {
@@ -331,83 +315,63 @@ unsafe extern "stdcall" fn poll(_: usize) {
         QUEUED.store(false, Ordering::Release);
     }
 }
-unsafe extern "system" fn worker(_: usize) -> u32 {
+pub(super) unsafe fn install(loaded: &[usize]) -> bool {
     unsafe {
+        for &module in loaded {
+            let lookup = GetProcAddress(
+                module,
+                b"cef_browser_host_get_browser_by_identifier\0".as_ptr(),
+            );
+            let post = GetProcAddress(module, b"cef_post_task\0".as_ptr());
+            let version = GetProcAddress(module, b"cef_api_version\0".as_ptr());
+            let hash = GetProcAddress(module, b"cef_api_hash\0".as_ptr());
+            if [lookup, post, version, hash].contains(&0) {
+                continue;
+            }
+            let version = mem::transmute::<usize, unsafe extern "C" fn() -> i32>(version)();
+            if version <= 0 {
+                continue;
+            }
+            let hash = mem::transmute::<usize, unsafe extern "C" fn(i32, i32) -> *const i8>(hash)(
+                version, 0,
+            );
+            if hash.is_null() {
+                continue;
+            }
+            // These are CEF interface hashes for the actual callback layout used here.
+            // Unknown layouts leave the independent external transport available.
+            if !matches!(
+                CStr::from_ptr(hash).to_bytes(),
+                b"a77810510fbf0ff5ee9768cf572941a9311c316c"
+                    | b"31f010dcb8bbd8be436e337ba8e440216940ee17"
+                    | b"c63591fb321ac707f8710f296a8ae1ec05a575db"
+            ) {
+                continue;
+            }
+            return API
+                .set(Api {
+                    lookup: mem::transmute(lookup),
+                    post: mem::transmute(post),
+                    bridge: format!("samp-translator-{}", GetCurrentProcessId()),
+                })
+                .is_ok();
+        }
+        false
+    }
+}
+
+pub(super) unsafe fn run() {
+    unsafe {
+        let Some(api) = API.get() else { return };
         let task = Box::into_raw(Box::new(Task {
             base: base(mem::size_of::<Task>()),
             execute: poll,
         }));
         loop {
             std::thread::sleep(Duration::from_millis(100));
-            if API.get().is_none() {
-                std::thread::sleep(Duration::from_millis(900));
-                let mut modules = [0usize; 512];
-                let mut bytes = 0;
-                if K32EnumProcessModules(
-                    GetCurrentProcess(),
-                    modules.as_mut_ptr(),
-                    mem::size_of_val(&modules) as u32,
-                    &mut bytes,
-                ) == 0
-                {
-                    continue;
-                }
-                for module in modules.into_iter().take((bytes as usize / 4).min(512)) {
-                    let lookup = GetProcAddress(
-                        module,
-                        b"cef_browser_host_get_browser_by_identifier\0".as_ptr(),
-                    );
-                    let post = GetProcAddress(module, b"cef_post_task\0".as_ptr());
-                    let version = GetProcAddress(module, b"cef_api_version\0".as_ptr());
-                    let hash = GetProcAddress(module, b"cef_api_hash\0".as_ptr());
-                    if [lookup, post, version, hash].contains(&0) {
-                        continue;
-                    }
-                    let version = mem::transmute::<usize, unsafe extern "C" fn() -> i32>(version)();
-                    if version <= 0 {
-                        continue;
-                    }
-                    let hash = mem::transmute::<usize, unsafe extern "C" fn(i32, i32) -> *const i8>(
-                        hash,
-                    )(version, 0);
-                    if hash.is_null() {
-                        continue;
-                    }
-                    // These are CEF interface hashes for the actual callback layout used here.
-                    // Unknown layouts leave the independent external transport available.
-                    if !matches!(
-                        CStr::from_ptr(hash).to_bytes(),
-                        b"a77810510fbf0ff5ee9768cf572941a9311c316c"
-                            | b"31f010dcb8bbd8be436e337ba8e440216940ee17"
-                            | b"c63591fb321ac707f8710f296a8ae1ec05a575db"
-                    ) {
-                        continue;
-                    }
-                    API.set(Api {
-                        lookup: mem::transmute(lookup),
-                        post: mem::transmute(post),
-                        bridge: format!("samp-translator-{}", GetCurrentProcessId()),
-                    })
-                    .ok();
-
-                    break;
-                }
+            if !QUEUED.swap(true, Ordering::AcqRel) && (api.post)(0, task) == 0 {
+                QUEUED.store(false, Ordering::Release);
             }
-            if let Some(api) = API.get() {
-                if !QUEUED.swap(true, Ordering::AcqRel) {
-                    if (api.post)(0, task) == 0 {
-                        QUEUED.store(false, Ordering::Release);
-                    }
-                }
-            }
-        }
-    }
-}
-pub(super) unsafe fn start() {
-    unsafe {
-        let thread = CreateThread(0, 0, worker, 0, 0, 0);
-        if thread != 0 {
-            CloseHandle(thread);
         }
     }
 }

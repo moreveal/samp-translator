@@ -137,7 +137,7 @@ fn run() -> Option<()> {
                     );
                     return None;
                 }
-                cef::start();
+                cef::start(&root);
                 return native::session(source, root, null_mut(), None);
             }
             std::thread::sleep(Duration::from_millis(200));
