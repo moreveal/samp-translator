@@ -101,7 +101,7 @@ class Session {
   constructor(key, pairs) {
     this.key = key;
     this.pairs = pairs;
-    this.total = packSize(pairs);
+    this.total = registry.runtimeBytes + packSize(pairs);
     this.worker.onmessage = ({ data: { id, result, error } }) => {
       const call = this.pending.get(id);
       if (!call) return;
@@ -135,7 +135,7 @@ class Session {
     this.controller.signal.throwIfAborted();
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
-      // Initialization downloads the WASM runtime alongside the first pack.
+      // Initialization includes downloading and compiling the WASM runtime.
       const timeout = name === 'initialize' ? 120_000 : 60_000;
       const timer = setTimeout(() => this.stop(new Error('Translation timed out')), timeout);
       this.pending.set(id, { resolve, reject, timer });
@@ -149,10 +149,15 @@ class Session {
       for (const listener of this.listeners) listener(this.progress());
     };
     const read = file => unpack(file, this.controller.signal, report);
-    const initialized = this.call('initialize', [{}]);
+    // A large model can block the worker's WASM request long enough to time
+    // out initialization and discard the whole download on a slow connection.
+    await this.call('initialize', [{}]);
+    this.runtimeReady = true;
+    report(registry.runtimeBytes);
     for (const pair of this.pairs) {
       const pack = packFor(pair);
-      const [model, vocab] = await Promise.all([read(pack.model), read(pack.vocab), initialized]);
+      const vocab = await read(pack.vocab);
+      const model = await read(pack.model);
       // Firefox 3.x ships a shared vocabulary and no lexical shortlist.
       const data = { model, vocabs: [vocab], shortlist: new ArrayBuffer(0) };
       await this.call('loadTranslationModel', [pair, data], [model, vocab]);
@@ -161,7 +166,8 @@ class Session {
   }
 
   progress() {
-    return { phase: this.initialized ? 'translating' : 'loading', loaded: this.loaded, total: this.total };
+    const phase = this.initialized ? 'translating' : 'loading';
+    return { phase, starting: !this.runtimeReady, loaded: this.loaded, total: this.total };
   }
 }
 

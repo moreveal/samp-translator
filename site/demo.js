@@ -130,9 +130,9 @@ function update(delay = 280) {
     try {
       const translation = await translate(text, player, server, {
         signal,
-        onProgress({ phase, total, loaded }) {
+        onProgress({ phase, starting, total, loaded }) {
           const pct = Math.floor(100 * loaded / (total || 1));
-          const label = phase === 'loading' ? t.loading + ' ' + pct + '%' : t.translating;
+          const label = starting ? t.starting : phase === 'loading' ? t.loading + ' ' + pct + '%' : t.translating;
           progress.style.width = pct + '%';
           show(phase, pending ? t.pending + ' ' + label : label);
         },
