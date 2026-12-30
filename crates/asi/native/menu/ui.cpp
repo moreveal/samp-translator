@@ -1253,10 +1253,11 @@ void lostUi() {
     compactScripts = 0;
     if (ctx && device) {
         ImGui::SetCurrentContext(ctx);
-        ImGui_ImplDX9_InvalidateDeviceObjects();
+        invalidateUiObjects();
     }
 }
-bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, bool demo, int check) {
+bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, bool demo, int check,
+              bool failFontLock) {
     using namespace ImGui;
     if (!demo && d && f.mode && (f.flags & 8) && !(f.flags & 16)) {
         D3DMATRIX view{}, projection{};
@@ -1332,7 +1333,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         if (ctx && rebuild && ctx->IO.Fonts->IsBuilt()) {
             SetCurrentContext(ctx);
             if (device)
-                ImGui_ImplDX9_InvalidateDeviceObjects();
+                invalidateUiObjects();
             ctx->IO.Fonts->Clear();
             loadedGlyphs = {};
         }
@@ -1369,7 +1370,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     auto &io = GetIO();
     if (rebuild || !io.Fonts->IsBuilt()) {
         if (device)
-            ImGui_ImplDX9_InvalidateDeviceObjects();
+            invalidateUiObjects();
         if (!fonts(d, *io.Fonts, glyphs)) {
             io.Fonts->Clear();
             return skipUi();
@@ -1386,7 +1387,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         }
         device = d;
     }
-    if (!uploadFonts(*io.Fonts, scripts))
+    if (!uploadFonts(*io.Fonts, scripts, demo && failFontLock))
         return skipUi();
     // A very small viewport scales the entire settings canvas and its hit targets together.
     // A short Connections panel still shares the canvas with all five switch rows.

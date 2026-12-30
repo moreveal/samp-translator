@@ -1,6 +1,5 @@
 #include "../editor/input.h"
 #include "imgui.h"
-#include "imgui_impl_dx9.h"
 #include <cstdio>
 
 bool previewLateFrame();
@@ -140,15 +139,6 @@ static HRESULT resetPreview(IDirect3DDevice9 *d, HWND window) {
     return d->Reset(&params);
 }
 
-// Reproduce the DX9 backend state after CreateTexture succeeds but LockRect
-// fails. The backend owns a texture while ImGui has no usable texture ID.
-static bool partialFontUpload() {
-    if (ImGui::GetIO().Fonts->TexID || !ImGui_ImplDX9_CreateDeviceObjects())
-        return false;
-    ImGui::GetIO().Fonts->SetTexID(nullptr);
-    return true;
-}
-
 static bool validAtlas() {
     auto &atlas = *ImGui::GetIO().Fonts;
     if (!atlas.TexID || !atlas.TexPixelsAlpha8 || atlas.TexPixelsRGBA32)
@@ -159,6 +149,28 @@ static bool validAtlas() {
     ImVec2 offset, size, border[2], fill[2];
     return atlas.GetMouseCursorTexData(ImGuiMouseCursor_Arrow, &offset, &size, border, fill);
 }
+
+// A post-upload check alone misses a temporary RGBA allocation freed in
+// the same frame. Measure ImGui allocations during recovery, without
+// injecting a null pointer into the third-party allocator.
+struct FontResetProbe {
+    ImGuiMemAllocFunc allocate;
+    ImGuiMemFreeFunc release;
+    void *user;
+    size_t largest = 0;
+    FontResetProbe() {
+        ImGui::GetAllocatorFunctions(&allocate, &release, &user);
+        ImGui::SetAllocatorFunctions([](size_t size, void *data) {
+            auto &probe = *static_cast<FontResetProbe *>(data);
+            probe.largest = std::max(probe.largest, size);
+            return probe.allocate(size, probe.user);
+        }, [](void *ptr, void *data) {
+            auto &probe = *static_cast<FontResetProbe *>(data);
+            probe.release(ptr, probe.user);
+        }, this);
+    }
+    ~FontResetProbe() { ImGui::SetAllocatorFunctions(allocate, release, user); }
+};
 
 namespace {
 #include "routes.h"
@@ -173,10 +185,10 @@ int previewRoute(const char *from, const char *to) {
 static int checkUiFonts(IDirect3DDevice9 *d, HWND window, Frame frame, const wchar_t *image) {
     Hit row{{44, 44, 250, 64}, 0};
     auto &item = frame.entries[0];
-    auto draw = [&] {
+    auto draw = [&](bool failFontLock = false) {
         if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)) || FAILED(d->BeginScene()))
             return false;
-        renderUi(d, frame, &row, false, true, 58);
+        renderUi(d, frame, &row, false, true, 58, failFontLock);
         return SUCCEEDED(d->EndScene()) && previewLateFrame() == (hint.state == 0) && validAtlas();
     };
     auto has = [](ImWchar c) { return ImGui::GetIO().Fonts->Fonts[0]->FindGlyphNoFallback(c) != nullptr; };
@@ -187,6 +199,15 @@ static int checkUiFonts(IDirect3DDevice9 *d, HWND window, Frame frame, const wch
     const auto &atlas = *ImGui::GetIO().Fonts;
     if (atlas.TexWidth * atlas.TexHeight > 1024 * 512)
         return -__LINE__;
+    const auto *mask = atlas.TexPixelsAlpha8;
+    for (int cycle = 0; cycle < 4; ++cycle) {
+        if (FAILED(resetPreview(d, window)) || atlas.TexID)
+            return -__LINE__;
+        FontResetProbe probe;
+        if (!draw() || atlas.TexPixelsAlpha8 != mask ||
+            probe.largest >= size_t(atlas.TexWidth) * atlas.TexHeight * 4)
+            return -__LINE__;
+    }
     item.original = "Č Ж שלום سلام 中 한";
     item.source = {{0xffff00, item.original}};
     if (!draw() || !has(L'Č') || !has(L'ש') || !has(L'س') || !has(L'中') || has(L'文'))
@@ -197,9 +218,9 @@ static int checkUiFonts(IDirect3DDevice9 *d, HWND window, Frame frame, const wch
 
     // Exercise both route directions and a failed upload of a large atlas.
     frame.mode = previewRoute("EN", "ZH");
-    if (!frame.mode || !draw() || !has(L'文') || FAILED(resetPreview(d, window)) || !partialFontUpload())
+    if (!frame.mode || !draw() || !has(L'文') || FAILED(resetPreview(d, window)))
         return -__LINE__;
-    if (draw() || previewLateFrame() || ImGui::GetIO().Fonts->TexID)
+    if (draw(true) || previewLateFrame() || ImGui::GetIO().Fonts->TexID)
         return -__LINE__;
     if (!draw() || !has(L'中') || has(L'文'))
         return -__LINE__;
@@ -287,8 +308,6 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
             if (FAILED(reset))
                 return reset;
         }
-        if (partialUpload && !partialFontUpload())
-            return -__LINE__;
         if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)))
             return check ? -__LINE__ : 1;
         if (FAILED(d->BeginScene()))
@@ -316,7 +335,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
                        (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState('T') & 0x8000);
         result =
             renderUi(d, *f, hovered.slot<100 ? &hovered : nullptr, (check == 2 && pass == 0) || (!check && (first || (pressed && !down))),
-                     true, check);
+                     true, check, partialUpload);
         down = pressed;
         if(check==1){
             D3DRECT input{44,110,730,139};

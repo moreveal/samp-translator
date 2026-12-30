@@ -207,19 +207,49 @@ unsigned selectedScripts(int mode, int menuLocale) {
     return scripts;
 }
 
-bool uploadFonts(ImFontAtlas &atlas, unsigned scripts) {
-    ImGui_ImplDX9_NewFrame();
-    // DX9 expands the mask for upload. Keep only the single-channel copy.
-    if (atlas.TexPixelsAlpha8 && atlas.TexPixelsRGBA32) {
-        IM_FREE(atlas.TexPixelsRGBA32);
-        atlas.TexPixelsRGBA32 = nullptr;
+// The pinned DX9 backend's NewFrame only creates its font texture. Own
+// that texture here so a reset never needs a second full-size CPU image.
+// The backend still owns its vertex/index buffers and renders ImDrawCmds.
+void invalidateUiObjects() {
+    auto &atlas = *ImGui::GetIO().Fonts;
+    if (auto *texture = static_cast<IDirect3DTexture9 *>(atlas.TexID)) {
+        atlas.SetTexID(nullptr);
+        texture->Release();
     }
+    ImGui_ImplDX9_InvalidateDeviceObjects();
+}
+
+bool uploadFonts(ImFontAtlas &atlas, unsigned scripts, bool failLock) {
     if (atlas.TexID)
         return true;
 
-    // A failed LockRect leaves a non-null backend texture, preventing
-    // automatic retries. Never queue an untextured draw for EndScene.
-    ImGui_ImplDX9_InvalidateDeviceObjects();
+    const int width = atlas.TexWidth, height = atlas.TexHeight;
+    IDirect3DTexture9 *texture = nullptr;
+    if (atlas.TexPixelsAlpha8 && width > 0 && height > 0 &&
+        SUCCEEDED(device->CreateTexture(width, height, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8,
+                                        D3DPOOL_DEFAULT, &texture, nullptr)) && texture) {
+        D3DLOCKED_RECT locked{};
+        if (!failLock && SUCCEEDED(texture->LockRect(0, &locked, nullptr, 0))) {
+            const bool writable = locked.pBits && locked.Pitch >= width * 4;
+            if (writable) {
+                // Every glyph is white with eight bits of coverage. Keep
+                // that exact coverage and respect driver padding per row.
+                const auto *mask = atlas.TexPixelsAlpha8;
+                for (int y = 0; y < height; ++y) {
+                    auto *row = reinterpret_cast<DWORD *>(static_cast<BYTE *>(locked.pBits) +
+                                                          size_t(y) * locked.Pitch);
+                    for (int x = 0; x < width; ++x)
+                        row[x] = 0x00ffffffu | (DWORD(*mask++) << 24);
+                }
+            }
+            if (SUCCEEDED(texture->UnlockRect(0)) && writable) {
+                atlas.SetTexID(texture);
+                return true;
+            }
+        }
+        texture->Release();
+    }
+    // Never queue an untextured draw for EndScene.
     ui_font_upload_failed();
     if (scripts & (Korean | Chinese))
         compactScripts = scripts;
