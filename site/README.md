@@ -14,6 +14,10 @@ The root uses the browser locale with an English fallback. Existing links such a
 
 Each HTML file includes the translated copy, title, description, social preview and links to all language versions. The root serves as the `x-default` entry, with the English file as its static canonical. The [sitemap](https://moreveal.github.io/samp-translator/sitemap.xml) lists the five canonical pages. Keeping them beside the root file lets every language share the same model cache and media.
 
+Every page includes `SoftwareApplication` JSON-LD in its initial HTML. Changing languages updates the description, language and canonical URL in the structured data. The local preview reads [release.json](release.json). Each deployment refreshes that snapshot from the latest published GitHub release. The version comes from the tag and the modification date comes from the ZIP asset's last update in UTC. If the ZIP is missing, the build stops and the previous site stays live. After replacing a release asset, rerun the Pages workflow to refresh the public metadata.
+
+The [domain robots.txt](https://moreveal.github.io/robots.txt) allows OAI-SearchBot and lists the project sitemap. Maintain it in [moreveal.github.io](https://github.com/moreveal/moreveal.github.io/blob/main/robots.txt), which serves the domain root.
+
 ## Static build
 
 - The only site source directory is `site/`. No package install, API key or application server is needed. The first build needs internet access to obtain the pinned browsermt worker and any missing Firefox files. Subsequent builds reuse hash-checked files in `target/site-engine/cache/`.
@@ -48,3 +52,4 @@ Before sharing a build, check these behaviors under the project subpath.
 5. Verify the release asset name, file size, model notices and client status against the project README.
 6. Open each language URL with JavaScript disabled and verify its text, canonical URL, alternate links and download. With JavaScript enabled, switch languages during a draft, check the address and metadata, then reload the selected URL in a browser with a different locale.
 7. Open all three previews at full size and switch between the comparison tabs. Block a settings screenshot, confirm the retry button appears, unblock it and retry without reloading the page.
+8. Parse the JSON-LD on the entry page and each language page with JavaScript disabled. Compare the download link and date with the published ZIP. Switch languages with JavaScript enabled and check that the description and URL agree with the page metadata.

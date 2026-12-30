@@ -37,6 +37,15 @@ jobs:
         with:
           path: target/site-engine/cache
           key: pages-assets-${{ hashFiles('crates/worker/models.txt', 'site/engine/prepare.mjs') }}
+      - name: Read the latest published ZIP metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '
+            .tag_name as $tag | .assets[]
+            | select(.name == "SAMPTranslator.zip" and .state == "uploaded")
+            | {version: $tag[1:], dateModified: .updated_at[0:10], downloadUrl: .browser_download_url}
+          ' > site/release.json
       - name: Build static site
         run: node site/build.mjs
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

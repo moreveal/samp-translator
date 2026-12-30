@@ -15,6 +15,11 @@ function pageLanguage() {
 function localize(language) {
   const lang = Object.hasOwn(strings, language) ? language : 'en';
   const t = strings[lang];
+  const software = $('software');
+  if (software && document.documentElement.lang !== lang) {
+    const data = JSON.parse(software.textContent);
+    software.textContent = JSON.stringify({ ...data, inLanguage: lang, url: t.url, description: t.tagline });
+  }
   document.documentElement.lang = lang;
   document.title = t.title;
   document.querySelector('meta[name=description]').content = t.tagline;

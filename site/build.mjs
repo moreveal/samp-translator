@@ -17,6 +17,14 @@ const origin = 'https://moreveal.github.io' + base;
 const repo = 'https://github.com/moreveal/samp-translator/blob/main/';
 const read = file => readFile(join(here, file), 'utf8');
 
+// Pages refreshes this preview snapshot from the published ZIP before building.
+const release = JSON.parse(await read('release.json'));
+if (!/^\d+\.\d+\.\d+$/.test(release.version)
+    || !/^\d{4}-\d{2}-\d{2}$/.test(release.dateModified)
+    || release.downloadUrl !== `https://github.com/moreveal/samp-translator/releases/download/v${release.version}/SAMPTranslator.zip`) {
+  throw new Error('Invalid SAMPTranslator.zip release metadata');
+}
+
 await mkdir(out, { recursive: true });
 const icons = (await read('icons.svg')).replaceAll('<symbol id="', '<symbol id="icon-');
 const template = await read('index.html');
@@ -87,6 +95,22 @@ const shell = template.replace('{{icons}}', icons)
 
 function page(lang) {
   const values = { ...locales[lang], lang, revision, code: lang.toUpperCase(), image: origin + 'assets/chat.webp' };
+  const software = {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    '@id': origin + '#software',
+    name: 'SAMP Translator',
+    softwareVersion: release.version,
+    operatingSystem: 'Windows',
+    applicationCategory: 'UtilitiesApplication',
+    inLanguage: lang,
+    url: values.url,
+    description: values.tagline,
+    image: values.image,
+    dateModified: release.dateModified,
+    downloadUrl: release.downloadUrl,
+    isAccessibleForFree: true,
+  };
   function value(key) {
     if (!Object.hasOwn(values, key) || !values[key]) throw new Error('Missing string ' + lang + '.' + key);
     return values[key].replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
@@ -100,7 +124,8 @@ function page(lang) {
     ).join('\n            '))
     .replaceAll(/{{meta:(\w+)}}/g, (_, key) => value(key))
     .replaceAll(/{{(\w+)}}/g, (_, key) => `<span data-t="${key}">${value(key)}</span>`)
-    .replaceAll(/data-label="(\w+)"/g, (attr, key) => `${attr} aria-label="${value(key)}"`);
+    .replaceAll(/data-label="(\w+)"/g, (attr, key) => `${attr} aria-label="${value(key)}"`)
+    .replace('{{json:software}}', () => JSON.stringify(software).replaceAll('<', '\\u003c'));
   if (html.includes('{{')) throw new Error('Unresolved placeholder in ' + lang);
   return html;
 }
