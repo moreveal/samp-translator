@@ -63,6 +63,14 @@ The server page controls native input and outgoing wire bytes. The stock chat ca
 
 The main D135A5CD atlas omits Latin Extended-A. Its two embedded fonts contain Šš and Žž but lack Čč, Ćć and Đđ. Requesting a wider range alone can recover Š, while Č still requires glyph data. The translator's own menu atlas is independent.
 
+### Overlay fonts and DX9 recovery
+
+The [overlay atlas](../crates/asi/native/menu/fonts.inl) serves settings, drafts and originals on hover. It includes the selected language pair, menu script, shared Latin text, punctuation and icons. The larger title face needs only the product name. Mixed text can add another script for the current draw. Outside a Chinese or Korean route, only the Chinese and Korean characters in the visible text and menu are requested. A change in coverage replaces the atlas. Keeping full coverage on an active East Asian route avoids rebuilding it as each new draft arrives.
+
+Keep the alpha mask for device resets. Release the font files after rasterization and the four-channel copy after upload. The pinned ImGui version needs its packed rectangles to draw the software cursor, so clearing all input data would break cursor recovery. Recheck this ownership policy and DX9 texture creation when updating ImGui.
+
+Skip the overlay while the device is lost. A failed texture lock can leave the renderer holding a texture without publishing an ImGui texture ID. Invalidate that partial upload before the next frame, including when the original would normally draw at EndScene. A failed full Chinese or Korean upload switches to visible glyphs until the selected scripts change or the device resets. This trades extra work on changing text for a smaller texture.
+
 ### Replacement chat fonts
 
 The [font adapter](../crates/asi/native/display/room_fonts.inl) expands text and outline ranges for both the built-in and the selected custom face. The host still controls font selection, merge order, texture invalidation and upload. An already built atlas can be refreshed without depending on plugin load order.

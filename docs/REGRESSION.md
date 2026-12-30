@@ -86,6 +86,10 @@ Use a private R3-1 session. Keep a chat row visible outside the panel. Enable or
 
 The hidden DX9 run saves languages.bmp, your-language.bmp, menu-original.bmp and menu-draft.bmp in target/preview/SAMPTranslator. It simulates messages and checks the actual scroll offset. Physical wheel delivery in a game remains a separate check. For diagnosis inspect startup.log for the first wheel, scroll, draft and original alongside settings events. These markers contain no message text.
 
+DX9 case 1 renders the original on hover, resets the device and simulates a partial font upload. Expect no tooltip during the failure and readable text on the next frame in `preview.bmp`. Case 2 repeats the reset with settings open. Check that the cursor data and alpha mask survive without retained font files or RGBA pixels. Case 58 checks the English–Russian atlas budget, a mixed original in `mixed-fonts.bmp`, a draft, route changes and recovery from a failed full Chinese upload.
+
+In a private fullscreen session, repeat Alt+Tab several times with an original, settings and a draft visible in turn. Verify text and cursor recovery, then change the language pair and repeat. Record the build hash, display mode and any `UiFontUploadFailed` event from `startup.log`. The fixture simulates the failed upload state and cannot establish the cause of a particular client failure.
+
 ## Outgoing RPC checks
 
 Run the `echo_` tests with `--include-ignored` and an installed ru-en CPU model. All incoming translation paths share up to 32 accepted sends for four seconds. Every new matching message can reuse the same original without extending the deadline. The longest exact match wins, with the most recent send breaking ties. Keep the protected span with its observation across redraws and model retries. Check that the CPU receives only the surrounding prose and that hover still shows the server bytes. Protected results stay out of shared text caches.

@@ -1,4 +1,6 @@
 #include "../editor/input.h"
+#include "imgui.h"
+#include "imgui_impl_dx9.h"
 #include <cstdio>
 
 bool previewLateFrame();
@@ -138,6 +140,85 @@ static HRESULT resetPreview(IDirect3DDevice9 *d, HWND window) {
     return d->Reset(&params);
 }
 
+// Reproduce the DX9 backend state after CreateTexture succeeds but LockRect
+// fails. The backend owns a texture while ImGui has no usable texture ID.
+static bool partialFontUpload() {
+    if (ImGui::GetIO().Fonts->TexID || !ImGui_ImplDX9_CreateDeviceObjects())
+        return false;
+    ImGui::GetIO().Fonts->SetTexID(nullptr);
+    return true;
+}
+
+static bool validAtlas() {
+    auto &atlas = *ImGui::GetIO().Fonts;
+    if (!atlas.TexID || !atlas.TexPixelsAlpha8 || atlas.TexPixelsRGBA32)
+        return false;
+    for (const auto &input : atlas.ConfigData)
+        if (input.FontData || input.FontDataSize)
+            return false;
+    ImVec2 offset, size, border[2], fill[2];
+    return atlas.GetMouseCursorTexData(ImGuiMouseCursor_Arrow, &offset, &size, border, fill);
+}
+
+namespace {
+#include "routes.h"
+int previewRoute(const char *from, const char *to) {
+    for (int i = 1; i < IM_ARRAYSIZE(routes); ++i)
+        if (!strcmp(codes[routes[i].src], from) && !strcmp(codes[routes[i].dst], to))
+            return i;
+    return 0;
+}
+}
+
+static int checkUiFonts(IDirect3DDevice9 *d, HWND window, Frame frame, const wchar_t *image) {
+    Hit row{{44, 44, 250, 64}, 0};
+    auto &item = frame.entries[0];
+    auto draw = [&] {
+        if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)) || FAILED(d->BeginScene()))
+            return false;
+        renderUi(d, frame, &row, false, true, 58);
+        return SUCCEEDED(d->EndScene()) && previewLateFrame() == (hint.state == 0) && validAtlas();
+    };
+    auto has = [](ImWchar c) { return ImGui::GetIO().Fonts->Fonts[0]->FindGlyphNoFallback(c) != nullptr; };
+    item.original = "Hello";
+    item.source = {{0xffffff, item.original}};
+    if (!draw() || has(L'한') || has(L'中') || has(L'ש') || has(L'س') || !has(L'Ж'))
+        return -__LINE__;
+    const auto &atlas = *ImGui::GetIO().Fonts;
+    if (atlas.TexWidth * atlas.TexHeight > 1024 * 512)
+        return -__LINE__;
+    item.original = "Č Ж שלום سلام 中 한";
+    item.source = {{0xffff00, item.original}};
+    if (!draw() || !has(L'Č') || !has(L'ש') || !has(L'س') || !has(L'中') || has(L'文'))
+        return -__LINE__;
+    const bool korean = has(L'한');
+    if (has(L'국') || !capture(d, image))
+        return -__LINE__;
+
+    // Exercise both route directions and a failed upload of a large atlas.
+    frame.mode = previewRoute("EN", "ZH");
+    if (!frame.mode || !draw() || !has(L'文') || FAILED(resetPreview(d, window)) || !partialFontUpload())
+        return -__LINE__;
+    if (draw() || previewLateFrame() || ImGui::GetIO().Fonts->TexID)
+        return -__LINE__;
+    if (!draw() || !has(L'中') || has(L'文'))
+        return -__LINE__;
+    frame.mode = previewRoute("KO", "EN");
+    if (!frame.mode || !draw() || (korean && !has(L'국')))
+        return -__LINE__;
+    frame.mode = previewRoute("EN", "RU");
+    item.original = "Hello";
+    item.source = {{0xffffff, item.original}};
+    hint = {"文 한", 2, 41, 169, 424, GetTickCount64() - 380};
+    const bool draft = draw() && has(L'文') && !has(L'中') && (!korean || has(L'한'));
+    hint = {};
+    if (!draft)
+        return -__LINE__;
+    if (!frame.mode || !draw() || has(L'한') || has(L'中') || has(L'ש') || has(L'س'))
+        return -__LINE__;
+    return 1;
+}
+
 extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     if (check == 50) {
         int result = 0;
@@ -165,6 +246,15 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     auto f = current();
     if (!f)
         return check ? -__LINE__ : 0;
+    if (check == 58)
+        return checkUiFonts(d, window, *f, image);
+    if (check == 11 || check == 13) {
+        auto sample = std::make_shared<Frame>(*f);
+        sample->mode = previewRoute("EN", check == 11 ? "SR" : "ZH");
+        if (!sample->mode)
+            return -__LINE__;
+        f = sample;
+    }
     if (check == 55) {
         if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)) ||
             FAILED(d->BeginScene()))
@@ -187,11 +277,14 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     const int passes = check == 54 ? 22 : check == 40 ? 40 : check == 41 ? 24 : check == 46 ? 21 :
                        (tip || check == 53) ? 9 : menuInput ? 14 : check ? 3 : 1;
     for (int pass = 0; pass < passes; ++pass) {
-        if (check == 2 && pass > 0) {
+        const bool partialUpload = check == 1 && pass == 1;
+        if ((check == 2 && pass > 0) || partialUpload) {
             const HRESULT reset = resetPreview(d, window);
             if (FAILED(reset))
                 return reset;
         }
+        if (partialUpload && !partialFontUpload())
+            return -__LINE__;
         if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)))
             return check ? -__LINE__ : 1;
         if (FAILED(d->BeginScene()))
@@ -234,7 +327,10 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
                 return -5300 - pass;
             }
         }
-        if(check==1 && !previewLateFrame()) return -__LINE__;
+        if (check == 1 && previewLateFrame() == partialUpload)
+            return -__LINE__;
+        if ((check == 1 || check == 2) && !partialUpload && !validAtlas())
+            return -__LINE__;
     }
     if (check == 4 && (!result || !testEditClick(window)))
         return check ? -__LINE__ : 0;

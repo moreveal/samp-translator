@@ -7,6 +7,7 @@
 
 extern "C" bool st_end_scene(void *,void *,void **);
 extern "C" void chat_event(unsigned);
+extern "C" void ui_font_upload_failed();
 namespace {
 
 Snapshot latest;
@@ -124,85 +125,7 @@ int route() {
             return i;
     return 0;
 }
-ImFont *heading = nullptr;
-#include "menu_han.h"
-enum class HanAtlas { None, Menu, Full };
-
-bool buildFonts(ImGuiIO &io, const std::string &dir, const char *hanFile, HanAtlas han) {
-    io.Fonts->Clear();
-    io.Fonts->TexDesiredWidth = han == HanAtlas::Full ? 4096 : 0;
-    static const ImWchar latin[] = {0x20, 0x24f, 0x400, 0x52f, 0x2000, 0x206f, 0x2190, 0x2193, 0};
-    static const ImWchar hangul[] = {0x1100, 0x11ff, 0x3130, 0x318f, 0xac00, 0xd7a3, 0};
-    ImFontConfig cfg;
-    cfg.OversampleH = 3;
-    cfg.OversampleV = 2;
-    cfg.RasterizerMultiply = 1.13f;
-    auto file = dir + "seguisb.ttf";
-    if (GetFileAttributesA(file.c_str()) == INVALID_FILE_ATTRIBUTES)
-        file = dir + "arialbd.ttf";
-    if (!io.Fonts->AddFontFromFileTTF(file.c_str(), 17.5f, &cfg, latin))
-        io.Fonts->AddFontDefault();
-    auto titleFile = file;
-    // Use Windows Settings and Refresh glyphs without bundling a font.
-    static const ImWchar refresh[] = {0xe713, 0xe713, 0xe72c, 0xe72c, 0xe890, 0xe890, 0xed1a, 0xed1a, 0};
-    for (auto icons : {"SegoeIcons.ttf", "segmdl2.ttf"}) {
-        file = dir + icons;
-        ImFontConfig icon;
-        icon.MergeMode = true;
-        if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES &&
-            io.Fonts->AddFontFromFileTTF(file.c_str(), 16, &icon, refresh))
-            break;
-    }
-    file = dir + "malgun.ttf";
-    if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        cfg.MergeMode = true;
-        cfg.OversampleH = 1;
-        cfg.OversampleV = 1;
-        io.Fonts->AddFontFromFileTTF(file.c_str(), 16, &cfg, hangul);
-    }
-    cfg.MergeMode = true;
-    cfg.OversampleH = cfg.OversampleV = 1;
-    static const ImWchar rtl[] = {0x590, 0x6ff, 0xfb1d, 0xfdff, 0xfe70, 0xfeff, 0};
-    file = dir + "arial.ttf";
-    if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES)
-        io.Fonts->AddFontFromFileTTF(file.c_str(), 17, &cfg, rtl);
-    if (hanFile && !io.Fonts->AddFontFromFileTTF(
-                       hanFile, 16, &cfg, han == HanAtlas::Full ? io.Fonts->GetGlyphRangesChineseFull() : menuHanRanges))
-        return false;
-    cfg.MergeMode = false;
-    cfg.OversampleH = 3;
-    cfg.OversampleV = 2;
-    heading = io.Fonts->AddFontFromFileTTF(titleFile.c_str(), 21, &cfg, latin);
-    if (!heading)
-        heading = io.Fonts->Fonts[0];
-    return !hanFile || io.Fonts->Build();
-}
-
-bool coversMenuHan(const ImFont &font) {
-    // The generator emits one range per codepoint.
-    for (auto range = menuHanRanges; *range; range += 2)
-        if (!font.FindGlyphNoFallback(*range))
-            return false;
-    return true;
-}
-
-bool fonts(ImGuiIO &io, HanAtlas han, bool allowHanFonts) {
-    char path[MAX_PATH] = {};
-    GetWindowsDirectoryA(path, MAX_PATH);
-    auto dir = std::string(path) + "\\Fonts\\";
-    if (han != HanAtlas::None && allowHanFonts) {
-        for (auto name : {"msyh.ttc", "simsun.ttc", "malgun.ttf"}) {
-            const auto file = dir + name;
-            if (GetFileAttributesA(file.c_str()) == INVALID_FILE_ATTRIBUTES || !buildFonts(io, dir, file.c_str(), han))
-                continue;
-            const bool covered = coversMenuHan(*io.Fonts->Fonts[0]);
-            if (covered || han == HanAtlas::Full)
-                return covered;
-        }
-    }
-    buildFonts(io, dir, nullptr, HanAtlas::None);
-    return false;
-}
+#include "fonts.inl"
 void style() {
     using namespace ImGui;
     auto &s = GetStyle();
@@ -622,7 +545,7 @@ void settings(const Frame &f) {
     // the font's line spacing. The icon and controls center on the pair.
     const auto cap = heading->FindGlyph('M');
     const float titleY = std::round(titleMid - (cap->Y0 + cap->Y1) * .5f);
-    d->AddText(heading, heading->FontSize, {x + 42, titleY}, IM_COL32_WHITE, "SAMP Translator");
+    d->AddText(heading, heading->FontSize, {x + 42, titleY}, IM_COL32_WHITE, productName);
     const auto credit = GetFont()->FindGlyph('b');
     d->AddText({x + 42, std::round(mid + 8 - (credit->Y0 + credit->Y1) * .5f)},
                IM_COL32(183, 162, 217, 255), "by moreveal");
@@ -638,7 +561,7 @@ void settings(const Frame &f) {
         const float left = std::round(first->X0 * scale);
         const float right = std::round(font->CalcTextSizeA(GetFontSize(), FLT_MAX, 0, version).x -
                                        (last->AdvanceX - last->X1) * scale);
-        const float titleWidth = heading->CalcTextSizeA(heading->FontSize, FLT_MAX, 0, "SAMP Translator").x;
+        const float titleWidth = heading->CalcTextSizeA(heading->FontSize, FLT_MAX, 0, productName).x;
         const float badge = std::round(x + 50 + titleWidth);
         constexpr float inset = 6;
         const float end = badge + right - left + 2 * inset;
@@ -1321,6 +1244,7 @@ extern "C" void label_view(const float *, const float *);
 void lostUi() {
     label_view(nullptr, nullptr);
     pendingTip=nullptr;
+    compactScripts = 0;
     if (ctx && device) {
         ImGui::SetCurrentContext(ctx);
         ImGui_ImplDX9_InvalidateDeviceObjects();
@@ -1384,22 +1308,46 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     const bool showReply = !demo && !menu && replyStatus != ReplyStatus::Idle &&
         (replyStatus == ReplyStatus::Translating || GetTickCount64() - replySince <
             (replyStatus == ReplyStatus::Sent ? 1300u : 4500u));
-    if (!demo && !hit && !menu && !hint.state && !showRoom && !showReply)
-        return false;
-    D3DVIEWPORT9 vp{};
-    D3DDEVICE_CREATION_PARAMETERS cp{};
-    if (!d || FAILED(d->GetViewport(&vp)) || FAILED(d->GetCreationParameters(&cp)) || vp.Width < 340 ||
-        vp.Height < 270) {
-        menu = false;
+    const unsigned scripts = selectedScripts(f.mode, check == 49 ? englishLocale : locale);
+    if (scripts != compactScripts || d != device)
+        compactScripts = 0;
+    UiGlyphs glyphs{compactScripts ? scripts & ~(Korean | Chinese) : scripts};
+    if (hint.state) {
+        if (hint.state > 0)
+            glyphs.includeText(hint.text);
+    } else if (hit && hit->slot < f.entries.size())
+        glyphs.includeText(f.entries[hit->slot].original);
+    else if (showRoom)
+        glyphs.includeText(roomHover.item.original);
+    const bool rebuild = !ctx || d != device || !(loadedGlyphs == glyphs);
+    if (!demo && !hit && !menu && !hint.state && !showRoom && !showReply) {
+        // A route can change while the overlay is hidden. Drop unused
+        // scripts now and defer reading the next fonts until needed.
+        if (ctx && rebuild && ctx->IO.Fonts->IsBuilt()) {
+            SetCurrentContext(ctx);
+            if (device)
+                ImGui_ImplDX9_InvalidateDeviceObjects();
+            ctx->IO.Fonts->Clear();
+            loadedGlyphs = {};
+        }
         return false;
     }
-    const auto &active = routes[f.mode];
-    const bool fullHan = check == 13 || !strcmp(codes[active.src], "ZH") || !strcmp(codes[active.dst], "ZH");
-    const auto han = fullHan ? HanAtlas::Full : locale == chineseLocale ? HanAtlas::Menu : HanAtlas::None;
-    const bool allowHanFonts = check != 49;
-    static auto loadedAtlas = HanAtlas::None;
-    static bool loadedWithHanFonts = true;
-    const bool rebuild = !ctx || loadedAtlas != han || loadedWithHanFonts != allowHanFonts;
+    auto skipUi = [] {
+        settingsVisible.store(false);
+        updateWheel(false);
+        return false;
+    };
+    if (!d || d->TestCooperativeLevel() != D3D_OK) {
+        lostUi();
+        return skipUi();
+    }
+    D3DVIEWPORT9 vp{};
+    D3DDEVICE_CREATION_PARAMETERS cp{};
+    if (FAILED(d->GetViewport(&vp)) || FAILED(d->GetCreationParameters(&cp)) || vp.Width < 340 ||
+        vp.Height < 270) {
+        menu = false;
+        return skipUi();
+    }
     if (!ctx) {
         ctx = CreateContext();
         auto &io = GetIO();
@@ -1412,12 +1360,15 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (check && check != previousCheck)
         ClosePopupsOverWindow(nullptr, false);
     previousCheck = check;
-    if (rebuild) {
+    auto &io = GetIO();
+    if (rebuild || !io.Fonts->IsBuilt()) {
         if (device)
             ImGui_ImplDX9_InvalidateDeviceObjects();
-        menuHanAvailable = fonts(GetIO(), han, allowHanFonts);
-        loadedAtlas = han;
-        loadedWithHanFonts = allowHanFonts;
+        if (!fonts(d, *io.Fonts, glyphs)) {
+            io.Fonts->Clear();
+            return skipUi();
+        }
+        loadedGlyphs = std::move(glyphs);
     }
     if (d != device) {
         if (device)
@@ -1425,11 +1376,12 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         if (!ImGui_ImplDX9_Init(d)) {
             device = nullptr;
             menu = false;
-            return false;
+            return skipUi();
         }
         device = d;
     }
-    auto &io = GetIO();
+    if (!uploadFonts(*io.Fonts, scripts))
+        return skipUi();
     // A very small viewport scales the entire settings canvas and its hit targets together.
     // A short Connections panel still shares the canvas with all five switch rows.
     const float menuHeight = panel ? std::max(440.f, onlineHeight() + 12.f) : 440.f;
@@ -1584,7 +1536,6 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (menu && (panel || pathOpen) && listWheel)
         io.AddMouseWheelEvent(0, float(listWheel) / 120.f);
     pathOpen = false;
-    ImGui_ImplDX9_NewFrame();
     // The DX9 renderer has no platform backend to supply frame timing.
     using Clock = std::chrono::steady_clock;
     static auto previousFrame = Clock::now();
@@ -1742,8 +1693,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (check == 16)
         return localeOpened;
     if (switchChinese || restoreChinese) {
-        const bool compact = han == HanAtlas::Menu && io.Fonts->TexDesiredWidth == 0;
-        const bool readable = allowHanFonts
+        const bool compact = !(loadedGlyphs.scripts & Chinese) && io.Fonts->TexDesiredWidth == 0;
+        const bool readable = check != 49
             ? menuHanAvailable && textLocale == chineseLocale && coversMenuHan(*io.Fonts->Fonts[0])
             : !menuHanAvailable && textLocale == englishLocale && strstr(localeHelp(), "Windows");
         return locale == chineseLocale && compact && io.Fonts->TexID && readable;

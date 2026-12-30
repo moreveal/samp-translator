@@ -159,6 +159,11 @@ pub(crate) enum DisplayEvent {
     RoomFontHookUnavailable,
     RoomControlObserved,
     RoomControlDrawn,
+    UiFontUploadFailed,
+}
+#[unsafe(no_mangle)]
+extern "C" fn ui_font_upload_failed() {
+    DisplayEvent::UiFontUploadFailed.record();
 }
 #[unsafe(no_mangle)]
 extern "C" fn room_control_drawn() {
