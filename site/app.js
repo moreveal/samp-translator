@@ -74,9 +74,48 @@ document.addEventListener('keydown', event => {
   }
 });
 
+// Start small preview downloads just ahead of scrolling, including hidden tabs.
+function nearby(element, load) {
+  const observer = new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting) return;
+    observer.disconnect();
+    load();
+  }, { rootMargin: '500px' });
+  observer.observe(element);
+}
+
 const chat = $('chat');
+const poster = new Image();
+const expandPreview = document.querySelector('.expand');
 let visible = false;
 let current = chat;
+function previewStatus() {
+  const image = current === chat ? poster : current;
+  const ready = image.naturalWidth > 0 || (current === chat && chat.readyState >= 2);
+  const failed = image.src && image.complete && !ready;
+  $('media-status').hidden = ready;
+  $('media-loading').hidden = !!failed;
+  $('media-failed').hidden = $('media-retry').hidden = !failed;
+  expandPreview.hidden = !ready;
+}
+function loadPreview(element, retry = false) {
+  const image = element === chat ? poster : element;
+  if (image.src && !retry) return;
+  image.onload = image.onerror = previewStatus;
+  image.src = (element.dataset.poster || element.dataset.src) + (retry ? '?retry=' + Date.now() : '');
+  if (element === chat) chat.poster = image.src;
+  previewStatus();
+}
+nearby($('preview'), () => [chat, $('models'), $('connection')].forEach(item => loadPreview(item)));
+chat.onloadeddata = chat.onerror = previewStatus;
+$('media-retry').onclick = () => {
+  loadPreview(current, true);
+  if (current === chat && chat.error) {
+    chat.load();
+    playback();
+  }
+};
+previewStatus();
 function playback() {
   if (visible && !motion.matches && current === chat) {
     chat.play().catch(() => { chat.controls = true; });
@@ -104,12 +143,14 @@ for (const choice of choices) {
     current.hidden = true;
     current = $(choice.dataset.preview);
     current.hidden = false;
+    loadPreview(current);
+    previewStatus();
     playback();
   };
 }
 
 const zoom = $('zoom');
-document.querySelector('.expand').onclick = () => {
+expandPreview.onclick = () => {
   const preview = current.cloneNode();
   preview.removeAttribute('id');
   if (current === chat) {
@@ -146,9 +187,7 @@ function centerDivider() {
   divide();
 }
 slider.oninput = () => { untouched = false; divide(); };
-$('before').onload = centerDivider;
 new ResizeObserver(centerDivider).observe(frame);
-centerDivider();
 let sceneId = 0;
 const chapters = document.querySelectorAll('[data-chapter]');
 for (const chapter of chapters) {
@@ -156,7 +195,8 @@ for (const chapter of chapters) {
     const id = ++sceneId;
     const key = chapter.dataset.chapter;
     $('scenario').hidden = true;
-    if (frame.dataset.scene === key) return;
+    if (frame.dataset.scene === key && $('before').naturalWidth) return;
+    $('pair-loading').hidden = !!$('before').naturalWidth;
     const pair = ['ru', 'en'].map(lang => {
       const img = new Image();
       img.src = 'assets/arizona/' + key + '-' + lang + '.webp';
@@ -165,10 +205,14 @@ for (const chapter of chapters) {
     });
     try { await Promise.all(pair.map(img => img.decode())); }
     catch {
-      if (sceneId === id) $('scenario').hidden = false;
+      if (sceneId === id) {
+        $('pair-loading').hidden = true;
+        $('scenario').hidden = false;
+      }
       return;
     }
     if (sceneId !== id) return;
+    $('pair-loading').hidden = true;
     for (const other of chapters) other.setAttribute('aria-pressed', other === chapter);
     frame.dataset.scene = key;
     // Replace both decoded images in the same frame.
@@ -181,6 +225,7 @@ for (const chapter of chapters) {
     if (!motion.matches) frame.animate([{ opacity: .7 }, { opacity: 1 }], { duration: 230 });
   };
 }
+nearby(frame, () => { if (!sceneId) chapters[0].onclick(); });
 
 const cover = document.querySelector('.hero');
 const art = document.querySelector('.mural');

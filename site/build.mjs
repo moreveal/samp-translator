@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile, copyFile, cp, appendFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +52,20 @@ for (const lang of languages) {
     installUrl: repo + 'INSTALL' + suffix,
   });
 }
+// Version the small modules together so cached scripts cannot replace current
+// copy or pair a new demo with an old pack manifest. Model URLs stay stable.
+const registry = await prepare(out);
+const modules = {
+  'app.js': await read('app.js'),
+  'demo.js': await read('demo.js'),
+  'pickers.js': await read('pickers.js'),
+  'engine/index.js': await read('engine/index.js'),
+  'engine/packs.js': `export default ${JSON.stringify(registry)};\n`,
+  'locales.js': `export default ${JSON.stringify(locales)};\n`,
+};
+const css = await read('styles.css') + '\n' + await read('pickers.css');
+const revision = createHash('sha256').update([...Object.values(modules), css].join('\n')
+  .replaceAll('\r\n', '\n')).digest('hex').slice(0, 12);
 const links = languages.map(lang => [lang, locales[lang].url]);
 const alternates = [...links, ['x-default', origin]]
   .map(([lang, url]) => `<link rel="alternate" hreflang="${lang}" href="${url}">`).join('\n  ');
@@ -71,12 +86,15 @@ const shell = template.replace('{{icons}}', icons)
   });
 
 function page(lang) {
-  const values = { ...locales[lang], lang, code: lang.toUpperCase(), image: origin + 'assets/chat.webp' };
+  const values = { ...locales[lang], lang, revision, code: lang.toUpperCase(), image: origin + 'assets/chat.webp' };
   function value(key) {
     if (!Object.hasOwn(values, key) || !values[key]) throw new Error('Missing string ' + lang + '.' + key);
     return values[key].replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
   }
   const html = shell
+    .replace('{{localeFonts}}', lang === 'ru' ? ['manrope', 'rubik'].map(font =>
+      `<link rel="preload" href="assets/${font}-cyrillic.woff2" as="font" type="font/woff2" crossorigin>`
+    ).join('\n  ') : '')
     .replace('{{options}}', languages.map(code =>
       `<option value="${code}" lang="${code}"${lang === code ? ' selected' : ''}>${labels[code]}</option>`
     ).join('\n            '))
@@ -92,13 +110,13 @@ await Promise.all([
   writeFile(join(out, 'index.html'), page('en')),
   ...languages.map(lang => writeFile(join(out, lang + '.html'), page(lang))),
   writeFile(join(out, 'sitemap.xml'), sitemap),
-  writeFile(join(out, 'locales.js'), 'export default ' + JSON.stringify(locales) + ';\n'),
+  ...Object.entries(modules).map(([name, source]) => writeFile(join(out, name),
+    source.replaceAll(/^(import .+ from '\.\/.+\.js)'/gm, `$1?v=${revision}'`))),
+  writeFile(join(out, 'styles.css'), css),
   writeFile(join(out, '.nojekyll'), ''),
   cp(join(here, 'assets'), join(out, 'assets'), { recursive: true }),
-  ...['styles.css', 'app.js', 'demo.js', 'pickers.css', 'pickers.js'].map(name => copyFile(join(here, name), join(out, name))),
   ...['models.png', 'connection.png'].map(name => copyFile(join(here, '../docs', name), join(out, name))),
 ]);
-await prepare(out);
 await appendFile(join(out, 'engine/NOTICE.txt'), '\n\nRubik and Manrope\n\n' + await read('assets/fonts.txt'));
 console.log('Built ' + out);
 
@@ -107,7 +125,7 @@ if (process.argv.includes('--serve')) {
   const types = {
     '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'application/javascript', '.xml': 'application/xml',
     '.webm': 'video/webm', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp',
-    '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
+    '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon',
   };
   createServer((req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;

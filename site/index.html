@@ -19,19 +19,25 @@
   <meta property="og:image:height" content="544">
   <meta property="og:image:alt" content="{{meta:previewAlt}}">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="assets/logo.svg">
+  <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="assets/favicon.ico">
+  <link rel="icon" type="image/png" sizes="48x48" href="assets/favicon-48.png">
+  <link rel="stylesheet" href="styles.css?v={{meta:revision}}">
   <link rel="preload" href="assets/rubik.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/manrope.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="assets/mark.webp" as="image">
-  <link rel="stylesheet" href="styles.css">
-  <link rel="stylesheet" href="pickers.css">
+  {{localeFonts}}
+  <link rel="preload" href="assets/mark.webp" as="image" fetchpriority="high">
+  <link rel="modulepreload" fetchpriority="low" href="locales.js?v={{meta:revision}}">
+  <link rel="modulepreload" fetchpriority="low" href="demo.js?v={{meta:revision}}">
+  <link rel="modulepreload" fetchpriority="low" href="pickers.js?v={{meta:revision}}">
+  <link rel="modulepreload" fetchpriority="low" href="engine/index.js?v={{meta:revision}}">
+  <link rel="modulepreload" fetchpriority="low" href="engine/packs.js?v={{meta:revision}}">
   <noscript><style>
-    .locale, .menu, .console, .chapters, .expand, .compare, figcaption { display: none }
+    .locale, .menu, .console, .chapters, .expand, .compare, figcaption, #chat { display: none }
     .choices p[hidden] { display: block !important }
     .choices button { cursor: auto }
     .choices button .icon:last-child { display: none }
   </style></noscript>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v={{meta:revision}}"></script>
 </head>
 <body id="top">
   {{icons}}
@@ -61,7 +67,7 @@
     <section class="hero" aria-labelledby="name">
       <div class="wrap">
         <div class="mural" aria-hidden="true">
-          <img width="1024" height="1024" alt="" src="assets/mark.webp" draggable="false">
+          <img width="1024" height="1024" alt="" src="assets/mark.webp" fetchpriority="high" draggable="false">
         </div>
         <h1 id="name" aria-label="SAMP Translator 2.4">
           <span class="line">SAMP <em>2.4</em></span>
@@ -113,7 +119,7 @@
         </div>
         <div class="console-footer">
           <span>{{icon:lock}}{{privacy}}</span>
-          <span id="engine">Bergamot WASM <i></i><span id="size"></span><button type="button" id="retry-chat" hidden>{{retry}}</button></span>
+          <span id="engine">Bergamot WASM <i></i><span id="size"></span></span>
         </div>
       </div>
     </section>
@@ -158,11 +164,12 @@
         </div>
         <div class="compare" data-scene="elevator">
           <div class="layers">
-            <div><img id="after" src="assets/arizona/elevator-en.webp" alt=""></div>
-            <div><img id="before" src="assets/arizona/elevator-ru.webp" alt=""></div>
+            <div><span id="after"></span></div>
+            <div><span id="before"></span></div>
           </div>
           <div class="divider"><div>{{icon:chevron}}{{icon:chevron}}</div></div>
           <input id="compare" type="range" min="0" max="100" value="50" step="any" aria-orientation="vertical" data-label="drag">
+          <div class="media-status" role="status" id="pair-loading">{{mediaLoading}}</div>
         </div>
         <figcaption>{{drag}}</figcaption>
         <p role="alert" id="scenario" hidden>{{unavailable}}</p>
@@ -183,9 +190,15 @@
       </div>
       <figure>
         <div class="screen" id="preview">
-          <video id="chat" muted loop playsinline preload="none" poster="assets/chat.webp" src="assets/chat.webm" data-label="chatTitle"></video>
-          <img id="models" hidden src="models.png" loading="lazy" alt="SAMP Translator — Firefox Translations and connections">
-          <img id="connection" hidden src="connection.png" loading="lazy" alt="SAMP Translator — OpenAI Compatible">
+          <video id="chat" muted loop playsinline preload="none" data-poster="assets/chat.webp" src="assets/chat.webm" data-label="chatTitle"></video>
+          <noscript><img src="assets/chat.webp" alt="{{meta:previewAlt}}"></noscript>
+          <img id="models" hidden data-src="models.png" alt="SAMP Translator — Firefox Translations and connections">
+          <img id="connection" hidden data-src="connection.png" alt="SAMP Translator — OpenAI Compatible">
+          <div class="media-status" role="status" id="media-status" hidden>
+            <span id="media-loading">{{mediaLoading}}</span>
+            <span id="media-failed" hidden>{{mediaFailed}}</span>
+            <button type="button" id="media-retry" hidden>{{retry}}</button>
+          </div>
           <button class="expand" data-label="expand">{{icon:expand}}</button>
         </div>
         <dialog id="zoom">

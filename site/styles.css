@@ -141,7 +141,7 @@ i { display: inline-block; height: 4px; width: 4px; background: currentColor; op
 output { padding: 0 10px; border-left: 3px solid var(--violet); font-size: 16px; line-height: 1.4; font-weight: 550; overflow-wrap: anywhere; white-space: pre-wrap; flex: 1 }
 .draft[data-phase=idle] output { color: #c6bdcf; font-weight: 450 }
 .draft[data-phase=error] output { color: #ffaaba }
-#retry, #retry-chat { font-size: 14px; color: #d5bdff; text-decoration: underline }
+#retry { font-size: 14px; color: #d5bdff; text-decoration: underline }
 .progress { position: absolute; bottom: 0; left: 0; height: 3px; background: var(--violet); transition: width .18s }
 #shortcuts { font-size: 13px; color: #c1b6d2; gap: 5px 16px; margin: 8px 0 0; flex-wrap: wrap }
 kbd { font: 600 1em Rubik,sans-serif; color: #fff; margin-right: 4px }
@@ -215,7 +215,9 @@ figcaption .icon { color: var(--violet) }
 .screen { width: 100%; aspect-ratio: 1120 / 544; border-radius: 16px; position: relative; background: #17141e; display: grid; place-items: center; overflow: hidden }
 .screen > :is(img,video) { width: 100%; object-fit: contain; height: 100%; position: absolute; animation: enter .4s var(--ease) }
 .screen > video { object-fit: cover }
-.screen > img { background: #29394a; padding: 10px }
+.screen > img { background: #17141e; padding: 10px }
+.media-status { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; gap: 12px; text-align: center; padding: 18px; background: var(--panel); color: var(--dim) }
+.media-status button { color: #c9afff; font-weight: 550; text-decoration: underline; padding: 6px 12px }
 .expand, .close, .to-top { display: flex; width: 42px; height: 42px; border-radius: 10px; border: 1px solid #ffffff3d; background: #100e16c9 }
 .expand, .close { position: absolute; right: 15px; top: 15px }
 .expand:hover,.close:hover,.to-top:hover { background: #3a2b54 }

@@ -1,6 +1,7 @@
 import registry from './packs.js';
 
 export const languages = Object.freeze(registry.languages);
+export const { samples, translations } = registry;
 const asset = name => new URL(name, import.meta.url);
 
 function route(from, to) {
@@ -86,10 +87,8 @@ async function unpack({ digest, size }, signal, progress) {
   }
 }
 
-// Keep the draft model warm while typing. The reverse route exists only
-// while a batch of incoming chat lines is being translated.
+// Keep the draft model warm while typing.
 let outgoing;
-let incoming;
 
 class Session {
   controller = new AbortController();
@@ -121,7 +120,6 @@ class Session {
   stop(error = new DOMException('Language pair changed', 'AbortError')) {
     if (this.controller.signal.aborted) return;
     if (this === outgoing) outgoing = null;
-    if (this === incoming?.session) incoming = null;
     this.controller.abort(error);
     this.worker.terminate();
     for (const { reject, timer } of this.pending.values()) {
@@ -214,25 +212,4 @@ export async function translate(text, from, to, options = {}) {
   }
   const [result] = await run(outgoing, [text], options);
   return result;
-}
-
-// A late cleanup from the previous request must not stop its replacement.
-export function releaseIncoming(signal) {
-  if (!signal || signal === incoming?.signal) incoming?.session.stop();
-}
-
-export async function translateIncoming(texts, from, to, options = {}) {
-  const { signal } = options;
-  signal?.throwIfAborted();
-  const pairs = route(from, to);
-  releaseIncoming();
-  if (!pairs.length || !texts.some(text => text.trim())) return texts.slice();
-  const session = new Session(`${from}-${to}`, pairs);
-  incoming = { session, signal };
-  try {
-    return await run(session, texts, options);
-  } finally {
-    // Terminating the worker also frees both WASM models for a pivot route.
-    session.stop();
-  }
 }

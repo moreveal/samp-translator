@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile, copyFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync, gunzipSync, zstdDecompressSync } from 'node:zlib';
+import { samples, examples } from './examples.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const cache = join(root, 'target/site-engine/cache');
@@ -66,7 +67,6 @@ export async function prepare(outputDir) {
   const out = join(outputDir, 'engine');
   await mkdir(cache, { recursive: true });
   await mkdir(out, { recursive: true });
-  await copyFile(new URL('./index.js', import.meta.url), join(out, 'index.js'));
 
   let runtimeBytes = 0;
   for (const [name, digest] of Object.entries(worker)) {
@@ -102,8 +102,7 @@ export async function prepare(outputDir) {
       packs[pair] = pack;
     }
   }
-  await writeFile(join(out, 'packs.js'),
-    `export default ${JSON.stringify({ languages, runtimeBytes, packs }, null, 2)};\n`);
+  const translations = await examples(out, languages, packs);
 
   const notices = await readFile(join(root, 'THIRD-PARTY.txt'), 'utf8');
   const license = notices.match(/Mozilla Public License Version 2\.0[\s\S]*?(?=\r?\nCTranslate2 )/);
@@ -122,4 +121,5 @@ Unmodified model and vocabulary files repackaged with gzip from these sources:
 ${[...sources].join('\n\n')}
 
 ${license[0]}`);
+  return { languages, runtimeBytes, packs, samples, translations };
 }

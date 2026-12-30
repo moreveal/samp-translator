@@ -1,14 +1,5 @@
-import { languages, downloadSize, translate, translateIncoming, releaseOutgoing } from './engine/index.js';
+import { languages, samples, translations, downloadSize, translate, releaseOutgoing } from './engine/index.js';
 
-// Source messages for each server. Russian lines are public chat excerpts.
-// The other conversations, names, slots and timestamps are illustrative.
-const samples = {
-  ru: ['я даж не знал', 'а я не помню', 'ща найду'],
-  en: ['Are you still at the station?', 'Yeah, by the entrance.', 'I can see your car.'],
-  es: ['¿Dónde estás?', 'Estoy en el hospital.', 'Voy a salir ahora.'],
-  de: ['Wo ist dein Auto?', 'Es steht hinter dem Haus.', 'Ich hole die Schlüssel.'],
-  fr: ['Tu es déjà au port ?', 'Je suis sur le pont.', 'J’arrive dans deux minutes.'],
-};
 const authors = ['Leo_Rivera[37]', 'Zack_Cole[12]', 'Zack_Cole[12]'];
 const colors = ['#7cd6ff', '#ffd166', '#8ef393', '#c6a3ff'];
 const $ = id => document.getElementById(id);
@@ -21,8 +12,6 @@ const power = $('switch');
 let t, player, server, request, final, timer, editing, pending;
 let enabled = true;
 let followLocale = true;
-let inView = false;
-let inbox;
 const histories = new Map(languages.map(lang => [lang, []]));
 const ready = new Set();
 const sceneStart = performance.now();
@@ -81,9 +70,9 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape') hide
 function showChat() {
   hideOriginals();
   $('messages').replaceChildren();
-  const translated = enabled && inbox.lines;
+  const translated = enabled && translations[server + '-' + player];
   const history = histories.get(server);
-  $('messages').dataset.phase = enabled ? inbox.phase : 'off';
+  $('messages').dataset.phase = enabled ? 'ready' : 'off';
   for (let i = Math.min(history.length, 2); i < authors.length; i++) {
     const original = samples[server][i];
     appendMessage(authors[i], translated ? translated[i] : original, '19:42:0' + (i * 3 + 1),
@@ -91,60 +80,6 @@ function showChat() {
   }
   for (const { text, time, original, lang, originalLang } of history) appendMessage(t.you, text, time, 3, original, lang, originalLang);
 }
-
-// Keep the server originals visible during the first download and on errors.
-// Changing direction or disabling translation invalidates the entire batch.
-async function receive() {
-  if (!supported || !enabled || inbox.phase !== 'idle') return;
-  const batch = inbox;
-  const controller = new AbortController();
-  batch.controller = controller;
-  batch.phase = 'loading';
-  $('messages').dataset.phase = 'loading';
-  pairInfo();
-  try {
-    const lines = await translateIncoming(samples[server], server, player, {
-      signal: controller.signal,
-      onProgress({ phase, total, loaded }) {
-        batch.phase = phase;
-        batch.percent = Math.floor(100 * loaded / (total || 1));
-        pairInfo();
-      },
-    });
-    if (controller.signal.aborted) return;
-    batch.lines = lines;
-    batch.phase = 'ready';
-    ready.add(server + player);
-  } catch {
-    if (controller.signal.aborted) return;
-    batch.phase = 'error';
-  }
-  batch.controller = null;
-  showChat();
-  pairInfo();
-}
-
-function syncInbox() {
-  const key = server + player;
-  if (inbox?.key !== key || (!enabled && !inbox.lines)) {
-    inbox?.controller?.abort();
-    inbox = { key, phase: 'idle', percent: 0 };
-  }
-  showChat();
-  pairInfo();
-  if (inView) receive();
-}
-
-new IntersectionObserver(([entry]) => {
-  inView = entry.isIntersecting;
-  if (inView) receive();
-}).observe($('messages'));
-
-$('retry-chat').onclick = () => {
-  inbox.phase = 'idle';
-  inbox.percent = 0;
-  receive();
-};
 
 function show(phase, text) {
   $('draft').dataset.phase = phase;
@@ -170,13 +105,6 @@ function shortcuts() {
 }
 
 function pairInfo() {
-  $('retry-chat').hidden = !enabled || inbox.phase !== 'error';
-  if (enabled && ['loading', 'translating', 'error'].includes(inbox.phase)) {
-    const state = inbox.phase === 'loading' ? t.loading + ' ' + inbox.percent + '%'
-      : inbox.phase === 'error' ? t.chatFailed : t.translating;
-    $('size').textContent = t.chat + ' · ' + state;
-    return;
-  }
   const amount = Math.ceil(downloadSize(player, server) / 1e6);
   $('size').textContent = ready.has(player + server) ? 'Firefox Translations' : t.firstRun + ' ' + amount + ' ' + t.units;
 }
@@ -258,7 +186,8 @@ function syncPair() {
     label.querySelector('.lang-name').textContent = picker.selectedOptions[0].text;
   }
   input.lang = player;
-  syncInbox();
+  showChat();
+  pairInfo();
 }
 
 function changePair(a, b) {
@@ -311,7 +240,8 @@ power.onclick = () => {
   power.setAttribute('aria-checked', enabled);
   if (editing) input.value = editing;
   editing = null;
-  syncInbox();
+  showChat();
+  pairInfo();
   update();
 };
 let nextSample = 0;
