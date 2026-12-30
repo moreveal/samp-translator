@@ -12,6 +12,8 @@ struct Layout {
     Code base = nullptr;
     Code combo = nullptr, preview = nullptr, panelSize = nullptr, panelDraw = nullptr, shortAdd = nullptr;
     Code fieldSize = nullptr, wrapped = nullptr;
+    const void *const *context = nullptr;
+    unsigned fontOffset = 0;
     Code fontMeasure = nullptr, tabSize = nullptr, tabDraw = nullptr;
     std::array<Span, 8> literals{};
 };
@@ -26,7 +28,7 @@ bool identify(HMODULE module, Layout &out) {
         if (used < out.literals.size()) out.literals[used++] = {p, p+n};
     }) || !used) return false;
     if (!compat::forEachCode(module, [&](Code start, unsigned length) {
-        Code sites[14]{};
+        Code sites[16]{};
         if (!room_find_controls(start, length, sites)) return;
         if (out.measure) { conflict = true; return; }
         out.measure = sites[0];
@@ -43,6 +45,12 @@ bool identify(HMODULE module, Layout &out) {
         out.fontMeasure = sites[11];
         out.tabSize = sites[12];
         out.tabDraw = sites[13];
+        compat::Image image{reinterpret_cast<unsigned char *>(module), 0};
+        if (sites[14] && sites[15] && image.open() &&
+            image.contains(const_cast<unsigned char *>(sites[14]), 4, IMAGE_SCN_MEM_WRITE)) {
+            out.context = reinterpret_cast<const void *const *>(sites[14]);
+            out.fontOffset = uintptr_t(sites[15]);
+        }
     })) return false;
     return !conflict && out.measure && out.add;
 }
@@ -161,8 +169,10 @@ bool __cdecl option(void *context, int index, const char **value) {
     list->value = ok && value ? *value : nullptr;
     if (list->value && _ReturnAddress() == host.preview) {
         auto n = strnlen_s(list->value, 257);
-        if (n && n <= 256 && room_control_label(0, list->value, unsigned(n), list->preview))
+        if (n && n <= 256 && room_control_label(0, list->value, unsigned(n), list->preview)) {
+            fallback::apply(list->preview);
             *value = list->preview;
+        }
     }
     return ok;
 }
@@ -196,8 +206,10 @@ float *__cdecl size(float *out, const char *text, const char *end, bool hide, fl
         if (n) {
             auto &item = labels.start(text, n, panel, field);
             item.epoch = room_control_label(key, text, n, item.value);
-            if (item.epoch)
+            if (item.epoch) {
+                fallback::apply(item.value);
                 return measure(out, item.value, nullptr, false, wrap);
+            }
         }
     }
     return measure(out, text, end, hide, wrap);
@@ -208,7 +220,10 @@ float *__fastcall sizeTab(void *font, void *, float *out, const char *text, cons
     auto caller = static_cast<Code>(_ReturnAddress());
     if (auto item = tab.begin(host, caller, font, text, end)) {
         item->epoch = room_control_label(0, text, item->length, item->value);
-        if (item->epoch) text = item->value;
+        if (item->epoch) {
+            fallback::apply(item->value, font);
+            text = item->value;
+        }
     }
     // The host computes the background, badge position, click rectangle
     // and advance to the next tab from this width.
@@ -247,6 +262,8 @@ void __fastcall paintPanel(void *list, void *, const float *pos, unsigned color,
 
 void attach(HMODULE module) {
     if (!identify(module, host)) { status = 1; return; }
+    fallback::fontOffset = host.fontOffset;
+    fallback::context = host.context;
     // A partially attached pair remains a pass-through.
     status = room_attach(const_cast<unsigned char *>(host.add), reinterpret_cast<void *>(paint),
                          reinterpret_cast<void **>(&draw)) &&

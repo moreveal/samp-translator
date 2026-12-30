@@ -23,6 +23,7 @@ using Layout = Sites<9>;
 
 #include "../display/chat_layout.inl"
 #include "../display/room_font_layout.inl"
+#include "../display/room_fallback.inl"
 struct Text {
     union { char local[16]; const char *remote; };
     unsigned length, capacity;
@@ -98,6 +99,8 @@ static bool translated(Item *row, float *position, MeasureItem size, Paint paint
                                        row->color & 0xffffff);
     if (!count || (count == row->text.length && !memcmp(buffer, row->text.data(), count)))
         return false;
+    fallback::apply(buffer);
+    count = unsigned(strlen(buffer));
     Item copy = *row;
     copy.text = Text::view(buffer, count);
     copy.width = -1.f;

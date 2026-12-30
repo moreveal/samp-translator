@@ -475,8 +475,36 @@ impl Code<'_> {
     }
 }
 
+// CalcTextSize reads the current font and its pixel size from adjacent
+// context fields, then passes that font as the receiver of the metrics call.
+fn current_font(f: &[Ins]) -> Option<(u32, u32)> {
+    unique(f.iter().enumerate().filter_map(|(n, load)| {
+        if load.mnemonic() != Mov || !global(load) || load.op1_kind() != OpKind::Memory {
+            return None;
+        }
+        let reg = load.op0_register();
+        let rest = &f[n + 1..];
+        let end = rest.iter().position(|op| {
+            op.mnemonic() == Mov && op.op0_register() == reg && global(op)
+        }).unwrap_or(rest.len());
+        let rest = &rest[..end];
+        let offset = unique(rest.iter().enumerate().filter_map(|(i, op)| {
+            let field = op.memory_displacement32();
+            (op.mnemonic() == Mov && op.op0_register() == Register::ECX
+                && op.op1_kind() == OpKind::Memory && op.memory_base() == reg
+                && op.memory_index() == Register::None && (4..65536).contains(&field)
+                && field % 4 == 0
+                && rest[..i].iter().any(|v| v.mnemonic() == Movss
+                    && v.op1_kind() == OpKind::Memory && v.memory_base() == reg
+                    && v.memory_displacement32() == field + 4)
+                && calls(&rest[i..]).next().is_some()).then_some(field)
+        }))?;
+        Some((load.memory_displacement32(), offset))
+    }))
+}
+
 #[unsafe(no_mangle)]
-unsafe extern "C" fn room_find_controls(start: *const u8, len: usize, out: *mut [u32; 14]) -> bool {
+unsafe extern "C" fn room_find_controls(start: *const u8, len: usize, out: *mut [u32; 16]) -> bool {
     let code = Code::new(
         unsafe { std::slice::from_raw_parts(start, len) },
         start as u32,
@@ -484,7 +512,12 @@ unsafe extern "C" fn room_find_controls(start: *const u8, len: usize, out: *mut 
     let Some(sites) = code.controls() else {
         return false;
     };
-    unsafe { *out = sites };
+    let (slot, offset) = current_font(&code.body(sites[0], 512)).unwrap_or_default();
+    unsafe {
+        (&mut *out)[..14].copy_from_slice(&sites);
+        (*out)[14] = slot;
+        (*out)[15] = offset;
+    }
     true
 }
 
@@ -780,6 +813,10 @@ pub(crate) fn check_variants(image: &[u8], measure: u32) {
         moved.controls().unwrap(),
         original.controls().unwrap().map(|site| site + shift)
     );
+    let metrics = original.body(original.controls().unwrap()[0], 512);
+    let context = current_font(&metrics).unwrap();
+    assert_eq!(current_font(&moved.body(moved.controls().unwrap()[0], 512)), Some(context));
+    assert!(current_font(&[metrics.clone(), metrics].concat()).is_none());
     let mut fonts = original.fonts().unwrap();
     // The table, refresh flag and selection are absolute data operands.
     for index in [0, 4, 5, 6, 7, 8] {

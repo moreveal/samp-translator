@@ -13,6 +13,7 @@ extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bo
 extern "C" int encode_command_draft(unsigned, const char *, unsigned, unsigned, char *);
 #include <intrin.h>
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "room.inl"
 #include "../display/room_controls.inl"
 #include "../display/room_fonts.inl"

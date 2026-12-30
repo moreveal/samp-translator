@@ -91,6 +91,36 @@ extern "C" int room_font_fixture() {
     font = atlas.AddFontFromFileTTF(path, 18, nullptr, limited);
     if (!font || !atlas.Build() || font->FindGlyphNoFallback(0x10c) ||
         !font->FindGlyphNoFallback('A')) return __LINE__;
+    auto query = [&](unsigned c) {
+        return font->FindGlyphNoFallback(ImWchar(c)) ? fallback::Coverage::Present : fallback::Coverage::Missing;
+    };
+    // Exercise the foreign ImWchar32 layout and recheck after an atlas change.
+    std::vector<unsigned> indices(512, ~0u), records(5120);
+    for (unsigned c : {65u, 97u, 67u, 0x10cu}) {
+        indices[c] = c;
+        records[c * 10] = c << 2;
+    }
+    fallback::Vector map{512, 512, indices.data()};
+    fallback::Face mock{map, 1, 16, map, {512, 512, records.data()}};
+    char sample[32] = "{ffffff}Č";
+    fallback::apply(sample, &mock);
+    if (strcmp(sample, "{ffffff}Č")) return __LINE__;
+    indices[0x10c] = ~0u;
+    records[650] = 0;
+    fallback::apply(sample, &mock);
+    if (strcmp(sample, "{ffffff}Č")) return __LINE__;
+    records[650] = 65u << 2;
+    fallback::apply(sample, &mock);
+    if (strcmp(sample, "{ffffff}C")) return __LINE__;
+    char reduced[128] = "{ff0000}ČćŠŽ Đđ Ł Æ Привет";
+    fallback::adapt(reduced, sizeof reduced, query);
+    if (strcmp(reduced, "{ff0000}CcSZ Dd L Æ Привет")) return __LINE__;
+    char foreign[128] = "Ελληνικά";
+    fallback::adapt(foreign, sizeof foreign, query);
+    if (strcmp(foreign, "Ellenika")) return __LINE__;
+    char unavailable[8] = "Č";
+    fallback::adapt(unavailable, sizeof unavailable, [](unsigned) { return fallback::Coverage::Missing; });
+    if (strcmp(unavailable, "Č")) return __LINE__;
     auto advance = font->FindGlyphNoFallback('A')->AdvanceX;
     atlas.Clear();
     font = atlas.AddFontFromFileTTF(path, 18, nullptr, glyphs.data());
@@ -98,6 +128,9 @@ extern "C" int room_font_fixture() {
         font->FindGlyphNoFallback('A')->AdvanceX != advance) return __LINE__;
     for (auto c : std::wstring(L"ČčĆćĐđŠšŽžЂђЈјЉљЊњЋћЏџ"))
         if (!covers(table, c) || !font->FindGlyphNoFallback(c)) return __LINE__;
+    char unchanged[64] = "ČčĆćĐđŠšŽž";
+    fallback::adapt(unchanged, sizeof unchanged, query);
+    if (strcmp(unchanged, "ČčĆćĐđŠšŽž")) return __LINE__;
     // A failed custom font load must not opt in to default supplementation.
     Blob empty{}, selected{sites, sizeof sites};
     plan.supplement = systemFace(Script::Base);

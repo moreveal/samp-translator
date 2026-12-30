@@ -77,6 +77,14 @@ The optional supplement uses the host's own missing-glyph merge slot. Require th
 
 An immutable, sorted union retains the original ranges and adds extended Latin, Cyrillic and combining marks. Greek, Hebrew, Arabic, Korean, Chinese and Japanese ranges depend on the target code. Greek and Japanese have no selectable translation route yet. The host can register eight faces including outlines. To limit texture growth, use the common ImGui Han sets and the 2,350 KS X 1001 syllables instead of whole CJK blocks. This leaves rare characters outside those sets. Shaping and bidirectional layout remain host responsibilities. Revisit the range budget after measuring large fonts and device resets in a private client.
 
+### Missing letters in room translations
+
+The [display fallback](../crates/asi/native/display/room_fallback.inl) runs after the host has built its font atlas. It follows the font and adjacent pixel size read by the host text measurement routine. Tabs provide the face directly. The adapter checks the live 32-bit glyph index, stride and reference letters before substituting anything. An unknown layout leaves the original UTF-8 intact. Coverage is checked again on every draw so selecting a different face takes effect without a stale substitution.
+
+Only missing runs of letters in translated rows and controls are candidates. Windows ICU applies Any-Latin and Latin-ASCII with no plugin dictionary. The small per-thread cache holds conversions only. The entire result must fit the temporary buffer and its letters and separators must exist in the current atlas. Unsupported conversions, missing ICU, icons and markup pass through. The same display buffer supplies both width and drawing. The translation cache, hover source, drafts and wire bytes are unchanged.
+
+Romanization is lossy and can be language dependent. For example, the system converts Đ to D. A generic Han reading may differ from the intended pronunciation. Prefer actual glyphs whenever possible. Revisit this fallback if the host introduces its own per-glyph font substitution.
+
 ### Detector verification on Windows
 
 At the automatic encoding checkpoint, an x86 release probe tried every byte separately with each decoder. Windows-1250, 1251, 1252, 1254, 1256 and 1258 each accepted all 256 values. A policy of permanently locking the only remaining strict decoder cannot distinguish even those six pages.
