@@ -44,10 +44,18 @@ async function unpack({ digest, size }, signal, progress) {
   const store = await (storage ??= openCache());
   for (const cache of ['force-cache', 'reload']) {
     let received = 0;
+    // Slow connections can take minutes per pack. Only time out a stalled transfer.
+    const stalled = new AbortController();
+    let timer;
+    const resetTimeout = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stalled.abort(), 120_000);
+    };
     try {
       const saved = cache === 'force-cache' && await store?.match(url);
+      if (!saved) resetTimeout();
       const response = saved || await fetch(url, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+        signal: AbortSignal.any([signal, stalled.signal]),
         cache,
       });
       if (!response.ok) throw new Error(`Model download failed (HTTP ${response.status})`);
@@ -55,6 +63,7 @@ async function unpack({ digest, size }, signal, progress) {
       const stream = response.body.pipeThrough(new TransformStream({
         transform(chunk, controller) {
           signal.throwIfAborted();
+          if (!saved && chunk.length) resetTimeout();
           received += chunk.length;
           if (received > size) throw new Error('Model file exceeds expected size');
           progress(chunk.length);
@@ -71,6 +80,8 @@ async function unpack({ digest, size }, signal, progress) {
     } catch (error) {
       if (cache === 'reload' || signal.aborted) throw error;
       progress(-received);
+    } finally {
+      clearTimeout(timer);
     }
   }
 }
