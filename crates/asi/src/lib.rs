@@ -128,24 +128,30 @@ fn run() -> Option<()> {
         }
         let root = cache_root()?;
         service::init_player_models();
-        for _ in 0..600 {
-            if source.rows(0).is_some() {
-                if !native::install(module, &root, &source.profile) {
-                    let _ = std::fs::write(
-                        root.join("status.txt"),
-                        "Client initialization failed. See startup.log.",
-                    );
-                    return None;
-                }
-                cef::start(&root);
-                return native::session(source, root, null_mut(), None);
-            }
-            std::thread::sleep(Duration::from_millis(200));
+        let waiting = "SA-MP client detected. Waiting for chat or connection data.";
+        let _ = std::fs::write(root.join("status.txt"), waiting);
+        let _ = std::fs::write(root.join("startup.log"), waiting);
+        wait_for_session(&source, std::thread::sleep);
+        if !native::install(module, &root, &source.profile) {
+            let _ = std::fs::write(
+                root.join("status.txt"),
+                "Client initialization failed. See startup.log.",
+            );
+            return None;
         }
-        let _ = std::fs::write(root.join("status.txt"), "No chat object within 120s.");
-        None
+        cef::start(&root);
+        native::session(source, root, null_mut(), None)
     }
 }
+
+// The identified client is pinned for the process lifetime. Slow game loading
+// can outlast any fixed deadline. The session rechecks chat on every snapshot.
+fn wait_for_session(source: &impl ChatSource, mut sleep: impl FnMut(Duration)) {
+    while source.rows(0).is_none() && source.server().is_none() {
+        sleep(Duration::from_millis(200));
+    }
+}
+
 unsafe extern "system" fn start(_: *mut std::ffi::c_void) -> u32 {
     let mut pinned = null_mut();
     unsafe {

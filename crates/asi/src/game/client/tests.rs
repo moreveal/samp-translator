@@ -89,3 +89,41 @@ fn simulated_r3_reconnect() {
     chat[0] = 0;
     assert!(source.rows(0).is_none());
 }
+
+#[cfg(test)]
+mod startup_tests {
+    use crate::{client::{self, ChatSource}, wait_for_session};
+    use std::time::Duration;
+    use std::cell::Cell;
+
+    struct DelayedChat(Cell<usize>);
+
+    impl ChatSource for DelayedChat {
+        fn rows(&self, _: usize) -> Option<Vec<client::Row>> {
+            (self.0.get() >= 900).then(Vec::new)
+        }
+    }
+
+    #[test]
+    fn chat_can_become_ready_after_three_minutes() {
+        let chat = DelayedChat(Cell::new(0));
+        wait_for_session(&chat, |delay| {
+            assert_eq!(delay, Duration::from_millis(200));
+            assert!(chat.0.get() < 900);
+            chat.0.set(chat.0.get() + 1);
+        });
+        assert_eq!(chat.0.get(), 900);
+    }
+
+    #[test]
+    fn connection_can_start_session_without_readable_chat() {
+        struct Connected;
+        impl ChatSource for Connected {
+            fn rows(&self, _: usize) -> Option<Vec<client::Row>> { None }
+            fn server(&self) -> Option<client::Server> {
+                client::Server::new(1, b"127.0.0.1\0", 7777)
+            }
+        }
+        wait_for_session(&Connected, |_| panic!("connection was already available"));
+    }
+}
