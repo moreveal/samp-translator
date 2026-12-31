@@ -848,6 +848,12 @@ LRESULT CALLBACK chatKeys(HWND hwnd, UINT msg, WPARAM key, LPARAM data, UINT_PTR
 WNDPROC previousAnsi = nullptr;
 LRESULT CALLBACK chatKeysAnsi(HWND hwnd, UINT msg, WPARAM key, LPARAM data) {
     const auto previous = previousAnsi;
+    if (msg == WM_CHAR && key >= 128 && key <= 255 && settingsVisible.load()) {
+        char byte = char(key);
+        wchar_t ch{};
+        if (MultiByteToWideChar(CP_ACP, 0, &byte, 1, &ch, 1) && onlineKeyboard(msg, ch))
+            return 0;
+    }
     if (msg == WM_NCDESTROY &&
         GetWindowLongPtrA(hwnd, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(chatKeysAnsi))
         SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(previous));

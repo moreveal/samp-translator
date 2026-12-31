@@ -359,8 +359,9 @@ bool pick(const char *id, int &index, const char **items, int count, float width
     return changed;
 }
 #include "models.inl"
+#include "dictionary.inl"
 extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
-    if (!ctx || !menu || !panel || ImGui::GetCurrentContext() != ctx)
+    if (!ctx || !menu || (!panel && !book::state.open) || ImGui::GetCurrentContext() != ctx)
         return false;
     auto &io = ImGui::GetIO();
     if (msg == WM_KILLFOCUS) {
@@ -371,7 +372,9 @@ extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
     const bool typing=io.WantTextInput;
     if(!typing && msg!=WM_KEYUP)return false;
     if (msg == WM_CHAR) {
-        if (key >= 32 && key < 127)
+        if (book::state.open && key >= 32 && key <= 65535)
+            io.AddInputCharacterUTF16(ImWchar16(key));
+        else if (key >= 32 && key < 127)
             io.AddInputCharacter(unsigned(key));
         return true;
     }
@@ -663,7 +666,15 @@ void settings(const Frame &f) {
         enabled = true;
     }
     SetCursorPosY(GetCursorPosY() + (tight ? 3 : 4));
-    connectionButton(w, h + 6);
+    const char *bookTitle = tr("Словарь", "Dictionary", "Словник", "词典");
+    const float bookWidth = CalcTextSize(bookTitle).x + 24;
+    connectionButton(w - bookWidth - GetStyle().ItemSpacing.x, h + 6);
+    SameLine();
+    if (Button(bookTitle, {bookWidth,h+6})) {
+        panel = false;
+        book::state.open = true;
+        book::state.profile = f.profile;
+    }
     const float gap = tight ? 18 : 32, cell = (w - gap) * .5f;
     auto section = [&](const char *title, bool outgoing) {
         if (!tight)
@@ -1293,6 +1304,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (toggle || (menu && menuProfile != f.profile) || (checkResume && resumeProbe.pass == 0) ||
         (switchChinese && chineseMenuTest < 0) ||
         restoreChinese) {
+        book::close();
         menuProfile = f.profile;
         SecureZeroMemory(&form, sizeof form);
         panel = false;
@@ -1317,6 +1329,17 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         (replyStatus == ReplyStatus::Translating || GetTickCount64() - replySince <
             (replyStatus == ReplyStatus::Sent ? 1300u : 4500u));
     UiGlyphs glyphs{selectedScripts(f.mode, check == 49 ? englishLocale : locale)};
+    if (book::state.open) {
+        for (const auto &row : book::state.rows) {
+            glyphs.includeText(row.category);
+            glyphs.includeText(row.description);
+        }
+        glyphs.includeText(book::state.preview.category);
+        glyphs.includeText(book::state.preview.description);
+        glyphs.includeText(book::state.description);
+        glyphs.includeText(book::state.category);
+        glyphs.includeText(book::state.search);
+    }
     if (hint.state) {
         if (hint.state > 0)
             glyphs.includeText(hint.text);
@@ -1538,7 +1561,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MouseDown[0] = pathPreview == 4 || pathPreview == 9 || pathPreview == 15;
     }
     listWheel = takeListWheel();
-    if (menu && (panel || pathOpen) && listWheel)
+    if (menu && (panel || pathOpen || book::state.open) && listWheel)
         io.AddMouseWheelEvent(0, float(listWheel) / 120.f);
     pathOpen = false;
     // The DX9 renderer has no platform backend to supply frame timing.
@@ -1647,7 +1670,9 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         enabled = true;
         menu = true;
         settings(sample);
-    } else if (menu)
+    } else if (menu && book::state.open)
+        book::draw();
+    else if (menu)
         settings(f);
     Render();
     auto draws = GetDrawData();

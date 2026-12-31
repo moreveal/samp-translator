@@ -151,6 +151,10 @@ For four seconds after you send a message, the plugin shows your original wordin
 
 [Player guide](docs/USAGE.md) · [Translation models](docs/MODELS.md)
 
+**Command dictionary** · Open **Dictionary** next to **Connections**. Search by command, category or description. Select an entry to edit it or use **+** to add one. Under **More**, choose languages and a translator, preview the result, then apply and save it.
+
+**Learn from chat** is off by default for each server. When enabled, the chat model can suggest short descriptions for new commands alongside translations. Choose a separate LLM in the dictionary to keep learning when chat translation is local or off. Lines containing new commands may be sent to that provider and incur charges. Saved entries take priority over suggestions.
+
 ## Compatibility
 
 SAMP Translator targets **SA-MP 0.3.7 R1, R2, R3-1, R4, R5-1 and 0.3.DL-1** on Windows. We have [fixture checks for all six](docs/BUILD.md). **Full in-game verification is still pending.** Text coverage varies by client, server and launcher.

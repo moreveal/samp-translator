@@ -74,6 +74,7 @@ pub(crate) fn session(
     let mut resolver = client::Resolver::default();
     let mut connection = resolver.connection(source.server());
     let mut profile = next_profile();
+    crate::dictionary::connect(prefs.as_deref(), connection.address.filter(|_| !demo), profile);
     if !demo {
         (mode, flags) = preferences::load(prefs.as_deref(), connection.address, legacy);
     }
@@ -145,6 +146,8 @@ pub(crate) fn session(
         },
     );
     let since = std::time::Instant::now();
+    let mut listener = crate::dictionary::Listener::default();
+    let mut dictionary_preview = crate::dictionary::Preview::default();
     loop {
         if demo {
             unsafe {
@@ -167,6 +170,7 @@ pub(crate) fn session(
             connection = current;
             gta = crate::gta::Worker::default();
             profile = next_profile();
+            crate::dictionary::connect(prefs.as_deref(), current.address.filter(|_| !demo), profile);
             (mode, flags) = preferences::load(prefs.as_deref(), current.address, legacy);
             replacement::reset();
             CHAT_EVENTS.fetch_and(!(1 << 25), Ordering::Relaxed);
@@ -176,6 +180,7 @@ pub(crate) fn session(
             crate::surfaces::configure(0, page as u32);
             start = true;
         }
+        dictionary_preview.tick(&root);
         let action = take_settings();
         if preview_checked
             && (action == 0 || {
@@ -355,6 +360,9 @@ pub(crate) fn session(
                 &previous[..]
             };
             fresh_from = echoes.update(old, &rows, codec);
+        }
+        if !demo {
+            listener.tick(&root, mode, &rows, &previous, codec, active && visible && effective & CHAT_TRANSLATION != 0);
         }
         let mut items: Vec<Prepared> = Vec::new();
         crate::scheduler::Cycle {

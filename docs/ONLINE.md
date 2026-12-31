@@ -55,6 +55,16 @@ Only an HTTP 400 or 422 that explicitly rejects the response format allows a ret
 
 After a validated response the worker stores the format and whether to omit `reasoning_effort` in one byte in `%LOCALAPPDATA%/SAMPTranslator/v1/formats`. Its filename is a SHA-256 digest of the provider, endpoint, model ID and API key. Both language directions and all game servers share the choice for that Windows user. No key or player text is written to the format cache.
 
+## Command dictionary
+
+Open **Dictionary** beside **Connections**. Each server address and port has its own `commands.json` in the server settings folder. Search includes command names, categories and descriptions. Selecting a row opens the editor. **More** translates a category and description using the chosen language pair and either the local CPU translator or a saved connection. **Apply** fills the editor. **Save** commits the change.
+
+**Learn from chat** starts disabled. Enabling it allows the plugin to send incoming lines containing unknown commands to an LLM even when chat translation is paused, disabled or local. A line can include arguments, names and other chat content. The dictionary stores the command name, category and brief action. It never executes a command. Disable collection inside the dictionary to stop it.
+
+When a Chat Completions request already carries new commands, the model can return several entries in a `commands` array alongside `translations`. The listener waits for the translation queue to claim new chat commands before requesting descriptions separately. A separate request uses the selected dictionary connection or the configured chat model when available. Both paths can incur charges. Requests for the same command are suppressed for 90 seconds. A later sighting can retry a missing entry.
+
+The plugin accepts suggestions only for commands present in the submitted text. Existing entries win, including manual edits. Deleted entries stay hidden from collection until added manually. The local limit is 2,048 entries per server including hidden names.
+
 ## Privacy and availability
 
 The online profiles are shared across game connections for the current Windows user. The plugin encrypts them with user-scoped DPAPI in `%LOCALAPPDATA%/SAMPTranslator/v1/online-v1.dpapi`. No Windows prompt is requested. Other software running as that user may also access these secrets. Clear a saved key in its profile. Model results and counters are session data. The plugin does not use a hosted relay.

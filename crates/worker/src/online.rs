@@ -19,6 +19,13 @@ struct Translation {
 
 mod batch;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DictionaryMode {
+    Off,
+    Combined,
+    Standalone,
+}
+
 // Compact only model input. Schema constraints, response IDs and array positions
 // must survive unchanged, including zero and false.
 fn encode_input(context: Value, target: Value) -> String {
@@ -420,13 +427,13 @@ impl Client {
         let input = (!probe && (2..=10).contains(&p.id)).then(|| {
             encode_input(json!({"surface":"game text"}), json!(text))
         });
-        self.complete(p, pair, text, probe, &[], input.as_deref())
+        self.complete(p, pair, text, probe, &[], input.as_deref(), DictionaryMode::Off)
     }
 
-    fn complete(&self, p: &Profile, pair: &str, text: &str, probe: bool, batch: &[String], context: Option<&str>) -> Reply {
+    fn complete(&self, p: &Profile, pair: &str, text: &str, probe: bool, batch: &[String], context: Option<&str>, dictionary: DictionaryMode) -> Reply {
         let start = Instant::now();
         if probe || !(2..=10).contains(&p.id) {
-            return self.attempt(p, pair, text, probe, batch, OMIT_EFFORT, None).0;
+            return self.attempt(p, pair, text, probe, batch, OMIT_EFFORT, None, DictionaryMode::Off).0;
         }
         let key = format_id(p);
         let path = self.format_dir.as_ref().map(|dir| dir.join(&key));
@@ -447,7 +454,7 @@ impl Client {
         profile.format = known.unwrap_or(0) & !(OMIT_EFFORT | OMIT_BUDGET);
         let mut omitted = known.unwrap_or(0) & (OMIT_EFFORT | OMIT_BUDGET);
         loop {
-            let (mut reply, rejected) = self.attempt(&profile, pair, text, false, batch, omitted, context);
+            let (mut reply, rejected) = self.attempt(&profile, pair, text, false, batch, omitted, context, dictionary);
             match rejected {
                 Some(Rejected::Budget) if omitted & OMIT_BUDGET == 0 => {
                     omitted |= OMIT_BUDGET;
@@ -488,6 +495,7 @@ impl Client {
         batch: &[String],
         omitted: u8,
         context: Option<&str>,
+        dictionary: DictionaryMode,
     ) -> (Reply, Option<Rejected>) {
         let start = Instant::now();
         let mut rejected = None;
@@ -506,6 +514,9 @@ impl Client {
                 req.body[field] = json!(batch);
             } else if !batch.is_empty() {
                 batch::configure(&mut req.body, p, pair, batch);
+                if dictionary != DictionaryMode::Off {
+                    batch::configure_dictionary(&mut req.body, p, pair, dictionary);
+                }
             }
             if let Some(input) = context {
                 req.body["messages"][1]["content"] = json!(input);
@@ -638,7 +649,12 @@ impl Client {
             }
             if !batch.is_empty() {
                 let content = batch::content(&v).ok_or(12u32)?;
-                batch::parse(content, batch).ok_or(12u32)?;
+                if dictionary == DictionaryMode::Standalone {
+                    let result: Value = serde_json::from_str(content).map_err(|_| 12u32)?;
+                    result["commands"].as_array().ok_or(12u32)?;
+                } else {
+                    batch::parse(content, batch).ok_or(12u32)?;
+                }
                 reply.text = content.to_owned();
                 return Ok(2);
             }

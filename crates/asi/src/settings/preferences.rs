@@ -37,7 +37,7 @@ pub fn save(path: &Path, text: &str) -> std::io::Result<()> {
     }
     Ok(())
 }
-fn endpoint(dir: &Path, a: SocketAddr) -> PathBuf {
+pub(crate) fn endpoint(dir: &Path, a: SocketAddr) -> PathBuf {
     dir.join("servers")
         .join(format!(
             "{}_{}",

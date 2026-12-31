@@ -58,6 +58,8 @@ mod service;
 mod menu_bridge;
 #[path = "settings/preferences.rs"]
 mod preferences;
+#[path = "settings/dictionary.rs"]
+mod dictionary;
 #[cfg(test)]
 #[path = "settings/classic_menu.rs"]
 mod classic_menu;

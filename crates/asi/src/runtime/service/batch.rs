@@ -43,6 +43,7 @@ enum Attempt {
 }
 
 struct Sent {
+    dictionary: Option<u64>,
     keys: Vec<String>,
     attempt: Attempt,
     started: Instant,
@@ -230,7 +231,14 @@ impl Queue {
             return false;
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let dictionary = if self.is_llm() && matches!(self.surface, 1 | 2 | 512) && attempt == Attempt::Incoming {
+            crate::dictionary::request(&keys)
+        } else { None };
+        if self.surface == 512 && dictionary.is_none() {
+            return true;
+        }
         let batch = Batch {
+            dictionary: dictionary.is_some(),
             command: self.command.filter(|_| attempt == Attempt::Draft && self.surface == 64),
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             surface: self.surface,
@@ -279,6 +287,7 @@ impl Queue {
         self.sent.insert(
             batch.id,
             Sent {
+                dictionary,
                 keys: batch.items,
                 attempt,
                 started: Instant::now(),
@@ -458,6 +467,9 @@ impl Service {
             if job.keys.len() != batch.replies.len() {
                 return false;
             }
+            if let Some(epoch) = job.dictionary {
+                crate::dictionary::record(epoch, &job.keys, batch.commands);
+            }
             let mut transient = Vec::new();
             let mut accepted = 0;
             let mut retry_rows = 0;
@@ -564,6 +576,7 @@ mod tests {
             })
             .collect();
         serde_json::to_string(&BatchResult {
+            commands: vec![],
             id: batch.id,
             replies,
         })

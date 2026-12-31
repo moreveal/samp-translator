@@ -199,6 +199,8 @@ pub struct CommandBudget {
 
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
+    #[serde(default)]
+    pub dictionary: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandBudget>,
     pub id: u64,
@@ -213,6 +215,8 @@ pub struct Batch {
 
 #[derive(Serialize, Deserialize)]
 pub struct BatchResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<[String; 3]>,
     pub id: u64,
     pub replies: Vec<Reply>,
 }

@@ -273,6 +273,21 @@ impl Default for State {
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 
+pub(crate) fn chat_model() -> Option<usize> {
+    let st = STATE.lock().unwrap();
+    let id = st.settings.selected(0);
+    matches!(st.settings.profiles.get(id)?.id, 2..=10).then_some(id)
+}
+
+pub(crate) fn dictionary_route(id: usize, pair: &str) -> Option<Route> {
+    let st = STATE.lock().unwrap();
+    if !st.settings.saved.contains(&id) { return None; }
+    let mut route = st.settings.route(id, pair, false);
+    route.cpu = false;
+    route.fallback = None;
+    Some(route)
+}
+
 // The fixture runs synchronously on the session thread. Restore settings
 // and discard the queued reachability check before polling resumes.
 pub fn preview_connections(local_only: bool, render: impl FnOnce() -> i32) -> i32 {
