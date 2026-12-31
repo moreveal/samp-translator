@@ -733,6 +733,8 @@ bool consumeEscape(UINT msg, WPARAM key, LPARAM data) {
 LRESULT CALLBACK menuMessages(int code, WPARAM action, LPARAM data) {
     if (code == HC_ACTION && action == PM_REMOVE) {
         auto msg = reinterpret_cast<MSG *>(data);
+        if (msg->hwnd == attached)
+            observeHoverInput(msg->message, msg->wParam, GetTickCount64());
         if (msg->wParam == VK_ESCAPE && attached &&
             (msg->hwnd == attached || IsChild(attached, msg->hwnd)) &&
             consumeEscape(msg->message, msg->wParam, msg->lParam)) {
@@ -776,6 +778,7 @@ ULONGLONG arrowDraft = 0;
 unsigned editClicks = 0;
 extern "C" bool onlineKeyboard(UINT, WPARAM);
 bool consumeChatMessage(HWND hwnd, UINT &msg, WPARAM key, LPARAM &data) {
+    observeHoverInput(msg, key, GetTickCount64());
     if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY || msg == WM_CANCELMODE ||
         (msg == WM_ACTIVATEAPP && !key)) {
         draft.enterUntil = 0;

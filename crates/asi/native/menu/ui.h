@@ -41,6 +41,16 @@ struct RoomHover {
     Item item;
 };
 inline thread_local RoomHover roomHover;
+inline std::atomic<ULONGLONG> hoverAfter{};
+inline void observeHoverInput(UINT msg, WPARAM key, ULONGLONG now) {
+    if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL || msg == WM_MOUSELEAVE ||
+        msg == WM_KILLFOCUS || msg == WM_CANCELMODE || (msg == WM_ACTIVATEAPP && !key) ||
+        (msg == WM_KEYDOWN && (key == VK_PRIOR || key == VK_NEXT)))
+        hoverAfter.store(now + 180);
+}
+inline bool hoverAllowed(bool focused, bool cursorVisible, POINT point, const RECT &bounds, ULONGLONG now) {
+    return focused && cursorVisible && now >= hoverAfter.load() && PtInRect(&bounds, point);
+}
 struct Frame {
     bool external = false;
     unsigned version = 0, profile = 0, flags = 47;

@@ -221,6 +221,17 @@ int checkRoom(const Frame &frame) {
 }
 } // namespace
 extern "C" int st_check_editor() {
+    const auto previousHover = hoverAfter.load();
+    const RECT rowBounds{10, 10, 90, 30};
+    observeHoverInput(WM_MOUSEWHEEL, 0, 100);
+    observeHoverInput(WM_KEYDOWN, VK_NEXT, 200);
+    const bool stable = !hoverAllowed(true, true, {20, 20}, rowBounds, 300) &&
+        hoverAllowed(true, true, {20, 20}, rowBounds, 380) &&
+        !hoverAllowed(true, true, {20, 30}, rowBounds, 380) &&
+        !hoverAllowed(false, true, {20, 20}, rowBounds, 380) &&
+        !hoverAllowed(true, false, {20, 20}, rowBounds, 380);
+    hoverAfter.store(previousHover);
+    if (!stable) return -__LINE__;
     if (inputBase)
         return -__LINE__;
     static unsigned char owner[0x1500]{}, edit[512]{}, dialog[64]{};

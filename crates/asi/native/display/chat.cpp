@@ -212,6 +212,9 @@ static std::atomic<bool> displayChanged{};
 static unsigned refreshPasses = 0;
 std::atomic<bool> refreshCursor{};
 static int __cdecl finishChat(void *chat, int busy) {
+    struct ClearHover {
+        ~ClearHover() { roomHover = {}; }
+    } clearHover;
     auto f = current();
     if (!f)
         return 0;
@@ -266,11 +269,21 @@ static int __cdecl finishChat(void *chat, int busy) {
         ownsCursor = false;
     }
     const Hit *hit = nullptr;
-    if ((f->flags & 32) && !busy && focused && field<int>(chat, 8) != 0 && (mode == 2 || mode == 3) &&
-        !(GetAsyncKeyState(VK_RBUTTON) & 0x8000)) {
-        POINT p{};
-        GetCursorPos(&p);
-        ScreenToClient(cp.hFocusWindow, &p);
+    POINT p{};
+    RECT client{};
+    const auto now = GetTickCount64();
+    const bool pointer = (f->flags & 32) && !busy && focused &&
+        !(GetAsyncKeyState(VK_RBUTTON) & 0x8000) && GetCursorPos(&p) &&
+        ScreenToClient(cp.hFocusWindow, &p) && GetClientRect(cp.hFocusWindow, &client) &&
+        PtInRect(&client, p);
+    const bool nativeCursor = mode == 2 || mode == 3;
+    if (!roomHover.item.original.empty()) {
+        CURSORINFO info{sizeof(CURSORINFO)};
+        const bool visible = nativeCursor || (GetCursorInfo(&info) && (info.flags & CURSOR_SHOWING));
+        if (!hoverAllowed(pointer, visible, p, roomHover.bounds, now))
+            roomHover = {};
+    }
+    if (pointer && nativeCursor && field<int>(chat, 8) != 0 && now >= hoverAfter.load()) {
         auto bar = field<void *>(chat, 278 + 8);
         int start = bar ? field<int>(bar, 142) : 0;
         int count = std::clamp(field<int>(chat, 0), 0, 100);
@@ -303,7 +316,6 @@ static int __cdecl finishChat(void *chat, int busy) {
     }
     updateDraft(*f, focused, toggle || settingsVisible.load());
     bool open = renderUi(dev, *f, hit, toggle);
-    roomHover = {};
     if (f->external)
         hits.fill(Hit{});
     if (focused && g && refreshCursor.exchange(false) && open && ownsCursor && mode == 2) {
