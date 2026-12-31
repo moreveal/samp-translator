@@ -161,6 +161,19 @@ pub(crate) enum DisplayEvent {
     RoomControlObserved,
     RoomControlDrawn,
     UiFontUploadFailed,
+    OverlaySkippedOffscreen,
+    OverlayAtEndScene,
+    OverlayDirect,
+}
+#[unsafe(no_mangle)]
+extern "C" fn ui_overlay_event(stage: u32) {
+    use DisplayEvent::*;
+    match stage {
+        1 => OverlaySkippedOffscreen,
+        2 => OverlayAtEndScene,
+        3 => OverlayDirect,
+        _ => return,
+    }.record();
 }
 #[unsafe(no_mangle)]
 extern "C" fn ui_font_upload_failed() {

@@ -67,7 +67,9 @@ The main D135A5CD atlas omits Latin Extended-A. Its two embedded fonts contain Å
 
 ### Overlay fonts and DX9 recovery
 
-Chat provides the last observed row and input geometry. Build the ImGui frame there and submit the full overlay once at the existing EndScene callback so later SA-MP dialogs cannot cover it. If that callback is unavailable or missed, draw directly. A device reset drops pending draw data. Revisit this boundary if a client starts rendering its controls after EndScene. Use the cursor for both chat tooltips and the bottom edge of each native field for draft previews.
+Chat provides the last observed row and input geometry. Build the ImGui frame there and submit the overlay once at the visible EndScene so later SA-MP dialogs stay behind it. The device can end several scenes, including a cached texture the size of the screen. Check the active render target against the primary back buffer before submitting. Skip intermediate surfaces without consuming the pending frame. Release both surface references immediately. The hidden dictionary fixture specifies its capture surface explicitly.
+
+If the callback is unavailable or missed, draw directly on the back buffer until the visible callback resumes. A new frame or device reset discards pending draw data. This keeps the existing render callbacks and avoids writing to a texture that can outlive a drag or a closed menu. Revisit the boundary if a client presents a different swap chain or draws its controls after EndScene. Use the cursor for both chat tooltips and the bottom edge of each native field for draft previews.
 
 The [overlay atlas](../crates/asi/native/menu/fonts.inl) serves settings, drafts and originals on hover. It includes the selected language pair, menu script, shared Latin text, punctuation and icons. The larger title face needs only the product name. Mixed text can add another script for the current draw. Outside a Chinese or Korean route, only the Chinese and Korean characters in the visible text and menu are requested. A change in coverage replaces the atlas. Keeping full coverage on an active East Asian route avoids rebuilding it as each new draft arrives.
 

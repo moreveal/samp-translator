@@ -9,7 +9,8 @@ bool testChatFont(IDirect3DDevice9 *, const Frame &);
 int previewMaterials(IDirect3DDevice9 *);
 extern "C" bool preview_setting(unsigned profile, unsigned expected);
 
-static bool capture(IDirect3DDevice9 *dev, const wchar_t *name) {
+template<class Inspect>
+static bool readTarget(IDirect3DDevice9 *dev, Inspect inspect) {
     IDirect3DSurface9 *src = nullptr, *dst = nullptr;
     if (FAILED(dev->GetRenderTarget(0, &src)))
         return false;
@@ -21,22 +22,66 @@ static bool capture(IDirect3DDevice9 *dev, const wchar_t *name) {
         D3DLOCKED_RECT data{};
         if (SUCCEEDED(dev->GetRenderTargetData(src, dst)) &&
             SUCCEEDED(dst->LockRect(&data, nullptr, D3DLOCK_READONLY))) {
-            FILE *file = nullptr;
-            if (!_wfopen_s(&file, name, L"wb")) {
-                BITMAPFILEHEADER head{0x4d42, 54 + info.Width * info.Height * 4, 0, 0, 54};
-                BITMAPINFOHEADER shape{40, LONG(info.Width), -LONG(info.Height), 1, 32, BI_RGB};
-                fwrite(&head, 14, 1, file);
-                fwrite(&shape, 40, 1, file);
-                for (unsigned y = 0; y < info.Height; y++)
-                    fwrite((char *)data.pBits + y * data.Pitch, 4, info.Width, file);
-                ok = fclose(file) == 0;
-            }
+            ok = inspect(info, data);
             dst->UnlockRect();
         }
         dst->Release();
     }
     src->Release();
     return ok;
+}
+
+static bool capture(IDirect3DDevice9 *dev, const wchar_t *name) {
+    return readTarget(dev, [&](const D3DSURFACE_DESC &info, const D3DLOCKED_RECT &data) {
+        FILE *file = nullptr;
+        if (_wfopen_s(&file, name, L"wb")) return false;
+        BITMAPFILEHEADER head{0x4d42, 54 + info.Width * info.Height * 4, 0, 0, 54};
+        BITMAPINFOHEADER shape{40, LONG(info.Width), -LONG(info.Height), 1, 32, BI_RGB};
+        fwrite(&head, 14, 1, file);
+        fwrite(&shape, 40, 1, file);
+        for (unsigned y = 0; y < info.Height; y++)
+            fwrite((char *)data.pBits + y * data.Pitch, 4, info.Width, file);
+        return fclose(file) == 0;
+    });
+}
+
+// Inspect the rendered pixels, not just ImGui's requested position. A cached
+// copy at the drag origin would keep the visible bounds from moving.
+static bool menuBounds(IDirect3DDevice9 *dev, RECT &bounds) {
+    return readTarget(dev, [&](const D3DSURFACE_DESC &info, const D3DLOCKED_RECT &data) {
+        if (info.Format != D3DFMT_X8R8G8B8 && info.Format != D3DFMT_A8R8G8B8) return false;
+        bounds = {LONG(info.Width), LONG(info.Height), 0, 0};
+        for (LONG y = 0; y < LONG(info.Height); ++y) {
+            auto row = reinterpret_cast<const DWORD *>(static_cast<const char *>(data.pBits) + y * data.Pitch);
+            for (LONG x = 0; x < LONG(info.Width); ++x) {
+                if ((row[x] & 0xffffff) == 0x293949) continue;
+                bounds.left = std::min(bounds.left, x);
+                bounds.top = std::min(bounds.top, y);
+                bounds.right = std::max(bounds.right, x + 1);
+                bounds.bottom = y + 1;
+            }
+        }
+        return true;
+    });
+}
+
+// A cached chat surface can be exactly the size of the back buffer. End its
+// scene before the game finishes the visible frame.
+static bool endCachedScene(IDirect3DDevice9 *d) {
+    IDirect3DSurface9 *screen = nullptr, *cache = nullptr;
+    D3DSURFACE_DESC info{};
+    RECT pixels{};
+    if (FAILED(d->GetRenderTarget(0, &screen))) return false;
+    bool ok = SUCCEEDED(screen->GetDesc(&info)) &&
+              SUCCEEDED(d->CreateRenderTarget(info.Width, info.Height, info.Format,
+                        D3DMULTISAMPLE_NONE, 0, FALSE, &cache, nullptr)) &&
+              SUCCEEDED(d->SetRenderTarget(0, cache)) &&
+              SUCCEEDED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)) &&
+              SUCCEEDED(d->EndScene()) && menuBounds(d, pixels) && IsRectEmpty(&pixels) && !previewLateFrame();
+    if (FAILED(d->SetRenderTarget(0, screen))) ok = false;
+    screen->Release();
+    if (cache) cache->Release();
+    return ok && SUCCEEDED(d->BeginScene());
 }
 // CreateDevice and Reset both mutate their presentation parameters. A later
 // reset must start from the fixture's original window and back buffer format.
@@ -289,7 +334,7 @@ static int dictionaryCapture(IDirect3DDevice9 *d, const Frame &f, int check, con
     for (int i = 0; ok && i < 6; ++i) {
         ok = SUCCEEDED(d->Clear(0,nullptr,D3DCLEAR_TARGET,0xff293949,1,0)) && SUCCEEDED(d->BeginScene());
         if (ok) {
-            bool shown = renderUi(d, sample, nullptr, false, true, check);
+            bool shown = renderUi(d, sample, nullptr, false, true, check, false, target);
             ok = SUCCEEDED(d->EndScene()) && previewLateFrame() && (i < 5 || shown);
         }
     }
@@ -365,6 +410,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     const bool switches = check == 53 || check == 54;
     const int passes = check == 54 ? 22 : check == 40 ? 40 : check == 41 ? 24 : check == 46 ? 21 :
                        (tip || check == 53) ? 9 : menuInput ? 14 : check ? 3 : 1;
+    RECT dragOrigin{};
     for (int pass = 0; pass < passes; ++pass) {
         const bool partialUpload = check == 1 && pass == 1;
         if ((check == 2 && pass > 0) || partialUpload) {
@@ -410,7 +456,30 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
             D3DRECT dialog{130,120,624,280};
             d->Clear(1,&dialog,D3DCLEAR_TARGET,0xff18191c,1,0);
         }
+        if (check == 36) {
+            if ((pass == 2 || pass == 5) && !endCachedScene(d)) return -__LINE__;
+            if (pass == 9) {
+                // Miss two consecutive screen callbacks. Each replacement frame
+                // must draw immediately and the next regular frame must recover.
+                for (int i = 0; i < 2; ++i) {
+                    if (!endCachedScene(d) ||
+                        FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)))
+                        return -__LINE__;
+                    if (!renderUi(d, *f, nullptr, false, true, check)) return -__LINE__;
+                }
+            }
+        }
         d->EndScene();
+        if (check == 36 && pass >= 2) {
+            RECT bounds{};
+            if (previewLateFrame() == (pass == 9) || !menuBounds(d, bounds) || IsRectEmpty(&bounds))
+                return -__LINE__;
+            if (pass == 2) dragOrigin = bounds;
+            RECT expected = dragOrigin;
+            const int step = std::min(pass - 2, 5);
+            OffsetRect(&expected, 10 * step, 7 * step);
+            if (!EqualRect(&expected, &bounds)) return -__LINE__;
+        }
         if (switches) {
             // Observe the real settings mailbox without consuming the session's action.
             unsigned expected = check == 53 || pass < 4 ? 0 : pass < 9 ? 4931 : pass < 14 ? 4935 : 4943;

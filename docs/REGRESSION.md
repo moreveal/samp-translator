@@ -82,6 +82,10 @@ Prefer the input frame callback so other plugins can attach to both chat functio
 
 ## Settings over gameplay
 
+DX9 case 36 drags the settings window in five steps. It ends intermediate scenes on a second surface with the screen dimensions. That surface must stay clear and the visible pixel bounds must move with the pointer on every step. Two consecutive missed screen callbacks must still show the window, then late submission must resume. Inspect `menu-moved.bmp` in the preview directory.
+
+In the game, drag the panel across the screen while chat updates, then close it. Check for a single panel throughout the drag and no trace after closing. Inspect `startup.log` for `OverlaySkippedOffscreen`, `OverlayAtEndScene` and `OverlayDirect`. Each appears once if its path ran.
+
 Use a private R3-1 session. Keep a chat row visible outside the panel. Enable original hover, move over that row with settings open and compare the colors. Open each language picker and scroll down and up without selecting a new language. One notch moves three rows away from the bounds. Confirm neither selection changes. With an active outgoing draft, toggle the menu. Verify the draft remains visible, the menu receives clicks and no queued send takes place. Repeat at a small resolution and after Alt+Tab.
 
 The hidden DX9 run saves languages.bmp, your-language.bmp, menu-original.bmp and menu-draft.bmp in target/preview/SAMPTranslator. It simulates messages and checks the actual scroll offset. Physical wheel delivery in a game remains a separate check. For diagnosis inspect startup.log for the first wheel, scroll, draft and original alongside settings events. These markers contain no message text.

@@ -58,7 +58,8 @@ impl Diagnostics {
                               RoomFontRefreshRequested, RoomFontRangesSubmitted,
                               RoomFontRefreshRejected, RoomDefaultFontSupplement,
                               RoomFontSupplementUnavailable, RoomFontNativeCoverage, RoomFontHookUnavailable,
-                              RoomControlObserved, RoomControlDrawn, UiFontUploadFailed] {
+                              RoomControlObserved, RoomControlDrawn, UiFontUploadFailed,
+                              OverlaySkippedOffscreen, OverlayAtEndScene, OverlayDirect] {
                     if (display & !self.recorded_display) & (1 << stage as u32) != 0 {
                         let _ = writeln!(log, "display: {stage:?}");
                     }

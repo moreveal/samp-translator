@@ -10,6 +10,7 @@
 extern "C" bool st_end_scene(void *,void *,void **);
 extern "C" void chat_event(unsigned);
 extern "C" void ui_font_upload_failed();
+extern "C" void ui_overlay_event(unsigned);
 namespace {
 
 Snapshot latest;
@@ -1068,25 +1069,49 @@ void draftBar(float scaleX, float scaleY, float scale) {
     End();
     PopStyleVar();
 }
-// SA-MP can still draw dialogs and input after chat. Submit the whole overlay
-// once at the end of this scene, before ImGui can reuse its draw lists.
-using EndSceneFn=HRESULT(WINAPI *)(IDirect3DDevice9 *);
-void *nextScene=nullptr;
-void *sceneTarget=nullptr;
-thread_local ImDrawData *pendingOverlay=nullptr;
-thread_local bool pendingOriginal=false;
-thread_local bool lateFrame=false;
-HRESULT WINAPI finishScene(IDirect3DDevice9 *d){
-    if(pendingOverlay && d==device && ctx){
-        auto draw=pendingOverlay;
-        pendingOverlay=nullptr;
-        auto previous=ImGui::GetCurrentContext();
-        ImGui::SetCurrentContext(ctx);
-        ImGui_ImplDX9_RenderDrawData(draw);
-        ImGui::SetCurrentContext(previous);
-        lateFrame=true;
-        if (pendingOriginal) chat_event(2048);
+// One device can finish several scenes per frame, including a cached chat
+// texture with the same dimensions as the screen. Only draw on the output
+// surface. The fixture owns its explicit capture target until EndScene.
+bool onOutput(IDirect3DDevice9 *d, IDirect3DSurface9 *previewTarget) {
+    IDirect3DSurface9 *active = nullptr, *back = nullptr;
+    if (FAILED(d->GetRenderTarget(0, &active)) || !active) return false;
+    const bool match = previewTarget ? active == previewTarget :
+        SUCCEEDED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) && active == back;
+    if (back) back->Release();
+    active->Release();
+    return match;
+}
+
+using EndSceneFn = HRESULT(WINAPI *)(IDirect3DDevice9 *);
+void *nextScene = nullptr;
+void *sceneTarget = nullptr;
+struct OverlayPass {
+    ImDrawData *draw = nullptr;
+    IDirect3DSurface9 *previewTarget = nullptr;
+    bool original = false;
+    bool awaitingScene = false;
+};
+thread_local OverlayPass pendingOverlay;
+thread_local bool lateFrame = false;
+void finishOverlay(IDirect3DDevice9 *d) {
+    if (!onOutput(d, pendingOverlay.previewTarget)) {
+        ui_overlay_event(1);
+        return;
     }
+    const auto pass = pendingOverlay;
+    pendingOverlay = {};
+    if (!pass.draw) return; // The direct fallback already submitted this frame.
+    auto previous = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGui_ImplDX9_RenderDrawData(pass.draw);
+    ImGui::SetCurrentContext(previous);
+    lateFrame = true;
+    ui_overlay_event(2);
+    if (pass.original) chat_event(2048);
+}
+HRESULT WINAPI finishScene(IDirect3DDevice9 *d) {
+    if (pendingOverlay.awaitingScene && d == device && ctx)
+        finishOverlay(d);
     return reinterpret_cast<EndSceneFn>(nextScene)(d);
 }
 bool lateSupported(IDirect3DDevice9 *d){
@@ -1297,14 +1322,14 @@ Snapshot current() { return std::atomic_load(&latest); }
 extern "C" void label_view(const float *, const float *);
 void lostUi() {
     label_view(nullptr, nullptr);
-    pendingOverlay=nullptr;
+    pendingOverlay = {};
     if (ctx && device) {
         ImGui::SetCurrentContext(ctx);
         invalidateUiObjects();
     }
 }
 bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, bool demo, int check,
-              bool failFontLock) {
+              bool failFontLock, IDirect3DSurface9 *previewTarget) {
     using namespace ImGui;
     if (!demo && d && f.mode && (f.flags & 8) && !(f.flags & 16)) {
         D3DMATRIX view{}, projection{};
@@ -1314,8 +1339,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         else
             label_view(nullptr, nullptr);
     }
-    const bool missedScene=pendingOverlay!=nullptr;
-    pendingOverlay=nullptr;
+    const bool missedScene = pendingOverlay.awaitingScene && d == device;
+    pendingOverlay = {};
     lateFrame=false;
     static unsigned menuProfile = 0;
     const bool escapeMenu = settingsCloseRequested.exchange(false);
@@ -1556,8 +1581,10 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         panel = false;
         ++moveTest;
         io.MousePos = moveTest == 0 ? ImVec2(12, 12) : movePoint;
-        if (moveTest >= 3) {io.MousePos.x += 50; io.MousePos.y += 35;}
-        io.MouseDown[0] = moveTest == 0 || moveTest == 2 || moveTest == 3;
+        const int step = std::clamp(moveTest - 2, 0, 5);
+        io.MousePos.x += 10 * step;
+        io.MousePos.y += 7 * step;
+        io.MouseDown[0] = moveTest == 0 || (moveTest >= 2 && moveTest <= 7);
     } else {
         moveTest = -1;
     }
@@ -1775,11 +1802,18 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             }
         draws->DisplaySize = {float(vp.Width), float(vp.Height)};
     }
-    if (draws->TotalVtxCount && !missedScene && lateSupported(d)) {
-        pendingOriginal = drewOriginal;
-        pendingOverlay = draws;
-    } else
-        ImGui_ImplDX9_RenderDrawData(draws);
+    if (draws->TotalVtxCount) {
+        const bool late = lateSupported(d);
+        // After a missed screen callback, draw directly on every visible frame
+        // until that callback resumes. Never draw the fallback into a cache.
+        const bool direct = (!late || missedScene) && onOutput(d, previewTarget);
+        if (late)
+            pendingOverlay = {direct ? nullptr : draws, previewTarget, drewOriginal, true};
+        if (direct) {
+            ImGui_ImplDX9_RenderDrawData(draws);
+            ui_overlay_event(3);
+        }
+    }
     if (!demo && menu && book::state.open && !book::state.requested.empty()) {
         std::string command;
         command.swap(book::state.requested);

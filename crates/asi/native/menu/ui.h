@@ -66,6 +66,6 @@ struct Hit {
 using Snapshot = std::shared_ptr<const Frame>;
 Snapshot current();
 bool renderUi(IDirect3DDevice9 *, const Frame &, const Hit *, bool, bool = false, int = 0,
-              bool failFontLock = false);
+              bool failFontLock = false, IDirect3DSurface9 *previewTarget = nullptr);
 void lostUi();
 extern "C" void apply_settings(int mode, unsigned flags, unsigned profile);
