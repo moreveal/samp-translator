@@ -209,6 +209,13 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
             replies: items.iter().map(|_| Reply { status: 12, ..Reply::default() }).collect(),
         };
     }
+    let budget = command.filter(|c| surface == 64 && c.compact);
+    let prompt = Prompt {
+        input: None,
+        dictionary: mode,
+        outgoing: matches!(surface, 64 | 128),
+        budget: budget.map(|c| c.bytes),
+    };
     let envelope = |target: Value| {
         let source = match surface {
             512 => "command dictionary",
@@ -226,7 +233,7 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
         let field = single.then(|| fields.first()).flatten();
         let mut metadata = json!({"surface":source, "references":context, "field":field});
         if dictionary { metadata["dictionary"] = json!(true); }
-        if surface == 64 && let Some(limit) = command && limit.compact {
+        if let Some(limit) = budget {
             metadata["output_budget"] = json!({
                 "bytes": limit.bytes,
                 "code_page": limit.page,
@@ -243,7 +250,7 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
         return BatchResult {
             commands: vec![],
             id,
-            replies: vec![client.complete(p, pair, &items[0], false, &[], input.as_deref(), mode)],
+            replies: vec![client.complete(p, pair, &items[0], false, &[], Prompt { input: input.as_deref(), ..prompt })],
         };
     }
     let input = if array_field(p.id).is_some() {
@@ -264,7 +271,7 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
             .collect::<Vec<_>>();
         envelope(Value::Array(entries))
     };
-    let report = client.complete(p, pair, &input, false, &items, None, mode);
+    let report = client.complete(p, pair, &input, false, &items, prompt);
     let mut replies = Vec::with_capacity(items.len());
     let mut tokens = report.tokens;
     if mode == DictionaryMode::Standalone && report.status == 2 {

@@ -19,12 +19,23 @@ struct Translation {
 
 mod batch;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum DictionaryMode {
+    #[default]
     Off,
     Combined,
     Standalone,
 }
+
+#[derive(Clone, Copy, Default)]
+struct Prompt<'a> {
+    input: Option<&'a str>,
+    dictionary: DictionaryMode,
+    outgoing: bool,
+    budget: Option<usize>,
+}
+
+const PLAYER_VOICE: &str = "Keep the player's casing, punctuation and repeated letters. Match chat shorthand with natural local equivalents where they exist. Don't formalize casual writing.";
 
 // Compact only model input. Schema constraints, response IDs and array positions
 // must survive unchanged, including zero and false.
@@ -427,13 +438,15 @@ impl Client {
         let input = (!probe && (2..=10).contains(&p.id)).then(|| {
             encode_input(json!({"surface":"game text"}), json!(text))
         });
-        self.complete(p, pair, text, probe, &[], input.as_deref(), DictionaryMode::Off)
+        self.complete(p, pair, text, probe, &[], Prompt {
+            input: input.as_deref(), ..Prompt::default()
+        })
     }
 
-    fn complete(&self, p: &Profile, pair: &str, text: &str, probe: bool, batch: &[String], context: Option<&str>, dictionary: DictionaryMode) -> Reply {
+    fn complete(&self, p: &Profile, pair: &str, text: &str, probe: bool, batch: &[String], prompt: Prompt<'_>) -> Reply {
         let start = Instant::now();
         if probe || !(2..=10).contains(&p.id) {
-            return self.attempt(p, pair, text, probe, batch, OMIT_EFFORT, None, DictionaryMode::Off).0;
+            return self.attempt(p, pair, text, probe, batch, OMIT_EFFORT, None).0;
         }
         let key = format_id(p);
         let path = self.format_dir.as_ref().map(|dir| dir.join(&key));
@@ -454,7 +467,7 @@ impl Client {
         profile.format = known.unwrap_or(0) & !(OMIT_EFFORT | OMIT_BUDGET);
         let mut omitted = known.unwrap_or(0) & (OMIT_EFFORT | OMIT_BUDGET);
         loop {
-            let (mut reply, rejected) = self.attempt(&profile, pair, text, false, batch, omitted, context, dictionary);
+            let (mut reply, rejected) = self.attempt(&profile, pair, text, false, batch, omitted, Some(prompt));
             match rejected {
                 Some(Rejected::Budget) if omitted & OMIT_BUDGET == 0 => {
                     omitted |= OMIT_BUDGET;
@@ -494,8 +507,7 @@ impl Client {
         probe: bool,
         batch: &[String],
         omitted: u8,
-        context: Option<&str>,
-        dictionary: DictionaryMode,
+        prompt: Option<Prompt<'_>>,
     ) -> (Reply, Option<Rejected>) {
         let start = Instant::now();
         let mut rejected = None;
@@ -514,16 +526,19 @@ impl Client {
                 req.body[field] = json!(batch);
             } else if !batch.is_empty() {
                 batch::configure(&mut req.body, p, pair, batch);
-                if dictionary != DictionaryMode::Off {
-                    batch::configure_dictionary(&mut req.body, p, pair, dictionary);
-                }
             }
-            if let Some(input) = context {
-                req.body["messages"][1]["content"] = json!(input);
-                if let Some(limit) = serde_json::from_str::<Value>(input).ok()
-                    .and_then(|v| v.pointer("/context/output_budget/bytes").and_then(Value::as_u64))
-                    && (1..=128).contains(&limit)
-                {
+            if let Some(prompt) = prompt {
+                if prompt.dictionary != DictionaryMode::Off {
+                    batch::configure_dictionary(&mut req.body, p, pair, prompt.dictionary);
+                }
+                if let Some(input) = prompt.input {
+                    req.body["messages"][1]["content"] = json!(input);
+                }
+                if prompt.outgoing {
+                    let system = &mut req.body["messages"][0]["content"];
+                    *system = json!(format!("{}\n{PLAYER_VOICE}", system.as_str().unwrap_or_default()));
+                }
+                if let Some(limit) = prompt.budget.filter(|v| (1..=128).contains(v)) {
                     let system = &mut req.body["messages"][0]["content"];
                     *system = json!(format!("{}\nThe translated command body must fit {limit} bytes in the specified code page. Use concise natural wording. If the previous translation was too long, rephrase more briefly. Preserve all facts, intent, negation, names and numbers.", system.as_str().unwrap_or_default()));
                 }
@@ -649,7 +664,7 @@ impl Client {
             }
             if !batch.is_empty() {
                 let content = batch::content(&v).ok_or(12u32)?;
-                if dictionary == DictionaryMode::Standalone {
+                if prompt.is_some_and(|p| p.dictionary == DictionaryMode::Standalone) {
                     let result: Value = serde_json::from_str(content).map_err(|_| 12u32)?;
                     result["commands"].as_array().ok_or(12u32)?;
                 } else {

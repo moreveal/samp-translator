@@ -748,7 +748,7 @@ fn effort_fallback_preserves_batch_and_stops_after_one_retry() {
                 "ru-en",
                 r#"[{"id":0,"text":"Раз"},{"id":1,"text":"Два"}]"#,
                 false,
-                &["Раз".into(), "Два".into()], None, DictionaryMode::Off
+                &["Раз".into(), "Два".into()], Prompt::default()
             )
             .status,
         10
@@ -864,6 +864,26 @@ fn model_input_omits_empty_properties_without_changing_indices_or_runs() {
 }
 
 #[test]
+fn chat_style_is_scoped_to_the_players_own_messages() {
+    let route = Route {
+        profile: fixture(2), pair: "ru-en".into(), probe: false, catalog: false,
+        fallback: None, cpu: false,
+    };
+    for surface in [1, 2, 64, 128] {
+        let (addr, task) = server(200, chat(r#"{"translation":"like mine"}"#).to_string());
+        let job = Batch {
+            dictionary: false, id: 8, surface, items: vec!["как у мя".into()],
+            fields: vec![], context: vec![], command: None,
+        };
+        assert_eq!(batch::translate(&Client::new(addr), &route, job).replies[0].status, 2);
+        let (_, body) = task.join().unwrap();
+        let system = body["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(system.contains(PLAYER_VOICE), matches!(surface, 64 | 128));
+        assert_eq!(model_input(&body)["target"], "как у мя");
+    }
+}
+
+#[test]
 fn command_translation_gets_the_remaining_wire_budget() {
     let (addr, task) = server(200, chat(r#"{"translation":"Hola"}"#).to_string());
     let route = Route {
@@ -878,6 +898,7 @@ fn command_translation_gets_the_remaining_wire_budget() {
     assert_eq!(batch::translate(&Client::new(addr), &route, job).replies[0].text, "Hola");
     let (_, body) = task.join().unwrap();
     assert!(body["messages"][0]["content"].as_str().unwrap().contains("125 bytes"));
+    assert!(body["messages"][0]["content"].as_str().unwrap().contains(PLAYER_VOICE));
     assert_eq!(model_input(&body)["context"]["output_budget"]["previous_translation_too_long"], true);
 }
 
