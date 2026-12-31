@@ -80,7 +80,8 @@ const char *bookTitles[][4] = {
     {"Словарь команд","Command dictionary","Словник команд","命令词典"},
     {"Изменить команду","Edit command","Змінити команду","编辑命令"},
     {"Новая команда","New command","Нова команда","新命令"},
-    {"Перевод словаря","Translate dictionary","Переклад словника","翻译词典"}
+    {"Перевод словаря","Translate dictionary","Переклад словника","翻译词典"},
+    {"Переименовать категорию","Rename category","Перейменувати категорію","重命名分类"}
 };
 const char *languages[][languageCount] = {
     {"Английский", "Русский", "Украинский", "Белорусский", "Итальянский", "Болгарский", "Испанский",
@@ -1379,7 +1380,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     if (!menu)
         locale = (f.flags >> 6) & 3;
-    const bool checkBook = demo && check >= 60 && check <= 71;
+    const bool checkBook = demo && ((check >= 60 && check <= 71) || check == 73);
     static int bookCase = 0, bookPass = 0;
     if (checkBook) {
         if (bookCase != check) {
@@ -1408,7 +1409,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menuProfile = f.profile;
         panel = false;
         hint = {};
-        locale = check == 60 ? englishLocale : 0;
+        locale = check == 60 || check == 73 ? englishLocale : 0;
     } else if (bookCase) {
         book::state = {};
         bookCase = 0;
@@ -1663,11 +1664,12 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         // Exercise the first group's fold button and all three independent row actions.
         const float width = std::min(530.f,io.DisplaySize.x-16);
         const float height = std::min(book::state.listHeight,io.DisplaySize.y-20);
-        const bool click = check == 62 || check == 64 || check == 67 || check == 69 || check == 70;
+        const bool click = check == 62 || check == 64 || check == 67 || check == 69 || check == 70 || check == 73;
         io.MousePos = ImVec2(2,2);
         if (bookPass >= 2 && bookPass <= 4 && click)
-            io.MousePos = {(io.DisplaySize.x-width)*.5f+(check==70 ? width-33 : check==62 ? width-68 : check==67 ? width-40 : 56),
-                           (io.DisplaySize.y-height)*.5f+(check==70 ? 29 : check==64 ? 132 : 168)};
+            io.MousePos = {(io.DisplaySize.x-width)*.5f+(check==70 ? width-33 : check==73 ? width-78 :
+                           check==62 ? width-68 : check==67 ? width-40 : 56),
+                           (io.DisplaySize.y-height)*.5f+(check==70 ? 29 : check==64 || check==73 ? 132 : 168)};
         io.MouseDown[0] = bookPass == 3 && click;
     }
     if (menu && (panel || pathOpen || book::state.open) && listWheel)
@@ -1830,6 +1832,15 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         if (check == 69) return s.requested == "/pay" && s.deleting.empty() && !s.editing;
         if (check == 70) return GetCurrentContext()->OpenPopupStack.Size == 1;
         if (check == 71) return s.reset == book::Reset::Clear && dictionary_count(f.profile) == 8;
+        if (check == 73) {
+            for (auto p = book::renameLabel(); *p;) {
+                unsigned code;
+                p += ImTextCharFromUtf8(&code,p,nullptr);
+                if (!heading->FindGlyphNoFallback(ImWchar(code))) return false;
+            }
+            return s.editing && !s.renaming.empty() && s.renaming == s.category &&
+                s.requested.empty() && s.collapsed.empty() && s.deleting.empty();
+        }
         if (!s.requested.empty()) return false;
         if (check == 64) return s.collapsed.size() == 1;
         if (check == 67) return s.deleting == "/pay" && !s.editing;

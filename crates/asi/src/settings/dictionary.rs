@@ -1,6 +1,6 @@
 //! Per-endpoint command notes. Model output never becomes a game action.
 use crate::{preferences, service::Service, view::MODES};
-use samp_text::{Document, Kind, Page};
+use samp_text::{Document, Kind, Page, command_variants};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +24,49 @@ struct Book {
     icons: BTreeMap<String, u8>,
     #[serde(default)]
     hidden: BTreeSet<String>,
+    // Older books stored one shared description for a compact command.
+    // Only these inherited descriptions may be refined on first observation.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    inherited: BTreeSet<String>,
+}
+
+impl Book {
+    fn known(&self, name: &str) -> bool {
+        self.hidden.contains(name) || self.rows.contains_key(name) && !self.inherited.contains(name)
+    }
+
+    fn expand_legacy(&mut self) {
+        let groups: Vec<_> = self.hidden.iter().chain(self.rows.keys())
+            .filter(|s| s.contains('(')).cloned().collect();
+        for token in groups {
+            let variants = command_variants(&token);
+            if variants.is_empty() || self.rows.len() + self.hidden.len() + variants.len() > 2049 {
+                continue;
+            }
+            let entry = self.rows.remove(&token);
+            let hidden = self.hidden.remove(&token);
+            for name in variants {
+                if self.rows.contains_key(&name) || self.hidden.contains(&name) {
+                    continue;
+                }
+                if hidden {
+                    self.hidden.insert(name);
+                } else if let Some(pair) = &entry {
+                    self.inherited.insert(name.clone());
+                    self.rows.insert(name, pair.clone());
+                }
+            }
+        }
+        self.inherited.retain(|name| self.rows.contains_key(name));
+    }
+
+    fn set_icon(&mut self, category: &str, icon: u32) {
+        if (1..=8).contains(&icon) {
+            self.icons.insert(category.to_owned(), icon as u8);
+        } else {
+            self.icons.remove(category);
+        }
+    }
 }
 #[derive(Default)]
 struct State {
@@ -55,8 +98,7 @@ impl Claim {
             return None;
         }
         let mut next = self.clone();
-        next.names
-            .retain(|name| !st.book.rows.contains_key(name) && !st.book.hidden.contains(name));
+        next.names.retain(|name| !st.book.known(name));
         (!next.names.is_empty()).then_some(next)
     }
 
@@ -81,12 +123,8 @@ fn names(keys: &[String]) -> BTreeSet<String> {
     let mut result = BTreeSet::new();
     for key in keys.iter().filter(|s| s.contains('/')) {
         let text = crate::online::visible_key(key);
-        if let Ok(doc) = Document::new(text.as_bytes(), Page::Utf8, &[]) {
-            for (kind, token) in doc.spans() {
-                if kind == Kind::Command && clean(token, 64) {
-                    result.insert(token.to_owned());
-                }
-            }
+        for token in Document::commands_in(&text).filter(|s| clean(s, 64)) {
+            result.extend(command_variants(token));
         }
     }
     result
@@ -95,8 +133,7 @@ impl State {
     fn needed(&self, name: &str, now: Instant) -> bool {
         self.book.enabled
             && self.book.rows.len() + self.book.hidden.len() < 2048
-            && !self.book.rows.contains_key(name)
-            && !self.book.hidden.contains(name)
+            && !self.book.known(name)
             && self.claimed.get(name).is_none_or(|until| *until <= now)
     }
 
@@ -149,6 +186,7 @@ impl State {
                 })
             {
                 st.book = book;
+                st.book.expand_legacy();
             } else {
                 st.path = None;
                 st.error = true;
@@ -160,6 +198,7 @@ impl State {
         let Some(path) = &self.path else { return false };
         let categories: BTreeSet<_> = book.rows.values().map(|v| &v[0]).collect();
         book.icons.retain(|name, _| categories.contains(name));
+        book.inherited.retain(|name| book.rows.contains_key(name));
         if book.rows.len() + book.hidden.len() > 2048
             || preferences::save(path, &serde_json::to_string(&book).unwrap()).is_err()
         {
@@ -170,6 +209,23 @@ impl State {
         self.revision = self.revision.wrapping_add(1);
         self.error = false;
         true
+    }
+
+    fn rename_category(&mut self, old: &str, new: &str, icon: u32) -> bool {
+        if !clean(new, 96) || !self.book.rows.values().any(|v| v[0] == old)
+            || old != new && self.book.rows.values().any(|v| v[0] == new)
+        {
+            return false;
+        }
+        // Always edit the complete server book, including rows hidden by search.
+        let mut book = self.book.clone();
+        for [category, _] in book.rows.values_mut() {
+            if category == old {
+                *category = new.to_owned();
+            }
+        }
+        book.set_icon(new, icon);
+        self.save(book)
     }
     fn reset_entries(&mut self, clear_all: bool) -> bool {
         let mut book = self.book.clone();
@@ -194,6 +250,7 @@ impl State {
         }
         let mut book = self.book.clone();
         let mut answered = BTreeSet::new();
+        let mut refined = false;
         for [name, category, description] in entries {
             if book.rows.len() + book.hidden.len() >= 2048 {
                 claim.names.clear();
@@ -208,18 +265,21 @@ impl State {
                 && clean(&description, 256)
                 && description.split_whitespace().count() <= 4
             {
-                book.rows.entry(name).or_insert([category, description]);
+                if book.inherited.remove(&name) {
+                    book.rows.get_mut(&name).unwrap()[1] = description;
+                    refined = true;
+                } else {
+                    book.rows.entry(name).or_insert([category, description]);
+                }
             }
         }
         let added = book.rows.len() - self.book.rows.len();
-        if added > 0 && !self.save(book) {
+        if (added > 0 || refined) && !self.save(book) {
             claim.names.clear();
             return 0;
         }
         claim.names.retain(|name| {
-            !answered.contains(name)
-                && !self.book.rows.contains_key(name)
-                && !self.book.hidden.contains(name)
+            !answered.contains(name) && !self.book.known(name)
         });
         added
     }
@@ -361,6 +421,9 @@ unsafe extern "C" fn dictionary_change(
             .trim()
             .to_owned()
     });
+    if action == 9 {
+        return st.rename_category(&key, &c, icon);
+    }
     let mut book = st.book.clone();
     match action {
         5 if engine < 49 => {
@@ -373,14 +436,11 @@ unsafe extern "C" fn dictionary_change(
             st.claimed.clear();
             st.epoch += 1;
         }
-        1 if command(&key) && clean(&c, 96) && clean(&d, 256) => {
+        1 if command(&key) && !key.contains('(') && clean(&c, 96) && clean(&d, 256) => {
             book.hidden.remove(&key);
+            book.inherited.remove(&key);
             // The chosen icon belongs to the category, including future entries.
-            if (1..=8).contains(&icon) {
-                book.icons.insert(c.clone(), icon as u8);
-            } else {
-                book.icons.remove(&c);
-            }
+            book.set_icon(&c, icon);
             book.rows.insert(key, [c, d]);
         }
         2 if book.rows.remove(&key).is_some() => {
@@ -518,7 +578,7 @@ pub(crate) fn preview(root: &Path, check: i32, render: impl FnOnce() -> i32) -> 
         revision: 1,
         ..Default::default()
     };
-    let en = check == 60;
+    let en = matches!(check, 60 | 73);
     sample.book.enabled = check != 66;
     if check == 70 {
         sample.book.hidden.insert("/old".into());
@@ -611,7 +671,7 @@ mod tests {
         let keys = ["\x1e[Cars/Bikes]\x1f /lights /(open)(close)door /horn".to_owned()];
         assert_eq!(
             names(&keys),
-            BTreeSet::from(["/lights", "/(open)(close)door", "/horn"].map(String::from))
+            BTreeSet::from(["/lights", "/opendoor", "/closedoor", "/horn"].map(String::from))
         );
         let mut st = State::default();
         st.book.enabled = true;
@@ -623,7 +683,55 @@ mod tests {
                 ["/horn", "Cars", "This is too many words"].map(String::from),
             ],
         );
-        assert_eq!(claim.names, ["/(open)(close)door", "/horn"]);
+        assert_eq!(claim.names, ["/closedoor", "/horn", "/opendoor"]);
+        assert_eq!(command_variants("/(q)letrero"), ["/qletrero", "/letrero"]);
+        assert_eq!(command_variants("/(panel)ventanilla"), ["/panelventanilla", "/ventanilla"]);
+        assert_eq!(command_variants("/cmd(opt)"), ["/cmdopt", "/cmd"]);
+        assert_eq!(command_variants("(/pre)cmd"), ["/precmd", "/cmd"]);
+        assert_eq!(command_variants("/a(b)(c)d"), ["/abd", "/acd"]);
+        assert!(command_variants("/pay 20").is_empty());
+        assert!(command_variants("/(foo)(bar").is_empty());
+    }
+
+    #[test]
+    fn legacy_groups_split_once_and_only_inherited_descriptions_can_change() {
+        let path = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap_or_else(|| "target".into()))
+            .join(format!("legacy-commands-{}", std::process::id())).join("commands.json");
+        let mut book = Book { enabled: true, ..Default::default() };
+        let token = "/(encender)(apagar)neon";
+        book.rows.insert(token.into(), ["Vehicles", "Toggle"].map(str::to_owned));
+        book.rows.insert("/encenderneon".into(), ["Vehicles", "My edit"].map(str::to_owned));
+        book.rows.insert("/duda".into(), ["Help", "Ask"].map(str::to_owned));
+        book.icons.insert("Vehicles".into(), 2);
+        book.hidden.insert("/(x)door".into());
+        preferences::save(&path, &serde_json::to_string(&book).unwrap()).unwrap();
+        let mut state = State::open(Some(path.clone()), 1, 1);
+        assert!(!state.book.rows.contains_key(token));
+        assert_eq!(state.book.rows.len(), 3);
+        assert_eq!(state.book.rows["/apagarneon"][1], "Toggle");
+        assert_eq!(state.book.hidden, BTreeSet::from(["/door", "/xdoor"].map(str::to_owned)));
+        assert!(!state.rename_category("Vehicles", "Help", 4));
+        assert!(!state.rename_category("Vehicles", " ", 4));
+        assert!(!state.rename_category("Unknown", "New", 4));
+        assert!(state.rename_category("Vehicles", "Транспорт", 4));
+        let mut state = State::open(Some(path.clone()), 1, 2);
+        assert_eq!(state.book.icons, BTreeMap::from([("Транспорт".into(), 4)]));
+        let keys = [format!("Help: {token} /wrong /duda /ayuda")];
+        let mut claim = state.claim(&keys, Instant::now()).unwrap();
+        assert_eq!(claim.names, ["/apagarneon", "/ayuda", "/wrong"]);
+        state.add(&mut claim, vec![
+            ["/encenderneon", "Cars", "On"].map(str::to_owned),
+            ["/apagarneon", "Cars", "Turn neon off"].map(str::to_owned),
+            ["/wrong", "", ""].map(str::to_owned),
+            ["/ayuda", "Help", "Help"].map(str::to_owned),
+        ]);
+        assert!(claim.names.is_empty());
+        let saved = State::open(Some(path), 1, 3);
+        assert_eq!(saved.book.rows["/encenderneon"], ["Транспорт", "My edit"]);
+        assert_eq!(saved.book.rows["/apagarneon"], ["Транспорт", "Turn neon off"]);
+        assert_eq!(saved.book.rows["/duda"], ["Help", "Ask"]);
+        assert!(!saved.book.rows.contains_key("/wrong"));
+        assert!(saved.book.inherited.is_empty());
     }
 
     #[test]

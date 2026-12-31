@@ -24,7 +24,7 @@ struct Page {
     std::vector<Row> rows;
     std::vector<Group> groups;
     std::set<std::string> collapsed, searchCollapsed;
-    std::string deleting, error, requested;
+    std::string deleting, renaming, error, requested;
     ULONGLONG errorUntil = 0;
     float scroll = 0, listHeight = 0;
     bool restoreScroll = false;
@@ -54,10 +54,11 @@ void refresh() {
     if ((!s.editing && !s.bulk && !*s.search) || !s.listHeight)
         s.listHeight = std::clamp(154.f + 35*s.rows.size() + 43*s.groups.size(), 318.f, 606.f);
 }
-enum class Change : unsigned { Toggle, Save, Remove, Translate, Cancel, Engine, Apply, Clear, Restore };
+enum class Change : unsigned { Toggle, Save, Remove, Translate, Cancel, Engine, Apply, Clear, Restore, Rename };
 bool change(Change op, unsigned mode = 0, unsigned engine = 0) {
     auto &s = state;
-    const auto key = op == Change::Remove ? s.deleting.c_str() : s.name;
+    const auto key = op == Change::Remove ? s.deleting.c_str() :
+        op == Change::Rename ? s.renaming.c_str() : s.name;
     s.invalid = !dictionary_change(s.profile, unsigned(op), key, s.category, s.description, mode, engine, s.icon);
     return !s.invalid;
 }
@@ -68,6 +69,7 @@ void close() {
 void backToList() {
     if (state.bulk) change(Change::Cancel);
     state.editing = state.bulk = state.invalid = false;
+    state.renaming.clear();
     state.revision = 0;
     state.restoreScroll = true;
 }
@@ -105,6 +107,7 @@ const char *backLabel() { return tr("Назад","Back","Назад","返回"); 
 const char *removeLabel() { return tr("Удалить","Delete","Видалити","删除"); }
 const char *editLabel() { return tr("Изменить","Edit","Змінити","编辑"); }
 const char *categoryLabel() { return tr("Категория","Category","Категорія","分类"); }
+const char *renameLabel() { return bookTitles[4][textLocale]; }
 const char *insertLabel() {
     return tr("Нажмите на команду, чтобы вставить её в чат","Click a command to insert it in chat",
               "Натисніть команду, щоб вставити її в чат","点击命令填入聊天框");
@@ -305,26 +308,34 @@ bool categoryHeader(const Row &row, unsigned count, float width) {
     const auto &cat = row.category;
     auto &collapsed = *s.search ? s.searchCollapsed : s.collapsed;
     bool folded = collapsed.count(cat) != 0;
-    if (InvisibleButton("##group",{width,36})) {
-        folded = !folded;
-        if (folded) collapsed.insert(cat);
-        else collapsed.erase(cat);
-    }
+    const float tools = s.bulk ? 32.f : 64.f;
+    bool toggle = InvisibleButton("##group",{width-tools,36});
     if (IsItemVisible()) {
+        const auto next = GetCursorScreenPos();
         const auto color = categoryColor(row.icon,cat);
-        const auto end = GetItemRectMax();
+        const ImVec2 end{p.x+width,p.y+36};
         const float mid = p.y+18;
         gradient(p,end,tint(color,IsItemHovered()?39:22),tint(lilac,14),9);
         symbol(Icon(row.icon),p.x+20,mid,color);
         const auto visual = visualLine(cat.c_str(),int(cat.size()));
         const auto title = visual.empty() ? cat.c_str() : visual.c_str();
-        const float maxTitle = width-113;
+        const float maxTitle = width-tools-82;
         const float tx = p.x+39, tw = std::min(maxTitle,textWidth(title));
         RenderTextEllipsis(d,{tx,mid-GetFontSize()*.5f},{tx+maxTitle,mid+11},tx+maxTitle,tx+maxTitle,title,nullptr,nullptr);
         if (tw == maxTitle) tip(title);
         const auto n = std::to_string(count);
-        label(end.x-34-textWidth(n.c_str()),mid,soft,n.c_str());
-        symbol(folded ? Icon::Right : Icon::Down,end.x-16,mid,IsItemHovered()?white:soft);
+        label(end.x-tools-8-textWidth(n.c_str()),mid,soft,n.c_str());
+        if (!s.bulk && action("##rename",{end.x-64,mid-15},30,30,Icon::Pencil,nullptr,Tone::Plain,renameLabel())) {
+            edit({"",cat,"",row.icon});
+            s.renaming = cat;
+        }
+        toggle |= action("##fold",{end.x-32,mid-15},30,30,folded ? Icon::Right : Icon::Down,nullptr,Tone::Plain);
+        SetCursorScreenPos(next);
+    }
+    if (toggle) {
+        folded = !folded;
+        if (folded) collapsed.insert(cat);
+        else collapsed.erase(cat);
     }
     return !folded;
 }
@@ -419,7 +430,7 @@ void selectCategory(const std::string &name) {
         }
     }
 }
-void categoryInput(float x,float y,float width) {
+bool categoryInput(float x,float y,float width) {
     using namespace ImGui;
     auto &s = state;
     const auto h = GetFrameHeight(), mid = y+h*.5f;
@@ -454,13 +465,17 @@ void categoryInput(float x,float y,float width) {
     const float left = x+h+7;
     d->AddRectFilled({left,y},{x+width,y+h},GetColorU32(ImGuiCol_FrameBg),8);
     SetCursorScreenPos({left,y});
-    SetNextItemWidth(x+width-left-(s.groups.empty()?0:31));
+    const bool rename = !s.renaming.empty();
+    SetNextItemWidth(x+width-left-(rename || s.groups.empty()?0:31));
+    if (rename && s.focusName) { SetKeyboardFocusHere(); s.focusName=false; }
     PushStyleColor(ImGuiCol_FrameBg,0u);
     bool changed = InputTextWithHint("##category",tr("Выбрать или ввести","Select or type","Вибрати або ввести","选择或输入"),
-                                      s.category,sizeof s.category);
+                                      s.category,sizeof s.category,rename ?
+                                      ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue : 0);
     PopStyleColor();
-    if (changed) selectCategory(s.category);
     inputOutline({left,y},{x+width,y+h},IsItemActive());
+    if (rename) return changed;
+    if (changed) selectCategory(s.category);
     if (!s.groups.empty() && action("##categories",{x+width-31,y+2},29,h-4,Icon::Down,nullptr,Tone::Plain,categoryLabel()))
         OpenPopup("##categories-popup");
     SetNextWindowSizeConstraints({width,0},{width,220});
@@ -481,6 +496,38 @@ void categoryInput(float x,float y,float width) {
             PopID();
         }
         EndPopup();
+    }
+    return false;
+}
+
+void categoryEditor(float x,float y,float w,float bottom) {
+    using namespace ImGui;
+    auto &s = state;
+    const auto h = GetFrameHeight();
+    label(x,y+7,soft,tr("Название категории","Category name","Назва категорії","分类名称"));
+    const bool enter = categoryInput(x,y+22,w);
+    std::string name = s.category;
+    name.erase(0,name.find_first_not_of(' '));
+    name.erase(name.find_last_not_of(' ')+1);
+    const bool duplicate = name != s.renaming && std::any_of(s.groups.begin(),s.groups.end(),[&](Group g) {
+        return s.rows[g.first].category == name;
+    });
+    if (duplicate) label(x,bottom-h-17,red,tr("Категория уже есть","Category already exists","Категорія вже існує","该分类已存在"));
+    else if (s.invalid) label(x,bottom-h-17,red,tr("Не удалось сохранить","Could not save","Не вдалося зберегти","无法保存"));
+    const float button = 139;
+    if (action("##cancel-edit",{x+w-2*button-10,bottom-h},button,h,Icon::None,cancelLabel(),Tone::Soft)) {
+        backToList();
+        return;
+    }
+    const bool valid = !duplicate && !name.empty();
+    BeginDisabled(!valid);
+    const bool save = action("##save",{x+w-button,bottom-h},button,h,Icon::Tick,
+                             tr("Сохранить","Save","Зберегти","保存"),Tone::Primary);
+    EndDisabled();
+    if (valid && (enter || save) && change(Change::Rename)) {
+        for (auto *folds : {&s.collapsed,&s.searchCollapsed})
+            if (folds->erase(s.renaming)) folds->insert(name);
+        backToList();
     }
 }
 
@@ -585,10 +632,10 @@ void editor(float x,float y,float w,float bottom) {
          "Що робить команда?","命令有什么作用？"),s.description,sizeof s.description);
     inputOutline({x,y},{x+w,y+h},IsItemActive());
     const bool duplicate = !s.existing && std::any_of(s.rows.begin(),s.rows.end(),[&](const Row &r){return r.name == s.name;});
-    const bool invalidName = !s.existing && *s.name && (*s.name!='/' || !s.name[1]);
+    const bool invalidName = !s.existing && *s.name && (*s.name!='/' || !s.name[1] || strpbrk(s.name,"()"));
     const char *error = duplicate ? tr("Уже есть в словаре","Already in dictionary","Уже є у словнику","词典中已存在") :
-        invalidName ? tr("Начните с / и укажите команду","Start with / and enter the command",
-                         "Почніть із / та введіть команду","请以 / 开头输入命令") :
+        invalidName ? tr("Введите одну /команду без скобок","Enter one /command without parentheses",
+                         "Введіть одну /команду без дужок","请输入一条不带括号的 /命令") :
         s.invalid ? tr("Проверьте команду и поля","Check the command and fields","Перевірте команду й поля","请检查命令与字段") :
         (s.flags & 4) ? tr("Ошибка. Проверьте подключение и доступ к файлу.","Check the connection and file access.",
                            "Перевірте з’єднання та доступ до файлу.","请检查连接和文件权限。") : nullptr;
@@ -670,7 +717,7 @@ void draw() {
     const bool available = s.flags&1;
     const auto size = GetIO().DisplaySize;
     const float width = std::min(530.f,size.x-16);
-    const float height = !available ? 224.f : s.editing ? 274.f :
+    const float height = !available ? 224.f : !s.renaming.empty() ? 207.f : s.editing ? 274.f :
         s.bulk ? (s.flags&16 ? std::min(476.f,size.y-20) : 284.f) :
         std::min(s.listHeight,size.y-20);
     SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Always,{.5f,.5f});
@@ -693,7 +740,8 @@ void draw() {
              15,ImDrawFlags_RoundCornersTop);
     d->AddLine({top.x+1,y},{top.x+width-1,y},line);
     const bool back = action("##back",{x-5,mid-15},30,30,Icon::Back,nullptr,Tone::Plain,backLabel());
-    const char *title=bookTitles[s.bulk ? 3 : s.editing ? (s.existing ? 1 : 2) : 0][textLocale];
+    const char *title=!s.renaming.empty() ? renameLabel() :
+        bookTitles[s.bulk ? 3 : s.editing ? (s.existing ? 1 : 2) : 0][textLocale];
     auto face = textLocale==chineseLocale ? GetFont() : heading;
     const auto titleSize = face->CalcTextSizeA(face->FontSize,FLT_MAX,0,title);
     d->AddText(face,face->FontSize,{x+34,mid-titleSize.y*.5f},white,title);
@@ -713,6 +761,8 @@ void draw() {
             tr("Подключитесь к серверу","Connect to a server","Підключіться до сервера","请连接服务器"),Icon::Book);
     } else if (s.bulk) {
         translation(x,y+14,w,bottom-16);
+    } else if (!s.renaming.empty()) {
+        categoryEditor(x,y+14,w,bottom-16);
     } else if (s.editing) {
         editor(x,y+14,w,bottom-16);
     } else {
