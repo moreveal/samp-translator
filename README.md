@@ -108,7 +108,7 @@ Remote endpoints require HTTPS. The refresh icon checks whether the server respo
 
 Chat Completions services receive the dialog title, buttons, body and list rows together when they fit in one request. This can include rows outside the visible area. The plugin shows the translated fields together and keeps the original wherever translation failed.
 
-For language models, the plugin groups incoming chat lines for 50 to 300 ms depending on chat activity. A full batch leaves immediately. Pressing Enter skips this wait. The default output limit is 8192 tokens per request for new and existing language model connections. You can lower it in the connection settings.
+For language models, the plugin groups incoming chat lines for 50 to 300 ms depending on chat activity. A full batch leaves immediately. Pressing Enter skips this wait. The plugin requests up to 16,384 output tokens automatically. If a translated command exceeds the client’s 128-byte input buffer, the plugin can request a shorter translation once. This extra request may incur a charge.
 
 For incoming chat, outgoing chat and dialog replies, Chat Completions models can receive up to six recent original chat lines with any separate prefixes. The line being translated is excluded from that history. The outgoing model can receive history even if you translate incoming chat locally, use a different service or leave it untranslated. Dialog translations can include titles and column headings. This context can increase input costs.
 

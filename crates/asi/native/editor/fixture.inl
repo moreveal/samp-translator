@@ -207,6 +207,13 @@ int checkRoom(const Frame &frame) {
     dispatchRoom(&enabled, field, 1, false);
     bool pending = roomSends == 4 && draft.state == DraftState::Waiting && draft.enterUntil;
     clear();
+    prepare("/b Hello");
+    draft.body = 3;
+    const auto longCommand = "/b " + std::string(320, 'a');
+    draft.translated = longCommand;
+    submit(field, frame, field.value());
+    if (roomSends != 5 || roomSent != longCommand) return -__LINE__;
+    clear();
     room::forget();
     room::submit = nullptr;
     room::assign = nullptr;

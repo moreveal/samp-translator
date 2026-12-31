@@ -5,22 +5,22 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
 
 #[test]
-fn llm_limits_upgrade_existing_profiles_and_keep_an_explicit_lower_choice() {
+fn llm_limits_are_automatic_for_new_and_saved_profiles() {
     let mut legacy = Settings::default();
     legacy.profiles[2].tokens = 256;
     legacy.profiles[7].tokens = 512;
     let encoded = serde_json::to_vec(&legacy).unwrap();
     let mut cfg = serde_json::from_slice::<SavedSettings>(&encoded).unwrap().restore();
-    assert_eq!(cfg.profiles[2].tokens, 8192);
-    assert_eq!(cfg.profiles[7].tokens, 8192);
+    assert_eq!(cfg.profiles[2].tokens, LLM_TOKENS);
+    assert_eq!(cfg.profiles[7].tokens, LLM_TOKENS);
     assert_eq!(cfg.profiles[11].tokens, 256);
     cfg.profiles[2].tokens = 512;
     let encoded = serde_json::to_vec(&SavedSettings::from_settings(cfg)).unwrap();
     let old = serde_json::from_slice::<Settings>(&encoded).unwrap();
     assert!(old.valid() && old.profiles.iter().all(|p| p.tokens <= 4096));
     let current = serde_json::from_slice::<SavedSettings>(&encoded).unwrap().restore();
-    assert_eq!(current.profiles[2].tokens, 512);
-    assert_eq!(current.profiles[7].tokens, 8192);
+    assert_eq!(current.profiles[2].tokens, LLM_TOKENS);
+    assert_eq!(current.profiles[7].tokens, LLM_TOKENS);
 }
 
 fn endpoint(response: &'static str, code: u16) -> (Profile, std::thread::JoinHandle<String>) {

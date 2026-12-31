@@ -150,7 +150,7 @@ impl Settings {
     }
 }
 // Older builds reject the entire settings file if any profile exceeds 4096.
-// Keep the old reader usable and remember explicit smaller limits on save.
+// Keep the serialized budget readable by earlier builds.
 #[derive(Serialize, Deserialize)]
 struct SavedSettings {
     #[serde(flatten)]
@@ -170,10 +170,8 @@ impl SavedSettings {
         Self { settings, extended_limits: Some(extended) }
     }
     fn restore(mut self) -> Settings {
-        for (index, profile) in self.settings.profiles.iter_mut().enumerate() {
-            if (2..=10).contains(&profile.id) && (32..=4096).contains(&profile.tokens)
-                && self.extended_limits.as_ref().is_none_or(|ids| ids.contains(&index))
-            {
+        for profile in &mut self.settings.profiles {
+            if (2..=10).contains(&profile.id) {
                 profile.tokens = LLM_TOKENS;
             }
         }
@@ -349,9 +347,7 @@ pub struct Form {
     input: u32,
     output: u32,
     backup: u32,
-    tokens: u32,
     format: u32,
-    completion: u32,
     url: [u8; 512],
     key: [u8; 1024],
     model: [u8; 256],
@@ -395,9 +391,7 @@ unsafe fn apply_form(id: u32, data: *mut Form, action: u32, created: Option<&mut
         f.input = s.input as _;
         f.output = s.output as _;
         f.backup = s.backup as _;
-        f.tokens = p.tokens;
         f.format = p.format as _;
-        f.completion = p.completion_limit as _;
         fill(&mut f.url, &p.url);
         fill(&mut f.key, &p.key);
         fill(&mut f.model, &p.model);
@@ -427,9 +421,9 @@ unsafe fn apply_form(id: u32, data: *mut Form, action: u32, created: Option<&mut
             url,
             key,
             model: read(&f.model),
-            tokens: f.tokens,
+            tokens: if (2..=10).contains(&p.id) { LLM_TOKENS } else { p.tokens },
             format: f.format as _,
-            completion_limit: f.completion != 0,
+            completion_limit: p.completion_limit,
         };
         let mut destination = id;
         if created.is_some() && s.saved.contains(&id) && p.id != 16 {

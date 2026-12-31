@@ -6,6 +6,7 @@ pub(super) struct DraftRequest {
     pub(super) revision: u32,
     pub(super) epoch: u32,
     pub(super) path: u16,
+    pub(super) command: Option<crate::contract::CommandBudget>,
     pub(super) local_preview: bool,
 }
 
@@ -19,7 +20,7 @@ pub(super) fn tick_draft(
     if draft.is_none() && reverse.as_mut().is_some_and(|r| !r.service.poll()) {
         *reverse = None;
     }
-    if let Some(DraftRequest { text: value, revision, epoch: draft_epoch, path, local_preview }) = draft {
+    if let Some(DraftRequest { text: value, revision, epoch: draft_epoch, path, command, local_preview }) = draft {
         let mut partial = String::new();
         let answer = (|| {
             if reverse.is_none() && let Some(svc) = svc
@@ -36,6 +37,15 @@ pub(super) fn tick_draft(
                 return Some(String::new());
             }
             let doc = Document::new(value.as_bytes(), Page::Utf8, &[]).ok()?;
+            let mut can_fit = false;
+            if !local_preview && path == 64 {
+                crate::online::prepare_path(&mut rev.service, path);
+                can_fit = if let Some(worker) = rev.service.paths.get_mut(&path) {
+                    worker.command_budget(command)
+                } else {
+                    rev.service.command_budget(command)
+                };
+            }
             let output = if local_preview {
                 crate::pipeline::local_draft(&doc, &mut rev.service, path)
             } else {
@@ -50,6 +60,22 @@ pub(super) fn tick_draft(
                 Output::Failed => return Some(String::new()),
                 final_value => final_value.tagged(0xffffff)?,
             };
+            // A retry is still bound to the same explicit editor action.
+            // Never trim generated text or submit a command more than once.
+            if can_fit && let Some(mut budget) = command
+                && !budget.compact
+                && let Some(page) = Page::from_id(budget.page)
+                && page.encode_chat(&result, budget.bytes) == Err(samp_text::Error::TooLong)
+            {
+                if let Ok(mut q) = QUEUE.lock()
+                    && q.revision == revision && revision == DRAFT.load(Ordering::Acquire)
+                    && draft_epoch == outgoing_epoch() && q.outgoing.as_ref() == Some(&value)
+                {
+                    budget.compact = true;
+                    q.command = Some(budget);
+                }
+                return None;
+            }
             // Both the local preview and the provider answer go to a Unicode
             // editor. Only a native submission needs the server's encoding.
             Some(if Page::Utf8.encode_chat(&result, 4095).is_ok() {
@@ -89,18 +115,31 @@ const DRAFT_PREVIEW: i32 = 2;
 
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn outgoing_route(text:*const u8,n:u32,dialog:bool)->bool{
- unsafe { enqueue_outgoing(text, n, dialog, false) }
+ unsafe { enqueue_outgoing(text, n, dialog, false, None) }
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn outgoing_preview(text: *const u8, n: u32, dialog: bool) -> bool {
-    unsafe { enqueue_outgoing(text, n, dialog, true) }
+    unsafe { enqueue_outgoing(text, n, dialog, true, None) }
 }
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn outgoing(text:*const u8,n:u32)->bool{
- unsafe { enqueue_outgoing(text, n, false, false) }
+ unsafe { enqueue_outgoing(text, n, false, false, None) }
 }
-unsafe fn enqueue_outgoing(text: *const u8, n: u32, dialog: bool, local_preview: bool) -> bool {
-    if text.is_null() || n == 0 || n > 1024 {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn outgoing_command(raw: *const u8, len: u32, body: u32, page: u32) -> bool {
+    if raw.is_null() || body == 0 || body >= len || len > 4096 { return false; }
+    let Some(&codec) = Page::ALL.get(page as usize) else { return false };
+    let Ok(prefix) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(raw, body as usize) })
+        else { return false };
+    let budget = codec.encode_display(prefix, 127).ok().map(|bytes| crate::contract::CommandBudget {
+        bytes: 128 - bytes.len(), page: codec.windows_id(), compact: false,
+    });
+    unsafe { enqueue_outgoing(raw.add(body as usize), len - body, false, false, budget) }
+}
+
+unsafe fn enqueue_outgoing(text: *const u8, n: u32, dialog: bool, local_preview: bool,
+    command: Option<crate::contract::CommandBudget>) -> bool {
+    if text.is_null() || n == 0 || n > 4096 {
         return false;
     }
     let Ok(value) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(text, n as usize) })
@@ -119,6 +158,7 @@ unsafe fn enqueue_outgoing(text: *const u8, n: u32, dialog: bool, local_preview:
     q.revision = DRAFT.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     q.outgoing_path = if dialog { 128 } else { 64 };
     q.local_preview = local_preview;
+    q.command = command;
     q.outgoing = Some(value.to_string());
     q.reply = None;
     q.preview = None;
@@ -212,7 +252,7 @@ unsafe extern "C" fn encode_command_draft(
     bytes: *mut u8,
     alternative: i32,
 ) -> i32 {
-    if raw.is_null() || bytes.is_null() || len > 512 || body == 0 || body >= len {
+    if raw.is_null() || bytes.is_null() || len > 4095 || body == 0 || body >= len {
         return -1;
     }
     let Some(&page) = Page::ALL.get(page as usize) else { return -1 };
@@ -228,7 +268,7 @@ unsafe extern "C" fn encode_command_draft(
     }
     // An alternate encoding must never change the authored command bytes.
     let page = if prefix.is_ascii() { wire_page(page, alternative, text) } else { page };
-    match page.encode_chat(text, 512) {
+    match page.encode_chat(text, usize::MAX) {
         Ok(_) => {}
         Err(samp_text::Error::Unrepresentable) => return UNREPRESENTABLE,
         Err(_) => return -1,
@@ -331,4 +371,42 @@ unsafe extern "C" fn encode_draft(
         *rest.add(tail.len()) = 0;
     }
     encoded.len() as i32
+}
+
+#[test]
+fn command_budget_tracks_prefix_and_retries_once_for_the_same_revision() {
+    use crate::contract::{Batch, BatchResult, Reply};
+    let _guard = super::tests::FIXTURE.lock().unwrap();
+    configure(256, 3);
+    let (service, requests, replies) = crate::service::tests::ready_llm(64);
+    let mut reverse = Some(Reverse::shared(service));
+    let value = "/b Hello";
+    assert!(unsafe { outgoing_command(value.as_ptr(), value.len() as u32, 3, 3) });
+    let mut advance = || {
+        let q = QUEUE.lock().unwrap();
+        let request = DraftRequest {
+            text: q.outgoing.clone().unwrap(),
+            revision: q.revision,
+            epoch: outgoing_epoch(),
+            path: q.outgoing_path,
+            command: q.command,
+            local_preview: false,
+        };
+        drop(q);
+        tick_draft(1, None, Path::new(""), &mut reverse, Some(request));
+    };
+    for compact in [false, true] {
+        advance();
+        let job: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+        let budget = job.command.unwrap();
+        assert_eq!((budget.bytes, budget.page, budget.compact), (125, 65001, compact));
+        assert_eq!(job.items, ["Hello"]);
+        let text = if compact { "Привет".to_owned() } else { "я".repeat(63) };
+        let report = BatchResult { id: job.id, replies: vec![Reply { status: 2, text, ..Default::default() }] };
+        replies.send(serde_json::to_string(&report).unwrap()).unwrap();
+        advance();
+    }
+    assert!(requests.try_recv().is_err());
+    assert_eq!(QUEUE.lock().unwrap().reply.as_deref(), Some("Привет"));
+    configure(0, 0);
 }

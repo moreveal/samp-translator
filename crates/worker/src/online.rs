@@ -206,6 +206,7 @@ fn status(code: u16, v: &Value) -> u32 {
     }
 }
 enum Rejected {
+    Budget,
     Effort,
     Format,
 }
@@ -347,6 +348,7 @@ fn format_id(p: &Profile) -> String {
 
 // Keep the old format-only cache bytes (0, 1, 2) valid.
 const OMIT_EFFORT: u8 = 4;
+const OMIT_BUDGET: u8 = 8;
 type Learned = std::sync::Arc<std::sync::Mutex<Option<(String, u8)>>>;
 
 #[derive(Clone)]
@@ -424,7 +426,7 @@ impl Client {
     fn complete(&self, p: &Profile, pair: &str, text: &str, probe: bool, batch: &[String], context: Option<&str>) -> Reply {
         let start = Instant::now();
         if probe || !(2..=10).contains(&p.id) {
-            return self.attempt(p, pair, text, probe, batch, false, None).0;
+            return self.attempt(p, pair, text, probe, batch, OMIT_EFFORT, None).0;
         }
         let key = format_id(p);
         let path = self.format_dir.as_ref().map(|dir| dir.join(&key));
@@ -438,17 +440,21 @@ impl Client {
             .or_else(|| {
                 let mut file = std::fs::File::open(path.as_ref()?).ok()?;
                 let mut bytes = [0; 2];
-                (file.read(&mut bytes).ok()? == 1 && bytes[0] & !OMIT_EFFORT <= 2)
+                (file.read(&mut bytes).ok()? == 1 && bytes[0] & !(OMIT_EFFORT | OMIT_BUDGET) <= 2)
                     .then_some(bytes[0])
             });
         let mut profile = p.clone();
-        profile.format = known.unwrap_or(0) & !OMIT_EFFORT;
-        let mut effort = known.unwrap_or(0) & OMIT_EFFORT == 0;
+        profile.format = known.unwrap_or(0) & !(OMIT_EFFORT | OMIT_BUDGET);
+        let mut omitted = known.unwrap_or(0) & (OMIT_EFFORT | OMIT_BUDGET);
         loop {
-            let (mut reply, rejected) = self.attempt(&profile, pair, text, false, batch, effort, context);
+            let (mut reply, rejected) = self.attempt(&profile, pair, text, false, batch, omitted, context);
             match rejected {
-                Some(Rejected::Effort) if effort => {
-                    effort = false;
+                Some(Rejected::Budget) if omitted & OMIT_BUDGET == 0 => {
+                    omitted |= OMIT_BUDGET;
+                    continue;
+                }
+                Some(Rejected::Effort) if omitted & OMIT_EFFORT == 0 => {
+                    omitted |= OMIT_EFFORT;
                     continue;
                 }
                 Some(Rejected::Format) if profile.format < 2 => {
@@ -459,7 +465,7 @@ impl Client {
             }
             if reply.status == 2 {
                 let mut learned = self.learned.lock().unwrap();
-                let choice = profile.format | if effort { 0 } else { OMIT_EFFORT };
+                let choice = profile.format | omitted;
                 if known != Some(choice)
                     && let (Some(dir), Some(path)) = (&self.format_dir, path)
                     && std::fs::create_dir_all(dir).is_ok()
@@ -480,7 +486,7 @@ impl Client {
         text: &str,
         probe: bool,
         batch: &[String],
-        effort: bool,
+        omitted: u8,
         context: Option<&str>,
     ) -> (Reply, Option<Rejected>) {
         let start = Instant::now();
@@ -488,6 +494,11 @@ impl Client {
         let mut reply = Reply::default();
         let result = (|| -> Result<u32, u32> {
             let mut req = request(p, pair, text, probe)?;
+            let effort = omitted & OMIT_EFFORT == 0;
+            let limit = if p.completion_limit { "max_completion_tokens" } else { "max_tokens" };
+            if omitted & OMIT_BUDGET != 0 && let Some(body) = req.body.as_object_mut() {
+                body.remove(limit);
+            }
             if effort {
                 req.body["reasoning_effort"] = json!("none");
             }
@@ -498,6 +509,13 @@ impl Client {
             }
             if let Some(input) = context {
                 req.body["messages"][1]["content"] = json!(input);
+                if let Some(limit) = serde_json::from_str::<Value>(input).ok()
+                    .and_then(|v| v.pointer("/context/output_budget/bytes").and_then(Value::as_u64))
+                    && (1..=128).contains(&limit)
+                {
+                    let system = &mut req.body["messages"][0]["content"];
+                    *system = json!(format!("{}\nThe translated command body must fit {limit} bytes in the specified code page. Use concise natural wording. If the previous translation was too long, rephrase more briefly. Preserve all facts, intent, negation, names and numbers.", system.as_str().unwrap_or_default()));
+                }
             }
             #[cfg(test)]
             let url = {
@@ -598,7 +616,11 @@ impl Client {
             let v: Value = serde_json::from_slice(&buf).unwrap_or_default();
             if code != 200 {
                 if !probe && status(code, &v) == 10 {
-                    if effort && unsupported_effort(code, &v) {
+                    if (2..=10).contains(&p.id) && omitted & OMIT_BUDGET == 0
+                        && v["error"]["param"] == limit
+                    {
+                        rejected = Some(Rejected::Budget);
+                    } else if effort && unsupported_effort(code, &v) {
                         rejected = Some(Rejected::Effort);
                     } else if unsupported_format(code, &v) {
                         rejected = Some(Rejected::Format);

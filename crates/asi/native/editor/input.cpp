@@ -8,6 +8,7 @@ extern "C" unsigned translation_epoch();
 extern "C" void cancel_draft();
 extern "C" bool online_outgoing(bool);
 extern "C" bool outgoing_preview(const char *, unsigned, bool);
+extern "C" bool outgoing_command(const char *, unsigned, unsigned, unsigned);
 extern "C" bool outgoing_route(const char *, unsigned, bool);
 extern "C" int outgoing_result(char *, unsigned);
 extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr, int = -1);
@@ -252,14 +253,16 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
         draft.enterUntil = now + 1800;
     if (draft.state != DraftState::Waiting)
         return;
-    if (now - draft.started > 180000 || value.size() > 1024) {
+    if (now - draft.started > 180000 || value.size() > 4096) {
         draft.state = DraftState::Failed;
         draft.enterUntil = 0;
         return;
     }
     if (!draft.queued && (draft.finalRequested || enter || now - draft.started >= (value.back() == ' ' ? 0 : 65))) {
         auto enqueue = draft.finalRequested ? outgoing_route : outgoing_preview;
-        draft.queued = enqueue(value.data() + body, unsigned(value.size() - body), field.dialog);
+        draft.queued = draft.finalRequested && body && !field.hosted()
+            ? outgoing_command(value.data(), unsigned(value.size()), unsigned(body), f.page)
+            : enqueue(value.data() + body, unsigned(value.size() - body), field.dialog);
     }
     if (draft.queued) {
         char text[4096]{};
@@ -304,6 +307,43 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
             clear();
             return;
         }
+    }
+    if (field.hosted()) {
+        if (!room::ready() || field.value() != value || !room::submit ||
+            !room::assign || draft.epoch != translation_epoch())
+            return;
+        // The room owns its encoding and route. Never issue a second send
+        // or silently truncate text that exceeds the client's field limit.
+        const auto body = isCommand ? draft.body : 0;
+        if (text.size() > 4096 || text.size() <= body || command(text.substr(body)) ||
+            text.find_first_of("\t\r\n") != std::string::npos) {
+            draft.error = -1;
+            draft.errorValue = value;
+            draft.enterUntil = 0;
+            return;
+        }
+        auto editor = room::editor;
+        if (draft.state == DraftState::Ready) {
+            room::assign(editor, text.data(), unsigned(text.size()));
+            if (field.value() != text) {
+                room::assign(editor, value.data(), unsigned(value.size()));
+                draft.error = -3;
+                draft.errorValue = value;
+                draft.enterUntil = 0;
+                return;
+            }
+        }
+        ChatSend receipt{draft.epoch};
+        receipt.text = text.substr(body);
+        if (draft.state == DraftState::Ready)
+            receipt.original = value.substr(body);
+        clear();
+        room::forget();
+        submitChat(std::move(receipt), true, [] { room::submit(room::route); });
+        chat_event(1u << 30);
+        return;
+    }
+    if (isCommand) {
         n = encode_command_draft(f.page, text.data(), unsigned(text.size()), unsigned(draft.body), sub.bytes,
                                  f.outgoingAlternative);
         if (n > 0 && text.size() < sizeof(first)) memcpy(first, text.c_str(), text.size() + 1);
@@ -320,33 +360,6 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
         receipt.text = first + body;
         if (!rest[0] && draft.state == DraftState::Ready)
             receipt.original = value.substr(body);
-    }
-    if (field.hosted()) {
-        if (!room::ready() || field.value() != value || !room::submit ||
-            !room::assign || draft.epoch != translation_epoch())
-            return;
-        // The room owns its encoding and route. Never issue a second send
-        // or silently truncate text that exceeds the client's field limit.
-        if (n <= 0 || rest[0] || (!isCommand && command(text))) {
-            draft.error = n < 0 ? n : -1;
-            draft.errorValue = value;
-            draft.enterUntil = 0;
-            return;
-        }
-        auto editor = room::editor;
-        if (draft.state == DraftState::Ready) {
-            room::assign(editor, text.data(), unsigned(text.size()));
-            if (field.value() != text) {
-                room::assign(editor, value.data(), unsigned(value.size()));
-                draft.enterUntil = 0;
-                return;
-            }
-        }
-        clear();
-        room::forget();
-        submitChat(std::move(receipt), true, [] { room::submit(room::route); });
-        chat_event(1u << 30);
-        return;
     }
     // Let the client's own command dispatcher choose local handling or a
     // server command. The chat RPC carries ordinary messages only.
@@ -1128,15 +1141,16 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
     if (!field.dialog)
         y += get<int>(geometry, 20) + 5;
     const bool encodingError = draft.error == -4;
+    const bool lengthError = draft.error == -3;
     hint = {draft.state == DraftState::UseField ? draft.source : draft.translated,
-            draft.error && !encodingError ? draft.error : static_cast<int>(draft.state),
+            draft.error && !encodingError && !lengthError ? draft.error : static_cast<int>(draft.state),
             x,
             y,
             get<int>(geometry, 16),
             draft.started,
             field.dialog,
             field.hosted() ? (room::event && room::set) : (api.focus && api.setWide && api.caret),
-            !field.hosted() || (room::submit && room::assign), encodingError};
+            !field.hosted() || (room::submit && room::assign), encodingError, lengthError};
 }
 static void beginEdit() {
     draft.state = DraftState::UseField;

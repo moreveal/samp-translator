@@ -1,5 +1,5 @@
 struct OnlineForm {
-    unsigned incoming, outgoing, backup, tokens, format, completion;
+    unsigned incoming, outgoing, backup, format;
     char url[512], key[1024], model[256];
 };
 extern "C" bool online_form(unsigned, OnlineForm *, unsigned);
@@ -500,23 +500,6 @@ void onlineSettings(float w) {
             label(y + 7, tr("Можно переводить без ключа API.", "No API key needed.",
                             "Можна перекладати без ключа API.", "无需 API 密钥。"));
             y += 34;
-        }
-        if (languageModel(kind)) {
-            label(y, tr("Лимит токенов", "Output token limit", "Ліміт токенів", "输出 token 上限"));
-            const char *limits[] = {"32", "64", "128", "256", "512", "1024", "2048", "4096", "8192"};
-            int index = 0;
-            while (index + 1 < IM_ARRAYSIZE(limits) && (32u << index) < form.tokens)
-                ++index;
-            at(0, y + 22);
-            if (pick("##limit", index, limits, IM_ARRAYSIZE(limits), w))
-                form.tokens = 32u << index;
-            at(0, y + 62);
-            toggleRow(tr("Новый параметр лимита OpenAI", "Use the newer OpenAI token limit",
-                         "Новий параметр ліміту OpenAI", "使用新版 OpenAI token 上限参数"), 64, w, &form.completion);
-            if (IsItemHovered())
-                SetTooltip("max_completion_tokens\n%s", tr("Если выключено, используется max_tokens", "Off uses max_tokens",
-                                    "Якщо вимкнено, використовується max_tokens", "关闭时使用 max_tokens"));
-            y += 106;
         }
         d->AddLine(pt(0, y + 5), pt(w, y + 5), GetColorU32(ImGuiCol_Separator));
         if (button(0, y + 23, 169, 36, tr("Проверить перевод", "Test translation", "Перевірити переклад", "测试翻译")))

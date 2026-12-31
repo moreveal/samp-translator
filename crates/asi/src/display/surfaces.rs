@@ -147,6 +147,7 @@ struct Queue {
     ready_order: VecDeque<(Surface, Arc<[u8]>)>,
     outgoing: Option<String>,
     outgoing_path: u16,
+    command: Option<crate::contract::CommandBudget>,
     local_preview: bool,
     reply: Option<String>,
     preview: Option<String>,
@@ -723,6 +724,7 @@ pub fn tick(
             revision: q.revision,
             epoch: draft_epoch,
             path: q.outgoing_path,
+            command: q.command,
             local_preview: q.local_preview,
         });
         (draft, tasks, std::mem::take(&mut q.reset_dialog))

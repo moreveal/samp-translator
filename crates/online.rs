@@ -78,7 +78,7 @@ pub struct Reply {
 }
 
 // Bound request size independently of the model's completion allowance.
-pub const LLM_TOKENS: u32 = 8192;
+pub const LLM_TOKENS: u32 = 16_384;
 pub const BATCH_SIZE: usize = 256;
 pub const LLM_INPUT_BYTES: usize = 16 * 1024;
 pub const RESPONSE_BYTES: usize = 64 * 1024;
@@ -186,8 +186,17 @@ pub struct Reference {
     pub field: Option<Field>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandBudget {
+    pub bytes: usize,
+    pub page: u32,
+    pub compact: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandBudget>,
     pub id: u64,
     pub items: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

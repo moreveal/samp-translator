@@ -163,7 +163,7 @@ fn contracts_both_directions() {
                         } else {
                             "max_tokens"
                         }],
-                        8192
+                        LLM_TOKENS
                     );
                     {
                         let spec = &b["response_format"]["json_schema"];
@@ -238,7 +238,7 @@ fn schema_is_closed_and_no_silent_retries() {
     assert!(b.get("response_format").is_none());
     assert_eq!(b["max_completion_tokens"], 32);
     assert_eq!(decode(&p, &chat("ok")).unwrap(), "ok");
-    p.tokens = 8193;
+    p.tokens = LLM_TOKENS + 1;
     assert!(!p.valid());
 }
 #[test]
@@ -459,6 +459,7 @@ fn llm_large_dialog_and_native_font_keep_independent_limits() {
         probe: false, catalog: false, fallback: None, cpu: false,
     };
     let job = |surface, items| Batch {
+        command: None,
         id: 1, surface, items, fields: vec![], context: vec![],
     };
     let long = "Мужчина в тёмной куртке. ".repeat(40);
@@ -472,7 +473,7 @@ fn llm_large_dialog_and_native_font_keep_independent_limits() {
         job(2, vec!["Descripción".into(), "Un hombre con chaqueta oscura. ".repeat(40)]));
     assert_eq!(reply.replies[1].text, long);
     let (_, body) = dialog.join().unwrap();
-    assert_eq!(body["max_completion_tokens"], 8192);
+    assert_eq!(body["max_completion_tokens"], LLM_TOKENS);
     assert!(model_input(&body)["context"].get("font").is_none());
 
     let (addr, hud) = server(200, chat(r#"{"translation":"Больница"}"#).to_string());
@@ -507,7 +508,7 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
                 .contains(TEXT_RULES)
         );
         assert_eq!(body["reasoning_effort"], "none");
-        assert_eq!(body["max_completion_tokens"], 8192);
+        assert_eq!(body["max_completion_tokens"], LLM_TOKENS);
         let schema = &body["response_format"]["json_schema"]["schema"];
         assert_eq!(
             schema["properties"]["translations"]["items"]["type"],
@@ -528,6 +529,7 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
         cpu: false,
     };
     let batch = Batch {
+        command: None,
         id: 57, surface: 1, context: vec![],
         fields: vec![],
         items: vec!["Один".into(), "Два".into(), "Три".into()],
@@ -793,7 +795,7 @@ fn positional_batches_require_complete_arrays_and_validate_each_field() {
             profile: fixture(id), pair: "pt-en".into(), fallback: None,
             cpu: false, probe: false, catalog: false,
         };
-        let request = Batch { id: 33, surface: 0, context: vec![], items: vec!["porta".into(),"rua".into()], fields: vec![] };
+        let request = Batch { command: None, id: 33, surface: 0, context: vec![], items: vec!["porta".into(),"rua".into()], fields: vec![] };
         let result = batch::translate(&Client::new(addr), &route, request);
         let (_, payload) = received.join().unwrap();
         assert_eq!(payload[array_field(id).unwrap()], json!(["porta","rua"]));
@@ -814,6 +816,7 @@ fn single_field_context_is_identical_and_excluded_from_label_validation() {
             probe: false, catalog: false, cpu: false,
         };
         let batch = Batch {
+        command: None,
             id: 1, surface: 2, items: vec!["Abrir".into()], fields: vec![Some(cell)],
             context: vec![Reference { field: Some(title), text: "Porta {E}".into(), prefix: None }],
         };
@@ -855,4 +858,40 @@ fn model_input_omits_empty_properties_without_changing_indices_or_runs() {
         "context":{"surface":"incoming chat","references":[{"text":"hello"},{"prefix":"Kim","text":"hi"}]},
         "target":[{"id":0, "runs":[" ", "text"], "flag":false}]
     }));
+}
+
+#[test]
+fn command_translation_gets_the_remaining_wire_budget() {
+    let (addr, task) = server(200, chat(r#"{"translation":"Hola"}"#).to_string());
+    let route = Route {
+        profile: fixture(2), pair: "en-es".into(), probe: false, catalog: false,
+        fallback: None, cpu: false,
+    };
+    let job = Batch {
+        id: 8, surface: 64, items: vec!["Hello".into()], fields: vec![], context: vec![],
+        command: Some(CommandBudget { bytes: 125, page: 1252, compact: true }),
+    };
+    assert_eq!(batch::translate(&Client::new(addr), &route, job).replies[0].text, "Hola");
+    let (_, body) = task.join().unwrap();
+    assert!(body["messages"][0]["content"].as_str().unwrap().contains("125 bytes"));
+    assert_eq!(model_input(&body)["context"]["output_budget"]["previous_translation_too_long"], true);
+}
+
+#[test]
+fn rejected_output_budget_uses_provider_default_and_remembers_it() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(socket.local_addr().unwrap());
+    let task = std::thread::spawn(move || {
+        let (_, initial) = serve(&socket, 400, r#"{"error":{"param":"max_completion_tokens"}}"#);
+        assert_eq!(initial["max_completion_tokens"], 16384);
+        for _ in 0..2 {
+            let (_, body) = serve(&socket, 200, &chat(r#"{"translation":"Hola"}"#).to_string());
+            assert!(body.get("max_completion_tokens").is_none());
+            assert_eq!(body["response_format"]["type"], "json_schema");
+        }
+    });
+    for _ in 0..2 {
+        assert_eq!(client.call(&fixture(2), "en-es", "Hello", false).text, "Hola");
+    }
+    task.join().unwrap();
 }

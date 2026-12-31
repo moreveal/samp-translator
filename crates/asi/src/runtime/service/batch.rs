@@ -53,6 +53,7 @@ pub(super) struct Queue {
     waiting: VecDeque<(String, bool)>,
     arrivals: VecDeque<Instant>,
     chat_deadline: Option<Instant>,
+    command: Option<crate::contract::CommandBudget>,
     fields: HashMap<String, crate::contract::Field>,
     surface: u16,
     references: VecDeque<(Option<crate::contract::Field>, String)>,
@@ -89,6 +90,7 @@ impl Queue {
             waiting: Default::default(),
             arrivals: Default::default(),
             chat_deadline: None,
+            command: None,
             fields: Default::default(),
             surface: 0,
             references: VecDeque::new(),
@@ -229,6 +231,7 @@ impl Queue {
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let batch = Batch {
+            command: self.command.filter(|_| attempt == Attempt::Draft && self.surface == 64),
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             surface: self.surface,
             context: self.context(&keys, attempt),
@@ -365,6 +368,17 @@ impl Queue {
 }
 
 impl Service {
+    // The same text can have a different budget after a command or page change.
+    // Invalidate only the outgoing LLM path, including any late replies.
+    pub(crate) fn command_budget(&mut self, budget: Option<crate::contract::CommandBudget>) -> bool {
+        let Some(queue) = self.llm.as_mut().filter(|q| q.is_llm()) else { return false };
+        if queue.command != budget {
+            queue.command = budget;
+            self.reset_decoder();
+        }
+        true
+    }
+
     pub(super) fn enqueue_llm(&mut self, key: &str, live: bool) {
         let queue = self.llm.as_mut().unwrap();
         if queue.surface != self.selected {

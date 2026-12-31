@@ -162,7 +162,7 @@ pub(super) fn positional(provider: usize, value: &Value, expected: usize) -> Opt
 }
 
 pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchResult {
-    let Batch { id, items, fields, surface, context } = batch;
+    let Batch { id, items, fields, surface, context, command } = batch;
     let p = &route.profile;
     let pair = &route.pair;
     let single = items.len() == 1 && !items[0].starts_with('\x1e');
@@ -188,6 +188,13 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
         };
         let field = single.then(|| fields.first()).flatten();
         let mut metadata = json!({"surface":source, "references":context, "field":field});
+        if surface == 64 && let Some(limit) = command && limit.compact {
+            metadata["output_budget"] = json!({
+                "bytes": limit.bytes,
+                "code_page": limit.page,
+                "previous_translation_too_long": limit.compact,
+            });
+        }
         if surface == 16 && pair.ends_with("-ru") {
             metadata["font"] = json!("Russian GTA font. Use Russian letters and ASCII punctuation only. Keep HUD text short.");
         }

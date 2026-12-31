@@ -899,9 +899,7 @@ void draftBar(float scaleX, float scaleY, float scale) {
     if (room)
         width = std::min(width, room);
     auto msg =
-        hint.state == -3 ? tr("Команда не помещается. Сократите текст.", "Command too long. Shorten the text.",
-                              "Команда не вміщується. Скоротіть текст.", "命令过长，请缩短文本。")
-        : hint.state == -2
+        hint.state == -2
             ? tr("Ответ слишком длинный для этого диалога", "Reply does not fit", "Відповідь не вміщується", "回复超出长度限制")
         : hint.state < 0 ? tr("Не удалось перевести", "Translation unavailable", "Не вдалося перекласти", "翻译不可用")
         : hint.state == 2 && hint.text.empty() ? tr("Enter — перевести и отправить", "Enter to translate and send", "Enter — перекласти й надіслати", "按 Enter 翻译并发送")
@@ -940,12 +938,15 @@ void draftBar(float scaleX, float scaleY, float scale) {
     if (hint.state == 3)
         keys = tr("Enter — отправить исправленный текст", "Enter — send edited text",
                   "Enter — надіслати виправлений текст", "Enter — 发送编辑后的文本");
+    if (hint.lengthError)
+        keys = tr("Не отправлено. Перевод не помещается в поле чата.", "Not sent. The translation exceeds the chat input limit.",
+                  "Не надіслано. Переклад не вміщується в поле чату.", "未发送。译文超出聊天输入框的长度限制。");
     if (hint.encodingError)
         keys = tr("Не отправлено. Кодировка сервера не поддерживает часть символов. Измените текст.",
                   "Not sent. The server encoding cannot represent some characters. Edit the text.",
                   "Не надіслано. Кодування сервера не підтримує деякі символи. Змініть текст.",
                   "未发送。服务器编码不支持部分字符。请修改文本。");
-    bool showKeys = !menu && (hint.encodingError || (!hint.dialog && hint.canSubmit));
+    bool showKeys = !menu && (hint.encodingError || hint.lengthError || (!hint.dialog && hint.canSubmit));
     float height = body + (showKeys ? CalcTextSize(keys, nullptr, false, width - 24).y + 5 : 0);
     auto position = draftPosition(hint, scale, screen, width, height, room);
     float x = position.x, y = position.y;
