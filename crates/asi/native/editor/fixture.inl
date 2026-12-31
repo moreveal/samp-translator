@@ -384,6 +384,13 @@ extern "C" int st_check_editor() {
         memcpy(static_cast<unsigned char *>(box) + 0x4d, &ptr, sizeof(ptr));
         return true;
     };
+    // Dictionary clicks only seed an empty chat. No send and no dialog access.
+    if (fillEmptyChat(field, "/pay ") != InsertResult::Occupied || field.value() != english ||
+        !field.set("/login secret") || fillEmptyChat(field, "/pay ") != InsertResult::Occupied ||
+        !field.set("") || fillEmptyChat(Field{owner, edit, true}, "/pay ") != InsertResult::Unavailable ||
+        fillEmptyChat(field, "/pay ") != InsertResult::Inserted || field.value() != "/pay " ||
+        calls != 9 || !field.set(english))
+        return -__LINE__;
     process = reinterpret_cast<Process>(captureDirect);
     draft.field = field;
     draft.mode = russian.mode;

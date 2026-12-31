@@ -147,7 +147,7 @@ pub(crate) fn session(
     );
     let since = std::time::Instant::now();
     let mut listener = crate::dictionary::Listener::default();
-    let mut dictionary_preview = crate::dictionary::Preview::default();
+    let mut dictionary_translation = crate::dictionary::Translator::default();
     loop {
         if demo {
             unsafe {
@@ -180,7 +180,7 @@ pub(crate) fn session(
             crate::surfaces::configure(0, page as u32);
             start = true;
         }
-        dictionary_preview.tick(&root);
+        dictionary_translation.tick(&root);
         let action = take_settings();
         if preview_checked
             && (action == 0 || {

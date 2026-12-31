@@ -175,6 +175,16 @@ pub(super) fn check_preview(
         (41, "connections.bmp"),
         (46, "path-settings.bmp"),
         (50, "materials.bmp"),
+        (60, "dictionary.bmp"),
+        (61, "dictionary-ru.bmp"),
+        (62, "dictionary-edit.bmp"),
+        (63, "dictionary-translate.bmp"),
+        (64, "dictionary-compact.bmp"),
+        (65, "dictionary-search.bmp"),
+        (66, "dictionary-empty.bmp"),
+        (67, "dictionary-remove.bmp"),
+        (68, "dictionary-menu.bmp"),
+        (69, "dictionary-use.bmp"),
     ] {
         let path: Vec<_> = root
             .join(file)
@@ -186,6 +196,7 @@ pub(super) fn check_preview(
         let result = match id {
             41 | 57 => crate::online::preview_connections(id == 57, render),
             46 => crate::online::preview_path(render),
+            60..=69 => crate::dictionary::preview(root, id, render),
             _ => render(),
         };
         if result <= 0 {

@@ -20,53 +20,6 @@ const char *hubTitle() {
     return tr("Подключения", "Connections", "Підключення", "连接");
 }
 
-void connectionButton(float width, float height) {
-    using namespace ImGui;
-    // Keep the feature pickers in sync even when the hub is closed.
-    online_hub(&hub, false);
-    entryCount = online_entries(entries, IM_ARRAYSIZE(entries));
-    auto draw = GetWindowDrawList();
-    const auto origin = GetCursorScreenPos();
-    const float mid = origin.y + height * .5f;
-    const float y = std::round(mid - GetTextLineHeight() * .5f);
-    if (InvisibleButton("##connections", {width, height})) {
-        panel = !panel;
-        if (panel) {
-            hubPanel = true;
-            online_form(provider, &form, 0);
-        }
-    }
-    const bool lit = panel || IsItemHovered();
-    const auto end = GetItemRectMax();
-    draw->AddRectFilled(origin, end, lit ? IM_COL32(58, 42, 85, 255) : IM_COL32(37, 29, 54, 255), 7);
-    draw->AddRect(origin, end, IM_COL32(177, 136, 255, lit ? 136 : 48), 7);
-    const auto tint = GetColorU32(accent);
-    const ImVec2 node{origin.x + 15, mid};
-    for (float dy : {-6.f, 6.f}) {
-        const ImVec2 peer{node.x + 11, mid + dy};
-        draw->AddLine(node, peer, tint, 1.5f);
-        draw->AddCircleFilled(peer, 2.6f, tint);
-    }
-    draw->AddCircleFilled(node, 3.2f, tint);
-    draw->AddText({origin.x + 39, y}, IM_COL32_WHITE, hubTitle());
-
-    // Summarize the available connections, independent of routing or activity.
-    const float available = width - 84 - CalcTextSize(hubTitle()).x;
-    std::string summary = "Firefox Translations";
-    for (size_t i = 0; i < entryCount; ++i) {
-        const auto next = summary + "  ·  " + providerName(entries[i].kind);
-        if (CalcTextSize(next.c_str()).x + (i + 1 < entryCount ? 36 : 0) > available) {
-            summary += "  +" + std::to_string(entryCount - i);
-            break;
-        }
-        summary = next;
-    }
-    draw->AddText({end.x - 31 - CalcTextSize(summary.c_str()).x, y}, GetColorU32(muted), summary.c_str());
-    chevron({end.x - 14, mid}, true);
-    if (hoverTip(2))
-        showTip(2, tr("Управление сервисами перевода", "Manage translation services",
-                      "Керування сервісами перекладу", "管理翻译服务"));
-}
 void selectionMark(ImDrawList *draw, ImVec2 at) {
     draw->AddCircleFilled(at, 8, IM_COL32(143, 89, 240, 255), 24);
     draw->AddLine({at.x - 4, at.y}, {at.x - 1, at.y + 3}, IM_COL32_WHITE, 1.8f);

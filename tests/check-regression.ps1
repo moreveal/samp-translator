@@ -129,6 +129,9 @@ if ($frames.Count -ne 100 -or ($frames -notmatch '^[1-9]\d*$')) { throw 'Incompl
 $captures = @('preview','menu','paused','draft','command-draft','command-id','waiting','download','languages',
               'compact-menu','your-language','menu-original','menu-draft','locale','online','yandex-free','yandex-cloud','openai','connections','connections-local','path-settings',
               'menu-zh-selected','menu-zh-restored','menu-zh-font-fallback','materials',
+              'dictionary','dictionary-ru','dictionary-edit','dictionary-translate',
+              'dictionary-compact','dictionary-search','dictionary-empty','dictionary-remove',
+              'dictionary-menu','dictionary-use',
               'disabled-label','disabled-bubble','paused-chat','enabled-chat','chat-before','chat-after')
 foreach ($language in 'ru','en','uk') {
     foreach ($tip in 'power','swap','model','paused','screen') { $captures += "tip-$language-$tip" }

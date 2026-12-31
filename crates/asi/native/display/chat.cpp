@@ -455,6 +455,16 @@ void restoreMenuCursor() {
     refreshCursor = true;
     displayChanged.store(true);
 }
+void handOffMenuCursor(bool opening) {
+    if (!ownsCursor)
+        return;
+    auto g = game();
+    ownsCursor = false;
+    // Let the client establish its own input mode. Closing settings must
+    // not release the cursor a second time after the chat has opened.
+    if (opening && g && g == cursorOwner && cursor(g) == 2 && api.setCursor)
+        setCursor(g, 0);
+}
 void afterChat() {
     if (originalDraw)
         return;

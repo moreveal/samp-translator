@@ -582,6 +582,8 @@ bool routeKey(const Frame &f, const Field &field, UINT msg, LPARAM data, bool al
 bool handleEnter(UINT msg, WPARAM key, LPARAM data) {
     if (msg < WM_KEYFIRST || msg > WM_KEYLAST || key != VK_RETURN || submitting)
         return false;
+    if (room::pendingInsert.owner)
+        room::pendingInsert = {};
     if (enterHandled) {
         if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
             enterHandled = false;
@@ -779,10 +781,13 @@ unsigned editClicks = 0;
 extern "C" bool onlineKeyboard(UINT, WPARAM);
 bool consumeChatMessage(HWND hwnd, UINT &msg, WPARAM key, LPARAM &data) {
     observeHoverInput(msg, key, GetTickCount64());
+    if (msg == WM_KEYDOWN && (key == VK_ESCAPE || key == VK_F6 || key == VK_RETURN))
+        room::pendingInsert = {};
     if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY || msg == WM_CANCELMODE ||
         (msg == WM_ACTIVATEAPP && !key)) {
         draft.enterUntil = 0;
         draft.editWhenReady = false;
+        room::pendingInsert = {};
         room::cancelEdit();
         cancelPendingReply();
         enterHandled = false;
@@ -1140,7 +1145,74 @@ static bool submitWhenReady(const Frame &f, const Field &field, const std::strin
     submit(field, f, value);
     return true;
 }
+bool room::canInsert() {
+    const auto f = current();
+    return inputBase && f && f->profile == pendingInsert.profile && pendingInsert.owner &&
+           pendingInsert.owner == get<void *>(inputBase, api.input) &&
+           get<int>(pendingInsert.owner, 0x14e0) && !get<int>(get<void *>(inputBase, api.dialog), 40) &&
+           attached && GetForegroundWindow() == attached && GetTickCount64() < pendingInsert.until;
+}
+
+static InsertResult fillEmptyChat(const Field &field, const std::string &text) {
+    if (field.dialog || field.hosted() || !field.edit)
+        return InsertResult::Unavailable;
+    // Field::value() deliberately hides credentials. Check only emptiness,
+    // so a hidden password or an undecodable draft can never be overwritten.
+    const auto buffer = get<const wchar_t *>(field.edit, 0x4d);
+    if (!buffer)
+        return InsertResult::Unavailable;
+    if (*buffer)
+        return InsertResult::Occupied;
+    if (inputBase && api.focus)
+        reinterpret_cast<void(__stdcall *)(void *)>(inputBase + api.focus)(field.edit);
+    if (inputBase && !(active(256) == field))
+        return InsertResult::Unavailable;
+    const auto focused = get<const wchar_t *>(field.edit, 0x4d);
+    if (!focused)
+        return InsertResult::Unavailable;
+    if (*focused)
+        return InsertResult::Occupied;
+    return field.set(text) ? InsertResult::Inserted : InsertResult::Unavailable;
+}
+
+InsertResult insertChatCommand(const std::string &name, unsigned profile) {
+    const auto f = current();
+    if (!inputBase || !api.input || !api.dialog || !attached || GetForegroundWindow() != attached ||
+        !f || f->profile != profile || name.size() < 2 || name.size() > 64 || name.front() != '/' ||
+        name.find_first_of(" \t\r\n") != std::string::npos)
+        return InsertResult::Unavailable;
+    if (get<int>(get<void *>(inputBase, api.dialog), 40))
+        return InsertResult::Dialog;
+    auto input = get<void *>(inputBase, api.input);
+    const bool opening = !get<int>(input, 0x14e0);
+    if (!input || (opening && !api.open) ||
+        (room::widget ? (!(room::event && room::set) && !(opening && room::assign))
+                      : (!api.setWide || !api.caret || !api.focus)))
+        return InsertResult::Unavailable;
+    if (opening) {
+        handOffMenuCursor(true);
+        reinterpret_cast<Process>(inputBase + api.open)(input);
+    }
+    if (get<void *>(inputBase, api.input) != input || !get<int>(input, 0x14e0) ||
+        get<int>(get<void *>(inputBase, api.dialog), 40))
+        return InsertResult::Unavailable;
+    const auto text = name + " ";
+    if (room::widget) {
+        room::pendingInsert = {text, input, profile, GetTickCount64() + 750, opening};
+    } else {
+        auto result = fillEmptyChat(active(256), text);
+        if (result != InsertResult::Inserted)
+            return result;
+    }
+    handOffMenuCursor(false);
+    clear();
+    cancelPendingReply();
+    return InsertResult::Inserted;
+}
+
 void updateDraft(const Frame &f, bool focused, bool settings) {
+    if (room::pendingInsert.owner && (settings || !focused || !room::canInsert()))
+        room::finishInsert(false);
     if (rpcOriginal) {
         rpcThread = GetCurrentThreadId();
         if (pumpReply(f, focused && !settings))

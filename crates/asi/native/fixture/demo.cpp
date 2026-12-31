@@ -271,6 +271,35 @@ static int checkUiFonts(IDirect3DDevice9 *d, HWND window, Frame frame, const wch
     return 1;
 }
 
+// Use a real render target at each test size without moving the client window.
+static int dictionaryCapture(IDirect3DDevice9 *d, const Frame &f, int check, const wchar_t *image) {
+    IDirect3DSurface9 *previous = nullptr, *target = nullptr;
+    Frame sample = f;
+    // dictionary::preview owns an isolated book under the fixture profile.
+    sample.profile = 0;
+    sample.status = 0;
+    const bool compact = check == 64;
+    const bool shortPanel = check == 62 || check == 63 || check == 65 || check == 66 || check == 68;
+    const unsigned width = compact ? 448 : shortPanel ? 680 : 740;
+    const unsigned height = compact ? 360 : shortPanel ? 442 : 674;
+    if (FAILED(d->GetRenderTarget(0, &previous))) return -__LINE__;
+    bool ok = SUCCEEDED(d->CreateRenderTarget(width, height, D3DFMT_X8R8G8B8,
+                                               D3DMULTISAMPLE_NONE, 0, FALSE, &target, nullptr)) &&
+              SUCCEEDED(d->SetRenderTarget(0, target));
+    for (int i = 0; ok && i < 6; ++i) {
+        ok = SUCCEEDED(d->Clear(0,nullptr,D3DCLEAR_TARGET,0xff293949,1,0)) && SUCCEEDED(d->BeginScene());
+        if (ok) {
+            bool shown = renderUi(d, sample, nullptr, false, true, check);
+            ok = SUCCEEDED(d->EndScene()) && (i < 5 || shown);
+        }
+    }
+    ok = ok && capture(d, image);
+    if (FAILED(d->SetRenderTarget(0, previous))) ok = false;
+    previous->Release();
+    if (target) target->Release();
+    return ok ? 1 : -__LINE__;
+}
+
 extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     if (check == 50) {
         int result = 0;
@@ -298,6 +327,8 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     auto f = current();
     if (!f)
         return check ? -__LINE__ : 0;
+    if (check >= 60 && check <= 69)
+        return dictionaryCapture(d, *f, check, image);
     if (check == 58)
         return checkUiFonts(d, window, *f, image);
     if (check == 59) {

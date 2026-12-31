@@ -200,6 +200,23 @@ thread_local unsigned char route = 0;
 thread_local std::string edit, expected;
 thread_local unsigned editEpoch;
 thread_local bool insideChat = false, editAttempted = false;
+// The host owns the editor. Only its input widget may apply a pending insert.
+struct CommandInsert {
+    std::string text;
+    void *owner = nullptr;
+    unsigned profile = 0;
+    ULONGLONG until = 0;
+    bool opening = false;
+};
+thread_local CommandInsert pendingInsert;
+static bool canInsert();
+static void finishInsert(bool success) {
+    pendingInsert = {};
+    if (!success) {
+        replyStatus = ReplyStatus::InsertFailed;
+        replySince = GetTickCount64();
+    }
+}
 static void acceptEdit(Text *value);
 static void cancelEdit() {
     edit.clear();
@@ -225,9 +242,21 @@ static int __cdecl onWidget(const char *label, Text *value, unsigned flags, void
         return widget(label, value, flags, callback, context);
     if (!edit.empty() && (value != editor || editEpoch != translation_epoch()))
         cancelEdit();
+    const bool inserting = pendingInsert.owner && canInsert();
+    if (inserting) {
+        if (!value || !value->valid() || value->length) {
+            finishInsert(false);
+        } else if (pendingInsert.opening && assign) {
+            // Seed a fresh widget before it takes its initial text snapshot.
+            assign(value, pendingInsert.text.c_str(), unsigned(pendingInsert.text.size()));
+        }
+    }
     insideChat = true;
     int result = widget(label, value, flags, callback, context);
     insideChat = false;
+    if (inserting && pendingInsert.owner && value && value->valid() && value->length)
+        finishInsert(value->length == pendingInsert.text.size() &&
+                     !memcmp(value->data(), pendingInsert.text.data(), value->length));
     auto f = current();
     if (f && f->mode && (f->flags & 272) == 256 && value && value->valid()) {
         finishEdit(value);
@@ -240,6 +269,14 @@ static int __cdecl onWidget(const char *label, Text *value, unsigned flags, void
 }
 static int __cdecl onEvent(unsigned *data) {
     int result = event(data);
+    if (insideChat && pendingInsert.owner && set && data && *data == 256 && canInsert()) {
+        // A keystroke between the menu click and this event takes priority.
+        if (data[5] && !data[6]) {
+            auto text = Text::view(pendingInsert.text.c_str(), unsigned(pendingInsert.text.size()));
+            set(data, &text, 0);
+        }
+        return result;
+    }
     if (insideChat && !editAttempted && !edit.empty() && data && *data == 256) {
         auto buffer = reinterpret_cast<const char *>(data[5]);
         if (editEpoch == translation_epoch() && buffer && data[6] == expected.size() &&

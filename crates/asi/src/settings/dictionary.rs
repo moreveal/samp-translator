@@ -10,6 +10,9 @@ use std::{
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
+#[path = "dictionary/translation.rs"]
+mod translation;
+pub use translation::Translator;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Book {
@@ -17,6 +20,8 @@ struct Book {
     #[serde(default)]
     engine: usize,
     rows: BTreeMap<String, [String; 2]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    icons: BTreeMap<String, u8>,
     #[serde(default)]
     hidden: BTreeSet<String>,
 }
@@ -27,8 +32,9 @@ struct State {
     revision: u32,
     path: Option<PathBuf>,
     book: Book,
-    pending: Option<(usize, usize, [String; 2])>,
-    preview: Option<[String; 2]>,
+    pending: Option<(usize, usize)>,
+    review: Option<translation::Review>,
+    progress: u8,
     translating: bool,
     error: bool,
     claimed: BTreeMap<String, Instant>,
@@ -116,8 +122,10 @@ impl State {
         }
         st
     }
-    fn save(&mut self, book: Book) -> bool {
+    fn save(&mut self, mut book: Book) -> bool {
         let Some(path) = &self.path else { return false };
+        let categories: BTreeSet<_> = book.rows.values().map(|v| &v[0]).collect();
+        book.icons.retain(|name, _| categories.contains(name));
         if book.rows.len() + book.hidden.len() > 2048
             || preferences::save(path, &serde_json::to_string(&book).unwrap()).is_err()
         {
@@ -170,14 +178,23 @@ pub fn record(epoch: u64, keys: &[String], entries: Vec<[String; 3]>) {
     STATE.lock().unwrap().add(epoch, keys, entries);
 }
 
-type Visit = extern "C" fn(*const c_char, *const c_char, *const c_char);
-fn visit(cb: Visit, key: &str, pair: &[String; 2]) {
+type Visit = extern "C" fn(*const c_char, *const c_char, *const c_char, u32);
+#[unsafe(no_mangle)]
+extern "C" fn dictionary_count(profile: u32) -> u32 {
+    let st = STATE.lock().unwrap();
+    if profile == st.profile {
+        st.book.rows.len() as u32
+    } else {
+        0
+    }
+}
+fn visit(cb: Visit, key: &str, pair: &[String; 2], icon: u8) {
     if let (Ok(k), Ok(c), Ok(d)) = (
         CString::new(key),
         CString::new(pair[0].as_str()),
         CString::new(pair[1].as_str()),
     ) {
-        cb(k.as_ptr(), c.as_ptr(), d.as_ptr());
+        cb(k.as_ptr(), c.as_ptr(), d.as_ptr(), icon.into());
     }
 }
 #[unsafe(no_mangle)]
@@ -195,26 +212,26 @@ unsafe extern "C" fn dictionary_read(
         let query = unsafe { CStr::from_ptr(search) }
             .to_string_lossy()
             .to_lowercase();
-        cb(std::ptr::null(), std::ptr::null(), std::ptr::null());
-        for (k, v) in &st.book.rows {
+        cb(std::ptr::null(), std::ptr::null(), std::ptr::null(), 0);
+        let book = st.review.as_ref().map_or(&st.book, |r| &r.translated);
+        for (k, v) in &book.rows {
             if query.is_empty()
                 || [k, &v[0], &v[1]]
                     .iter()
                     .any(|s| s.to_lowercase().contains(&query))
             {
-                visit(cb, k, v);
+                visit(cb, k, v, book.icons.get(&v[0]).copied().unwrap_or_default());
             }
         }
         unsafe { *revision = st.revision };
-    }
-    if let Some(v) = &st.preview {
-        visit(cb, "", v);
     }
     u32::from(st.path.is_some())
         | u32::from(st.book.enabled) << 1
         | u32::from(st.error) << 2
         | u32::from(st.translating) << 3
+        | u32::from(st.review.is_some()) << 4
         | (st.book.engine as u32) << 8
+        | u32::from(st.progress) << 16
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn dictionary_change(
@@ -225,10 +242,26 @@ unsafe extern "C" fn dictionary_change(
     desc: *const c_char,
     mode: usize,
     engine: usize,
+    icon: u32,
 ) -> bool {
     let mut st = STATE.lock().unwrap();
     if st.profile != profile || st.path.is_none() {
         return false;
+    }
+    if action == 3 || action == 4 {
+        st.cancel_translation();
+        if action == 4 {
+            return true;
+        }
+        if engine >= 49 || !(1..MODES.len()).contains(&mode) || st.book.rows.is_empty() {
+            return false;
+        }
+        st.pending = Some((mode, engine));
+        st.translating = true;
+        return true;
+    }
+    if action == 6 {
+        return st.apply_translation();
     }
     let [key, c, d] = [name, cat, desc].map(|p| {
         unsafe { CStr::from_ptr(p) }
@@ -250,84 +283,20 @@ unsafe extern "C" fn dictionary_change(
         }
         1 if command(&key) && clean(&c, 96) && clean(&d, 256) => {
             book.hidden.remove(&key);
+            // The chosen icon belongs to the category, including future entries.
+            if (1..=8).contains(&icon) {
+                book.icons.insert(c.clone(), icon as u8);
+            } else {
+                book.icons.remove(&c);
+            }
             book.rows.insert(key, [c, d]);
         }
         2 if book.rows.remove(&key).is_some() => {
             book.hidden.insert(key);
         }
-        3 | 4 => {
-            st.preview = None;
-            st.pending = None;
-            st.translating = false;
-            st.error = false;
-            if action == 3
-                && engine < 49
-                && mode > 0
-                && mode < MODES.len()
-                && clean(&c, 96)
-                && clean(&d, 256)
-            {
-                st.pending = Some((mode, engine, [c, d]));
-                st.translating = true;
-            }
-            return action == 4 || st.translating;
-        }
         _ => return false,
     }
     st.save(book)
-}
-
-#[derive(Default)]
-pub struct Preview(Option<(Service, Instant, [String; 2])>);
-impl Preview {
-    pub fn tick(&mut self, root: &Path) {
-        let mut st = STATE.lock().unwrap();
-        if !st.translating {
-            self.0 = None;
-            return;
-        }
-        let pending = st.pending.take();
-        let profile = st.profile;
-        drop(st);
-        if let Some((mode, engine, values)) = pending {
-            let pair = MODES[mode].0;
-            let service = if engine == 0 {
-                Service::launch(root.into(), pair, false)
-            } else {
-                crate::online::dictionary_route(engine, pair)
-                    .and_then(|r| Service::network(root.into(), pair, r))
-                    .map(|mut worker| {
-                        worker.remote = Some(engine);
-                        worker
-                    })
-            };
-            self.0 = service.map(|s| (s, Instant::now(), values));
-        }
-        let mut preview = None;
-        if let Some((s, start, values)) = &mut self.0
-            && start.elapsed() < Duration::from_secs(90)
-            && s.poll()
-            && !values.iter().any(|v| s.failed.contains(v))
-        {
-            for v in values.iter() {
-                s.request(v);
-            }
-            let (Some(c), Some(d)) = (s.cache.get(&values[0]), s.cache.get(&values[1])) else {
-                return;
-            };
-            if clean(c, 96) && clean(d, 256) {
-                preview = Some([c.clone(), d.clone()]);
-            }
-        }
-        let mut st = STATE.lock().unwrap();
-        if st.profile != profile || st.pending.is_some() || !st.translating {
-            return;
-        }
-        st.preview = preview;
-        st.error = st.preview.is_none();
-        st.translating = false;
-        self.0 = None;
-    }
 }
 
 #[derive(Default)]
@@ -468,6 +437,75 @@ impl Listener {
     }
 }
 
+// Swap the in-memory snapshot only for the hidden DX9 fixture. These command
+// names and icons never seed a player's dictionary or reach a service.
+pub(crate) fn preview(root: &Path, check: i32, render: impl FnOnce() -> i32) -> i32 {
+    let mut sample = State {
+        profile: 0,
+        path: Some(root.join("fixture-commands.json")),
+        revision: 1,
+        ..Default::default()
+    };
+    let en = check == 60;
+    sample.book.enabled = check != 66;
+    if check != 66 {
+        for (i, ru, english, commands) in [
+            (
+                1,
+                "Деньги",
+                "Money",
+                [
+                    ("/pay", "передать деньги", "Give money"),
+                    ("/saldo", "проверить баланс", "Check balance"),
+                ],
+            ),
+            (
+                2,
+                "Связь",
+                "Phone",
+                [
+                    ("/llamar", "позвонить игроку", "Call a player"),
+                    ("/sms", "отправить сообщение", "Send a message"),
+                ],
+            ),
+            (
+                3,
+                "Транспорт",
+                "Vehicles",
+                [
+                    ("/llenar", "заправить машину", "Refuel the car"),
+                    ("/motor", "завести двигатель", "Start the engine"),
+                ],
+            ),
+            (
+                6,
+                "Работа",
+                "Work",
+                [
+                    ("/empleo", "найти работу", "Find a job"),
+                    ("/sueldo", "получить зарплату", "Collect pay"),
+                ],
+            ),
+        ] {
+            let category = if en { english } else { ru };
+            sample.book.icons.insert(category.into(), i);
+            for (name, description, english) in commands {
+                sample.book.rows.insert(
+                    name.into(),
+                    [
+                        category.into(),
+                        (if en { english } else { description }).into(),
+                    ],
+                );
+            }
+        }
+    }
+    let old = std::mem::replace(&mut *STATE.lock().unwrap(), sample);
+    let result = render();
+    *STATE.lock().unwrap() = old;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,10 +559,13 @@ mod tests {
         book.rows.get_mut("/pay").unwrap()[1] = "My edit".into();
         book.rows.remove("/motor");
         book.hidden.insert("/motor".into());
+        book.icons.insert("Money".into(), 1);
+        book.icons.insert("Unused".into(), 3);
         assert!(st.save(book));
         let mut loaded = State::open(Some(path(7777)), 2, 3);
         loaded.add(3, &keys, entries());
         assert_eq!(loaded.book.rows["/pay"][1], "My edit");
+        assert_eq!(loaded.book.icons, BTreeMap::from([("Money".into(), 1)]));
         assert!(!loaded.book.rows.contains_key("/motor"));
         assert!(State::open(Some(path(7778)), 3, 4).book.rows.is_empty());
     }

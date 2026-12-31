@@ -94,6 +94,12 @@ The UI maps installed font files only during atlas construction. Chinese and Kor
 
 In a private fullscreen session, repeat Alt+Tab several times with an original, settings and a draft visible in turn. Verify text and cursor recovery, then change the language pair and repeat. Record the build hash, display mode and any `UiFontUploadFailed` event from `startup.log`. The fixture simulates the failed upload state and cannot establish the cause of a particular client failure.
 
+## Command dictionary
+
+DX9 checks 60–69 use an isolated eight-command sample. Inspect the paired menu buttons, search results, empty view, compact category fold, editor, whole-book conversion and delete confirmation. The pencil and bin must leave the insertion request empty. Clicking the first command must request only `/pay`. The fixture sends nothing.
+
+On a private server, repeat with native and hosted input, with translation on and off. Verify that selecting a command opens an empty chat field with one trailing space and the caret at the end. Confirm that existing drafts, password fields and dialogs stay untouched. Check that editing a category icon survives reconnecting and that switching servers changes the count. Start a conversion while a search is active. Check that Cancel and a failed request leave all saved entries intact. Apply a complete conversion and check that newly learned entries survive.
+
 ## Outgoing RPC checks
 
 Run `spanish_command_previews_locally_then_submits_only_the_provider_answer` with the embedded worker and loopback endpoint. Check that the local preview remains visible on a mismatched code page, the provider receives only the body and the command is submitted once with the final answer after the local grace period. Run `draft_page_changes_only_for_a_lossless_translation` and the detector tests for ambiguous accents and conflicting evidence. Inspect DX9 case 59 (`draft-encoding.bmp`) for a readable error, intact translation and accessible edit arrow.

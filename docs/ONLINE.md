@@ -57,7 +57,9 @@ After a validated response the worker stores the format and whether to omit `rea
 
 ## Command dictionary
 
-Open **Dictionary** beside **Connections**. Each server address and port has its own `commands.json` in the server settings folder. Search includes command names, categories and descriptions. Selecting a row opens the editor. **More** translates a category and description using the chosen language pair and either the local CPU translator or a saved connection. **Apply** fills the editor. **Save** commits the change.
+Open **Dictionary** beside **Connections**. Each server address and port has its own `commands.json` in the server settings folder. Hover over the button to see the saved command count. Search includes commands, categories and descriptions. Select a row to open chat with the command and a trailing space. The plugin leaves existing drafts alone and waits for you to send. Use the pencil to edit, the bin to delete or **Add** to enter a command. Choose a category or type a new one in the same field. Its icon applies to the whole category.
+
+To change the language of a saved dictionary, open the sliders menu and choose **Translate entire dictionary**. Select the language pair and the local CPU translator or a saved connection. This sends all distinct category names and descriptions to the selected translator, including entries outside the current search. Command names stay unchanged. Review the result and choose **Apply** to save. Cancel, a failed translation or a server change discards the pending conversion.
 
 **Learn from chat** starts disabled. Enabling it allows the plugin to send incoming lines containing unknown commands to an LLM even when chat translation is paused, disabled or local. A line can include arguments, names and other chat content. The dictionary stores the command name, category and brief action. It never executes a command. Disable collection inside the dictionary to stop it.
 

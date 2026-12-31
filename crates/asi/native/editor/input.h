@@ -11,11 +11,14 @@ struct DraftHint {
     bool encodingError = false, lengthError = false;
 };
 inline DraftHint hint;
-enum class ReplyStatus { Idle, Translating, Sent, Cancelled, Failed };
+enum class ReplyStatus { Idle, Translating, Sent, Cancelled, Failed, InsertFailed };
 inline thread_local ReplyStatus replyStatus = ReplyStatus::Idle;
 inline thread_local ULONGLONG replySince = 0;
 void updateDraft(const Frame &, bool, bool);
 void editDraft();
+enum class InsertResult { Inserted, Occupied, Dialog, Unavailable };
+InsertResult insertChatCommand(const std::string &name, unsigned profile);
+void handOffMenuCursor(bool opening);
 void *inputCallback(unsigned);
 void afterChat();
 void room_refresh_fonts();

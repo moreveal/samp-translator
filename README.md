@@ -151,7 +151,7 @@ For four seconds after you send a message, the plugin shows your original wordin
 
 [Player guide](docs/USAGE.md) · [Translation models](docs/MODELS.md)
 
-**Command dictionary** · Open **Dictionary** next to **Connections**. Search by command, category or description. Select an entry to edit it or use **+** to add one. Under **More**, choose languages and a translator, preview the result, then apply and save it.
+**Command dictionary** · Hover over **Dictionary** to see how many commands are saved for this server. Search by command, category or description. Click a row to open chat and fill the empty input. Add any arguments and press Enter to send. The pencil edits an entry and the bin asks before deleting it. Use **Add** to create an entry. Pick a category or type a new one and click its icon to change it.
 
 **Learn from chat** is off by default for each server. When enabled, the chat model can suggest short descriptions for new commands alongside translations. Choose a separate LLM in the dictionary to keep learning when chat translation is local or off. Lines containing new commands may be sent to that provider and incur charges. Saved entries take priority over suggestions.
 

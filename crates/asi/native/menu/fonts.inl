@@ -133,9 +133,12 @@ bool buildFonts(ImFontAtlas &atlas, const system_font::Blob *hanFace, const UiGl
     cfg.MergeMode = false;
     cfg.OversampleH = 3;
     cfg.OversampleV = 2;
-    // The larger face draws only the fixed product name.
+    // Keep the larger face limited to fixed titles. Han uses the merged face.
     builder.Clear();
     builder.AddText(productName);
+    for (auto &row : bookTitles)
+        for (int i = 0; i < 3; ++i)
+            builder.AddText(row[i]);
     builder.BuildRanges(&title);
     heading = addFace(atlas, face, 21, cfg, title.Data);
     if (!heading)

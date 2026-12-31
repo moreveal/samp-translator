@@ -2,6 +2,7 @@
 #include "../system_font.h"
 #include <cmath>
 #include <chrono>
+#include <set>
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_impl_dx9.h"
@@ -74,6 +75,12 @@ const char *tr(const char *ru, const char *en, const char *uk, const char *zh) {
     return textLocale == englishLocale ? en : textLocale == 2 ? uk : textLocale == chineseLocale ? zh : ru;
 }
 #include "routes.h"
+const char *bookTitles[][4] = {
+    {"Словарь команд","Command dictionary","Словник команд","命令词典"},
+    {"Изменить команду","Edit command","Змінити команду","编辑命令"},
+    {"Новая команда","New command","Нова команда","新命令"},
+    {"Перевод словаря","Translate dictionary","Переклад словника","翻译词典"}
+};
 const char *languages[][languageCount] = {
     {"Английский", "Русский", "Украинский", "Белорусский", "Итальянский", "Болгарский", "Испанский",
      "Немецкий", "Польский", "Сербский", "Французский", "Румынский", "Португальский", "Корейский",
@@ -360,6 +367,22 @@ bool pick(const char *id, int &index, const char **items, int count, float width
 }
 #include "models.inl"
 #include "dictionary.inl"
+bool navigationButton(const char *id, const char *title, book::Icon icon,
+                      float width, float height, bool selected = false) {
+    using namespace ImGui;
+    const auto at = GetCursorScreenPos();
+    const bool clicked = InvisibleButton(id,{width,height});
+    const bool lit = selected || IsItemHovered();
+    const auto end = GetItemRectMax();
+    const float mid = at.y + height * .5f;
+    auto draw = GetWindowDrawList();
+    draw->AddRectFilled(at,end,lit ? IM_COL32(58,42,85,255) : IM_COL32(37,29,54,255),7);
+    draw->AddRect(at,end,book::tint(book::lilac,lit ? 136 : 48),7);
+    book::symbol(icon,at.x+19,mid,book::lilac);
+    book::label(at.x+36,mid,book::white,title);
+    book::symbol(book::Icon::Right,end.x-16,mid,lit ? book::lilac : book::quiet);
+    return clicked;
+}
 extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
     if (!ctx || !menu || (!panel && !book::state.open) || ImGui::GetCurrentContext() != ctx)
         return false;
@@ -666,15 +689,30 @@ void settings(const Frame &f) {
         enabled = true;
     }
     SetCursorPosY(GetCursorPosY() + (tight ? 3 : 4));
-    const char *bookTitle = tr("Словарь", "Dictionary", "Словник", "词典");
-    const float bookWidth = CalcTextSize(bookTitle).x + 24;
-    connectionButton(w - bookWidth - GetStyle().ItemSpacing.x, h + 6);
+    online_hub(&hub,false);
+    entryCount = online_entries(entries,IM_ARRAYSIZE(entries));
+    const float buttonWidth = std::floor((w-GetStyle().ItemSpacing.x)*.5f);
+    if (navigationButton("##connections",hubTitle(),book::Icon::Connections,
+                         buttonWidth,h+6,panel)) {
+        panel = !panel;
+        if (panel) {
+            hubPanel = true;
+            online_form(provider,&form,0);
+        }
+    }
+    if (hoverTip(2))
+        showTip(2,tr("Управление сервисами перевода","Manage translation services",
+                     "Керування сервісами перекладу","管理翻译服务"));
     SameLine();
-    if (Button(bookTitle, {bookWidth,h+6})) {
+    if (navigationButton("##dictionary",tr("Словарь","Dictionary","Словник","词典"),book::Icon::Book,
+                         buttonWidth,h+6)) {
         panel = false;
         book::state.open = true;
         book::state.profile = f.profile;
     }
+    if (IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        SetTooltip("%s %u",tr("Команд на этом сервере —","Commands on this server —",
+            "Команд на цьому сервері —","此服务器的命令数"),dictionary_count(f.profile));
     const float gap = tight ? 18 : 32, cell = (w - gap) * .5f;
     auto section = [&](const char *title, bool outgoing) {
         if (!tight)
@@ -1283,7 +1321,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     pendingTip=nullptr;
     lateFrame=false;
     static unsigned menuProfile = 0;
-    if (settingsCloseRequested.exchange(false))
+    const bool escapeMenu = settingsCloseRequested.exchange(false);
+    if (escapeMenu && !book::state.open)
         toggle = menu;
     if (toggle)
         menu = !menu;
@@ -1318,6 +1357,39 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     if (!menu)
         locale = (f.flags >> 6) & 3;
+    const bool checkBook = demo && check >= 60 && check <= 69;
+    static int bookCase = 0, bookPass = 0;
+    if (checkBook) {
+        if (bookCase != check) {
+            bookCase = check;
+            bookPass = 0;
+            book::state = {};
+            book::state.open = check != 68;
+            if (check == 62) strcpy_s(book::state.search,"/llenar");
+            if (check == 65) strcpy_s(book::state.search,"/ll");
+            if (check == 63) {
+                book::openTranslation();
+                book::state.from = 1;
+                book::state.to = 0;
+            }
+            if (check == 68) {
+                menuOffset = {};
+                enabled = true;
+                options = f.flags & optionMask;
+                src = routes[1].src;
+                dst = routes[1].dst;
+            }
+        }
+        ++bookPass;
+        menu = true;
+        menuProfile = f.profile;
+        panel = false;
+        hint = {};
+        locale = check == 60 ? englishLocale : 0;
+    } else if (bookCase) {
+        book::state = {};
+        bookCase = 0;
+    }
     settingsVisible.store(menu);
     updateWheel(menu);
     if (!hint.state)
@@ -1330,12 +1402,11 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             (replyStatus == ReplyStatus::Sent ? 1300u : 4500u));
     UiGlyphs glyphs{selectedScripts(f.mode, check == 49 ? englishLocale : locale)};
     if (book::state.open) {
+        book::refresh();
         for (const auto &row : book::state.rows) {
             glyphs.includeText(row.category);
             glyphs.includeText(row.description);
         }
-        glyphs.includeText(book::state.preview.category);
-        glyphs.includeText(book::state.preview.description);
         glyphs.includeText(book::state.description);
         glyphs.includeText(book::state.category);
         glyphs.includeText(book::state.search);
@@ -1561,6 +1632,17 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MouseDown[0] = pathPreview == 4 || pathPreview == 9 || pathPreview == 15;
     }
     listWheel = takeListWheel();
+    if (checkBook) {
+        // Exercise the first group's fold button and all three independent row actions.
+        const float width = std::min(530.f,io.DisplaySize.x-16);
+        const float height = std::min(book::state.listHeight,io.DisplaySize.y-20);
+        const bool click = check == 62 || check == 64 || check == 67 || check == 69;
+        io.MousePos = ImVec2(2,2);
+        if (bookPass >= 2 && bookPass <= 4 && click)
+            io.MousePos = {(io.DisplaySize.x-width)*.5f+(check==62 ? width-68 : check==67 ? width-40 : 56),
+                           (io.DisplaySize.y-height)*.5f+(check==64 ? 132 : 168)};
+        io.MouseDown[0] = bookPass == 3 && click;
+    }
     if (menu && (panel || pathOpen || book::state.open) && listWheel)
         io.AddMouseWheelEvent(0, float(listWheel) / 120.f);
     pathOpen = false;
@@ -1574,6 +1656,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.DeltaTime = screenTip || unavailableTip || checkResume ? .1f : 1.f / 60.f;
     previewAnimation = check != 0;
     NewFrame();
+    if (escapeMenu && menu && book::state.open)
+        book::escape();
     if (check == 4 || check == 5 || check == 56) {
         menu = false;
         hit = nullptr;
@@ -1642,7 +1726,10 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
                 roomHover.item);
     }
     if (showReply) {
-        const char *label = replyStatus == ReplyStatus::Translating
+        const char *label = replyStatus == ReplyStatus::InsertFailed
+            ? tr("Команда не вставлена. Очистите чат и повторите.", "Command not inserted. Clear the chat field and retry.",
+                 "Команду не вставлено. Очистьте поле чату та повторіть.", "未插入命令，请清空聊天输入框后重试。")
+            : replyStatus == ReplyStatus::Translating
             ? tr("Перевожу ответ…", "Translating reply…", "Перекладаю відповідь…", "正在翻译回复…")
             : replyStatus == ReplyStatus::Sent
             ? tr("Ответ отправлен", "Reply sent", "Відповідь надіслано", "回复已发送")
@@ -1689,10 +1776,29 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         pendingTip=draws;
     else
         ImGui_ImplDX9_RenderDrawData(draws);
+    if (!demo && menu && book::state.open && !book::state.requested.empty()) {
+        std::string command;
+        command.swap(book::state.requested);
+        book::insert(command);
+        if (!menu) book::close();
+    }
     if (check == 54 && resumeProbe.pass == 22)
         menu = false;
     settingsVisible.store(menu);
     updateWheel(menu);
+    if (checkBook) {
+        const auto &s = book::state;
+        if (check == 68) return !s.open && dictionary_count(f.profile) == 8;
+        if (check == 69) return s.requested == "/pay" && s.deleting.empty() && !s.editing;
+        if (!s.requested.empty()) return false;
+        if (check == 64) return s.collapsed.size() == 1;
+        if (check == 67) return s.deleting == "/pay" && !s.editing;
+        if (check == 65) return s.rows.size() == 2;
+        if (check == 66) return s.rows.empty();
+        if (check == 62) return s.editing && !s.bulk && s.deleting.empty() && !strcmp(s.name,"/llenar");
+        if (check == 63) return s.bulk && !s.editing && s.rows.size() == 8;
+        return s.groups.size() == 4;
+    }
     if (checkResume)
         return check == 53 ? !enabled && !(options & 12) && resumeProbe.power.x > 0
                            : enabled && (options & 15) == 15 && choice == f.mode;
