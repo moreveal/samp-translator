@@ -204,6 +204,9 @@ impl Service {
         let shared = gpu.is_some();
         let remote = network.as_ref().map(|n| n.profile.id);
         let mut llm = network.as_ref().and_then(batch::Queue::new);
+        if let Some(queue) = &mut llm {
+            queue.log = Some(root.join("startup.log"));
+        }
         let pipelined = llm.is_some();
         let progress = Arc::new(AtomicU32::new(0));
         let meter = progress.clone();

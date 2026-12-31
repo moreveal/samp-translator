@@ -11,6 +11,7 @@ struct Limit {
     resume: Option<Instant>,
 }
 
+const MIN_CHAT_WINDOW: Duration = Duration::from_millis(50);
 const CHAT_WINDOW: Duration = Duration::from_millis(300);
 const ROW_OVERHEAD: usize = 16;
 
@@ -56,10 +57,10 @@ pub(super) struct Queue {
     surface: u16,
     references: VecDeque<(Option<crate::contract::Field>, String)>,
     reserve_foreground: bool,
-    retries: VecDeque<Vec<String>>,
+    retries: VecDeque<(u64, Vec<String>)>,
     sent: HashMap<u64, Sent>,
     limit: Arc<Mutex<Limit>>,
-    next: u64,
+    pub(super) log: Option<PathBuf>,
     provider: usize,
     tokens: usize,
     paused: Option<Instant>,
@@ -95,7 +96,7 @@ impl Queue {
             retries: Default::default(),
             sent: Default::default(),
             limit: limit(route),
-            next: 0,
+            log: None,
             provider: route.profile.id,
             tokens: route.profile.tokens as usize,
             paused: None,
@@ -120,7 +121,7 @@ impl Queue {
 
     pub(super) fn contains(&self, key: &str) -> bool {
         self.waiting.iter().any(|(s, _)| s == key)
-            || self.retries.iter().flatten().any(|s| s == key)
+            || self.retries.iter().flat_map(|(_, keys)| keys).any(|s| s == key)
             || self
                 .sent
                 .values()
@@ -197,6 +198,19 @@ impl Queue {
             .collect()
     }
 
+    fn record(&self, id: u64, details: std::fmt::Arguments<'_>) {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        let Some(path) = &self.log else { return };
+        // Keep diagnostics bounded even during a long session. Never log payloads.
+        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path)
+            && file.metadata().is_ok_and(|m| m.len() < 2 * 1024 * 1024)
+        {
+            let ms = START.elapsed().as_millis();
+            let line = format!("online +{ms}ms batch={id} {details}\n");
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+
     fn send(
         &mut self,
         keys: Vec<String>,
@@ -213,9 +227,9 @@ impl Queue {
         {
             return false;
         }
-        self.next = self.next.wrapping_add(1);
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let batch = Batch {
-            id: self.next,
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             surface: self.surface,
             context: self.context(&keys, attempt),
             fields: if self.fields.is_empty() {
@@ -232,6 +246,15 @@ impl Queue {
             return false;
         }
         limit.active += 1;
+        drop(limit);
+        let parent = if attempt == Attempt::Retry {
+            self.retries.front().map_or(0, |(id, _)| *id)
+        } else {
+            0
+        };
+        self.record(batch.id, format_args!(
+            "sent surface={} rows={} retry_of={parent}", batch.surface, batch.items.len()
+        ));
         // Only split dialogs need references from an earlier request.
         if self.surface == 2 && attempt == Attempt::Incoming && self.is_llm() {
             for key in &batch.items {
@@ -267,7 +290,7 @@ impl Queue {
             self.arrivals.pop_front();
         }
         if self.waiting.is_empty() {
-            let delay = Duration::from_millis(30 * self.arrivals.len() as u64).min(CHAT_WINDOW);
+            let delay = Duration::from_millis(30 * self.arrivals.len() as u64).clamp(MIN_CHAT_WINDOW, CHAT_WINDOW);
             self.chat_deadline = Some(now + delay);
         }
         if self.arrivals.len() == 10 {
@@ -283,7 +306,7 @@ impl Queue {
         // Keep capacity for fresh chat when a malformed batch needs several
         // independent retries. Reuse the same connection budget as first attempts.
         if !self.waiting.front().is_some_and(|v| v.1)
-            && let Some(keys) = self.retries.front()
+            && let Some((_, keys)) = self.retries.front()
             && (self.waiting.is_empty() || !self.sent.values().any(|s| s.attempt == Attempt::Retry))
             && self.send(keys.clone(), tx, Attempt::Retry)
         {
@@ -369,7 +392,7 @@ impl Service {
             } else {
                 queue.send(vec![key.to_owned()], &self.tx, Attempt::Draft);
             }
-        } else if queue.waiting.len() + queue.retries.iter().map(Vec::len).sum::<usize>()
+        } else if queue.waiting.len() + queue.retries.iter().map(|(_, keys)| keys.len()).sum::<usize>()
             < ANSWER_COUNT
         {
             self.admitted = self.admitted.wrapping_add(1);
@@ -415,21 +438,27 @@ impl Service {
             };
             queue.limit.lock().unwrap().active -= 1;
             if job.obsolete {
+                queue.record(batch.id, format_args!("discarded obsolete"));
                 continue;
             }
             if job.keys.len() != batch.replies.len() {
                 return false;
             }
             let mut transient = Vec::new();
+            let mut accepted = 0;
+            let mut retry_rows = 0;
+            let mut failures = std::collections::BTreeMap::new();
             for (key, mut report) in job.keys.into_iter().zip(batch.replies) {
                 let text = std::mem::take(&mut report.text);
-                if report.status == 2 && !self.accept(&key, &text) {
+                let rejected = report.status == 2 && !self.accept(&key, &text);
+                if rejected {
                     report.status = 12;
                 }
                 if job.attempt != Attempt::Incoming || !matches!(report.status, 9 | 11 | 12 | 13) {
                     self.llm.as_mut().unwrap().fields.remove(&key);
                 }
                 if report.status == 2 {
+                    accepted += 1;
                     for old in self.cache.insert(key, text) {
                         self.evict(&old);
                     }
@@ -437,9 +466,21 @@ impl Service {
                 } else {
                     let queue = self.llm.as_mut().unwrap();
                     queue.pause(report.status, report.retry);
+                    let reason = match report.status {
+                        9 => "rate_limit",
+                        11 => "server_error",
+                        12 if rejected => "local_validation",
+                        12 => "invalid_response",
+                        13 => "connection",
+                        _ => "other",
+                    };
+                    *failures.entry((reason, report.status)).or_insert(0usize) += 1;
                     match (job.attempt, report.status) {
                         // Retry malformed, missing or rejected translations in isolation.
-                        (Attempt::Incoming, 12) => queue.retries.push_back(vec![key]),
+                        (Attempt::Incoming, 12) => {
+                            retry_rows += 1;
+                            queue.retries.push_back((batch.id, vec![key]));
+                        }
                         // Do not multiply request volume after a provider outage or 429.
                         (Attempt::Incoming, 9 | 11 | 13) => transient.push(key),
                         _ => self.fail_llm(key),
@@ -448,8 +489,16 @@ impl Service {
                 crate::online::observe(self.remote.unwrap(), &report);
                 self.report = Some(report);
             }
+            let queue = self.llm.as_mut().unwrap();
+            retry_rows += transient.len();
+            queue.record(batch.id, format_args!(
+                "done ok={accepted} retry_rows={retry_rows} elapsed_ms={}", job.started.elapsed().as_millis()
+            ));
+            for ((reason, status), rows) in failures {
+                queue.record(batch.id, format_args!("failure reason={reason} status={status} rows={rows}"));
+            }
             if !transient.is_empty() {
-                self.llm.as_mut().unwrap().retries.push_back(transient);
+                queue.retries.push_back((batch.id, transient));
             }
         }
         let queue = self.llm.as_mut().unwrap();
@@ -508,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_chat_and_full_batches_leave_immediately() {
+    fn chat_waits_at_least_50_ms_unless_the_batch_is_full() {
         let mut config = route();
         config.profile.url = "https://adaptive.invalid/v1".into();
         config.profile.tokens = 8192;
@@ -516,10 +565,10 @@ mod tests {
         let now = Instant::now();
         for n in 0..=12 {
             queue.chat_arrival(now);
-            assert_eq!(queue.chat_deadline, Some(now + Duration::from_millis((30 * n).min(300))));
+            assert_eq!(queue.chat_deadline, Some(now + Duration::from_millis((30 * n).clamp(50, 300))));
         }
         queue.chat_arrival(now + Duration::from_secs(1));
-        assert_eq!(queue.chat_deadline, Some(now + Duration::from_secs(1)));
+        assert_eq!(queue.chat_deadline, Some(now + Duration::from_millis(1050)));
         let (tx, rx) = mpsc::sync_channel(2);
         for i in 0..crate::contract::BATCH_SIZE {
             queue.waiting.push_back((i.to_string(), true));
@@ -538,9 +587,10 @@ mod tests {
         let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
         let (mut chat, requests, _) = super::super::tests::ready_llm(1);
         let (mut draft, live, _answers) = super::super::tests::ready_llm(64);
+        let before = Instant::now();
         chat.request("First");
         let until = chat.llm.as_ref().unwrap().chat_deadline.unwrap();
-        assert!(until <= Instant::now());
+        assert!(until >= before + MIN_CHAT_WINDOW);
         chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now() + Duration::from_secs(30));
         let deadline = chat.llm.as_ref().unwrap().chat_deadline;
         chat.llm.as_mut().unwrap().flush(&chat.tx);

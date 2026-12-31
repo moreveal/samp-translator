@@ -310,7 +310,8 @@ fn partial_batch_retries_only_the_rejected_fragment_over_http() {
         catalog: false,
         cpu: false,
     };
-    let mut s = Service::network(root, "en-ru", route).unwrap();
+    let mut s = Service::network(root.clone(), "en-ru", route).unwrap();
+    s.selected = 1;
     let start = Instant::now();
     while !s.ready {
         assert!(start.elapsed() < Duration::from_secs(10) && s.poll());
@@ -340,6 +341,14 @@ fn partial_batch_retries_only_the_rejected_fragment_over_http() {
     );
     assert_eq!(retry, "Speed");
     assert!(!s.busy() && s.failed.is_empty());
+    let log = std::fs::read_to_string(root.join("startup.log")).unwrap();
+    let first = log.lines().find(|line| line.contains("sent surface=1 rows=4 retry_of=0")).unwrap();
+    let parent = first.split_once("batch=").unwrap().1.split_whitespace().next().unwrap();
+    assert!(log.contains(&format!("sent surface=1 rows=1 retry_of={parent}")));
+    assert!(log.contains("done ok=3 retry_rows=1"));
+    assert!(log.contains("failure reason=invalid_response status=12 rows=1"));
+    assert!(log.contains("done ok=1 retry_rows=0"));
+    assert!(!log.contains("Speed") && !log.contains("Скорость") && !log.contains("/command"));
 }
 
 #[test]
