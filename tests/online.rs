@@ -496,7 +496,7 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
     let addr = socket.local_addr().unwrap();
     let task = std::thread::spawn(move || {
         let response = chat(
-            r#"{"translations":[{"id":2,"translation":"Three"},{"id":0,"translation":"One"}]}"#,
+            r#"{"translations":[[2,"Three"],[0,"One"]]}"#,
         );
         let (_, body) = serve(&socket, 200, &response.to_string());
         assert_eq!(body["stream"], false);
@@ -510,8 +510,8 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
         assert_eq!(body["max_completion_tokens"], 8192);
         let schema = &body["response_format"]["json_schema"]["schema"];
         assert_eq!(
-            schema["properties"]["translations"]["items"]["required"],
-            json!(["id", "translation"])
+            schema["properties"]["translations"]["items"]["type"],
+            "array"
         );
         let input: Value =
             serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();

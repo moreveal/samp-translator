@@ -11,7 +11,7 @@ struct Limit {
     resume: Option<Instant>,
 }
 
-const CHAT_WINDOW: Duration = Duration::from_millis(200);
+const CHAT_WINDOW: Duration = Duration::from_millis(300);
 const ROW_OVERHEAD: usize = 16;
 
 // Share a budget across directions and surfaces without retaining credentials.
@@ -50,6 +50,7 @@ struct Sent {
 
 pub(super) struct Queue {
     waiting: VecDeque<(String, bool)>,
+    arrivals: VecDeque<Instant>,
     chat_deadline: Option<Instant>,
     fields: HashMap<String, crate::contract::Field>,
     surface: u16,
@@ -85,6 +86,7 @@ impl Queue {
         }
         Some(Self {
             waiting: Default::default(),
+            arrivals: Default::default(),
             chat_deadline: None,
             fields: Default::default(),
             surface: 0,
@@ -102,6 +104,7 @@ impl Queue {
 
     pub fn reset(&mut self) {
         self.waiting.clear();
+        self.arrivals.clear();
         self.chat_deadline = None;
         self.fields.clear();
         self.references.clear();
@@ -125,7 +128,7 @@ impl Queue {
     }
 
     // Cap the whole completion at the player's limit, including the JSON envelope.
-    fn group(&self) -> usize {
+    fn group(&self) -> (usize, bool) {
         let limit = crate::contract::group_limit(self.provider);
         let mut budget = self.tokens;
         let mut count = 0;
@@ -166,7 +169,9 @@ impl Queue {
             budget -= estimate;
             count += 1;
         }
-        count.max(1)
+        let full = count == limit || count < self.waiting.len()
+            || (self.is_llm() && (budget <= ROW_OVERHEAD || bytes >= crate::contract::LLM_INPUT_BYTES));
+        (count.max(1), full)
     }
 
     fn context(&self, keys: &[String], attempt: Attempt) -> Vec<Reference> {
@@ -257,6 +262,20 @@ impl Queue {
         true
     }
 
+    fn chat_arrival(&mut self, now: Instant) {
+        while self.arrivals.front().is_some_and(|&t| now - t >= Duration::from_secs(1)) {
+            self.arrivals.pop_front();
+        }
+        if self.waiting.is_empty() {
+            let delay = Duration::from_millis(30 * self.arrivals.len() as u64).min(CHAT_WINDOW);
+            self.chat_deadline = Some(now + delay);
+        }
+        if self.arrivals.len() == 10 {
+            self.arrivals.pop_front();
+        }
+        self.arrivals.push_back(now);
+    }
+
     fn flush(&mut self, tx: &SyncSender<(String, bool, bool)>) {
         if self.blocked() {
             return;
@@ -271,10 +290,10 @@ impl Queue {
             self.retries.pop_front();
         }
         while !self.waiting.is_empty() {
-            let count = self.group();
+            let (count, full) = self.group();
             // A full batch of history can leave immediately. Never extend
             // the first row's deadline when another frame adds a message.
-            if count == self.waiting.len()
+            if !full
                 && self.chat_deadline.is_some_and(|until| Instant::now() < until)
             {
                 break;
@@ -328,6 +347,7 @@ impl Service {
         if queue.surface != self.selected {
             queue.references.clear();
             queue.surface = self.selected;
+            queue.arrivals.clear();
             queue.chat_deadline = None;
         }
         if queue.contains(key) {
@@ -353,8 +373,8 @@ impl Service {
             < ANSWER_COUNT
         {
             self.admitted = self.admitted.wrapping_add(1);
-            if self.selected == 1 && queue.is_llm() && queue.waiting.is_empty() {
-                queue.chat_deadline = Some(Instant::now() + CHAT_WINDOW);
+            if self.selected == 1 && queue.is_llm() {
+                queue.chat_arrival(Instant::now());
             }
             queue.reserve_foreground = self.selected != 0;
             if let Some(field) = self.field {
@@ -488,13 +508,39 @@ mod tests {
     }
 
     #[test]
+    fn idle_chat_and_full_batches_leave_immediately() {
+        let mut config = route();
+        config.profile.url = "https://adaptive.invalid/v1".into();
+        config.profile.tokens = 8192;
+        let mut queue = Queue::new(&config).unwrap();
+        let now = Instant::now();
+        for n in 0..=12 {
+            queue.chat_arrival(now);
+            assert_eq!(queue.chat_deadline, Some(now + Duration::from_millis((30 * n).min(300))));
+        }
+        queue.chat_arrival(now + Duration::from_secs(1));
+        assert_eq!(queue.chat_deadline, Some(now + Duration::from_secs(1)));
+        let (tx, rx) = mpsc::sync_channel(2);
+        for i in 0..crate::contract::BATCH_SIZE {
+            queue.waiting.push_back((i.to_string(), true));
+        }
+        queue.flush(&tx);
+        assert!(rx.try_recv().is_ok());
+        queue.tokens = ROW_OVERHEAD + 1;
+        queue.waiting.push_back(("a".into(), true));
+        queue.chat_deadline = Some(now + Duration::from_secs(2));
+        queue.flush(&tx);
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
     fn chat_window_collects_across_polls_without_sliding_or_delaying_enter() {
         let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
         let (mut chat, requests, _) = super::super::tests::ready_llm(1);
         let (mut draft, live, _answers) = super::super::tests::ready_llm(64);
         chat.request("First");
         let until = chat.llm.as_ref().unwrap().chat_deadline.unwrap();
-        assert!(until <= Instant::now() + CHAT_WINDOW);
+        assert!(until <= Instant::now());
         chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now() + Duration::from_secs(30));
         let deadline = chat.llm.as_ref().unwrap().chat_deadline;
         chat.llm.as_mut().unwrap().flush(&chat.tx);
@@ -758,10 +804,10 @@ mod tests {
         for _ in 0..8 {
             queue.waiting.push_back(("Hello".to_owned(), false));
         }
-        assert_eq!(queue.group(), 1);
+        assert_eq!(queue.group().0, 1);
         queue.tokens = 256;
-        assert_eq!(queue.group(), 8);
+        assert_eq!(queue.group().0, 8);
         queue.waiting[0].0 = "a".repeat(900);
-        assert_eq!(queue.group(), 1);
+        assert_eq!(queue.group().0, 1);
     }
 }

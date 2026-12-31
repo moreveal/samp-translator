@@ -165,9 +165,11 @@ fn llm_collects_incoming_chat_across_frames_in_one_http_request() {
         .join(format!("online-window-{}", std::process::id()));
     let (profile, listener) = local_profile();
     let task = std::thread::spawn(move || {
-        respond_input(&listener, 200, json!({"translations":[
-            {"id":0, "translation":"Первое"}, {"id":1, "translation":"Второе"}
-        ]}))
+        let idle = respond_input(&listener, 200, json!({"translation":"Привет"}));
+        let burst = respond_input(&listener, 200, json!({"translations":[
+            [0, "Первое"], [1, "Второе"]
+        ]}));
+        (idle, burst)
     });
     let route = Route { profile, pair: "en-ru".into(), fallback: None, probe: false, catalog: false, cpu: false };
     let mut s = Service::network(root, "en-ru", route).unwrap();
@@ -179,17 +181,22 @@ fn llm_collects_incoming_chat_across_frames_in_one_http_request() {
         std::thread::sleep(Duration::from_millis(2));
     }
     let first = Instant::now();
-    s.request("First");
-    while first.elapsed() < Duration::from_millis(100) {
-        assert!(s.poll());
-        std::thread::sleep(Duration::from_millis(5));
+    s.request("Hello");
+    assert!(s.poll());
+    while s.busy() {
+        assert!(s.poll() && first.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(2));
     }
+    assert_eq!(s.cache["Hello"], "Привет");
+    s.request("First");
+    assert!(s.poll());
     s.request("Second");
     while s.busy() {
         assert!(s.poll() && first.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(2));
     }
-    let input = task.join().unwrap();
+    let (idle, input) = task.join().unwrap();
+    assert_eq!(idle["target"], "Hello");
     assert_eq!(input["target"], json!([{"id":0,"text":"First"}, {"id":1,"text":"Second"}]));
     assert_eq!(s.cache["First"], "Первое");
     assert_eq!(s.cache["Second"], "Второе");

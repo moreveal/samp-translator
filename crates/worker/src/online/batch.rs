@@ -24,23 +24,26 @@ pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[Stri
     };
     let prompt = translation_prompt(from, to);
     body["messages"][0]["content"] = json!(format!(
-        "{prompt}\nItems sharing field.document belong to one interface. Read its title, buttons, rows and columns as context. Treat distinct documents and ungrouped items independently. Never merge items. Return only a JSON object with a translations array. Each entry must have the original integer id and a translation. {format} Return each id exactly once."
+        "{prompt}\nItems sharing field.document belong to one interface. Read its title, buttons, rows and columns as context. Treat distinct documents and ungrouped items independently. Never merge items. Return only a JSON object with a translations array. Each entry is a two-element array [id,translation] with the original integer id. {format} Return each id exactly once."
     ));
     if p.format == 0 {
+        let translation = if styled {
+            json!({"type":"array","items":{"type":"object","additionalProperties":false,
+                "required":["source","text"],"properties":{"source":{"type":"integer"},"text":{"type":"string"}}}})
+        } else {
+            json!({"type":"string"})
+        };
+        // Strict providers support anyOf more widely than positional tuple schemas.
+        // The decoder enforces the order and types of both elements.
         body["response_format"]["json_schema"] = json!({
             "name":"game_translations","strict":true,
             "schema":{"type":"object","additionalProperties":false,"required":["translations"],
                 "properties":{"translations":{"type":"array","items":{
-                    "type":"object","additionalProperties":false,"required":["id","translation"],
-                    "properties":{"id":{"type":"integer"},"translation":{"type":"string"}}
+                    "type":"array","minItems":2,"maxItems":2,
+                    "items":{"anyOf":[{"type":"integer"},translation]}
                 }}}
             }
         });
-        if styled {
-            body["response_format"]["json_schema"]["schema"]["properties"]["translations"]["items"]
-                ["properties"]["translation"] = json!({"type":"array","items":{"type":"object","additionalProperties":false,
-                    "required":["source","text"],"properties":{"source":{"type":"integer"},"text":{"type":"string"}}}});
-        }
     }
 }
 
@@ -53,6 +56,8 @@ struct Entries {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Row {
+    Pair(usize, Translation),
+    BadPair(usize, serde::de::IgnoredAny),
     Valid(Entry),
     Invalid { id: usize },
     Unknown(serde::de::IgnoredAny),
@@ -115,6 +120,8 @@ pub(super) fn parse(text: &str, items: &[String]) -> Option<Vec<Option<String>>>
     let mut seen = vec![false; items.len()];
     for row in entries.translations {
         let (id, text) = match row {
+            Row::Pair(id, text) => (id, Some(text)),
+            Row::BadPair(id, _) => (id, None),
             Row::Valid(entry) => (entry.id, Some(entry.translation)),
             Row::Invalid { id } => (id, None),
             Row::Unknown(_) => continue,
