@@ -518,10 +518,14 @@ impl Client {
             };
             #[cfg(not(test))]
             let url = req.url;
+            // Large structured replies can take longer than single lines.
+            // Stay below the session's 45-second watchdog.
+            let timeout = if probe { 3 } else if (2..=10).contains(&p.id)
+                && (batch.len() > 8 || text.len() > 1024) { 30 } else { 10 };
             let mut r = self
                 .agent
                 .request(if probe { "GET" } else { "POST" }, &url)
-                .timeout(Duration::from_secs(if probe { 3 } else { 10 }));
+                .timeout(Duration::from_secs(timeout));
             if let Some((header, ref value)) = req.auth {
                 r = r.set(header, value)
             }
@@ -617,7 +621,8 @@ impl Client {
                 return Ok(2);
             }
             let result = decode(p, &v).ok_or(12u32)?;
-            if !valid_online_text(text, &result) {
+            let validate = if (2..=10).contains(&p.id) { valid_llm_text } else { valid_online_text };
+            if !validate(text, &result) {
                 return Err(12);
             }
             reply.text = result;

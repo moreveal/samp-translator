@@ -163,7 +163,7 @@ fn contracts_both_directions() {
                         } else {
                             "max_tokens"
                         }],
-                        256
+                        8192
                     );
                     {
                         let spec = &b["response_format"]["json_schema"];
@@ -238,7 +238,7 @@ fn schema_is_closed_and_no_silent_retries() {
     assert!(b.get("response_format").is_none());
     assert_eq!(b["max_completion_tokens"], 32);
     assert_eq!(decode(&p, &chat("ok")).unwrap(), "ok");
-    p.tokens = 4097;
+    p.tokens = 8193;
     assert!(!p.valid());
 }
 #[test]
@@ -453,6 +453,44 @@ fn format_retries_require_explicit_rejection() {
 }
 
 #[test]
+fn llm_large_dialog_and_native_font_keep_independent_limits() {
+    let route = Route {
+        profile: fixture(2), pair: "es-ru".into(),
+        probe: false, catalog: false, fallback: None, cpu: false,
+    };
+    let job = |surface, items| Batch {
+        id: 1, surface, items, fields: vec![], context: vec![],
+    };
+    let long = "Мужчина в тёмной куртке. ".repeat(40);
+    assert!(long.len() > FIELD_BYTES);
+    assert!(!valid_online_text("Descripción", &long));
+    let content = json!({"translations":[
+        {"id":0, "translation":"Описание"}, {"id":1, "translation":long},
+    ]});
+    let (addr, dialog) = server(200, chat(&content.to_string()).to_string());
+    let reply = batch::translate(&Client::new(addr), &route,
+        job(2, vec!["Descripción".into(), "Un hombre con chaqueta oscura. ".repeat(40)]));
+    assert_eq!(reply.replies[1].text, long);
+    let (_, body) = dialog.join().unwrap();
+    assert_eq!(body["max_completion_tokens"], 8192);
+    assert!(model_input(&body)["context"].get("font").is_none());
+
+    let (addr, hud) = server(200, chat(r#"{"translation":"Больница"}"#).to_string());
+    let reply = batch::translate(&Client::new(addr), &route, job(16, vec!["Hospital".into()]));
+    assert_eq!(reply.replies[0].text, "Больница");
+    let (_, body) = hud.join().unwrap();
+    let input = model_input(&body);
+    assert_eq!(input["target"], "Hospital");
+    assert!(input["context"]["font"].as_str().unwrap().contains("ASCII"));
+
+    // Reject excess target bytes before contacting a provider.
+    let oversized = job(2, vec!["x".repeat(LLM_INPUT_BYTES), "y".into()]);
+    let denied = batch::translate(&Client::new(addr), &route, oversized);
+    assert_eq!(denied.replies.len(), 2);
+    assert!(denied.replies.iter().all(|r| r.status == 12 && r.text.is_empty()));
+}
+
+#[test]
 fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = socket.local_addr().unwrap();
@@ -469,7 +507,7 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
                 .contains(TEXT_RULES)
         );
         assert_eq!(body["reasoning_effort"], "none");
-        assert_eq!(body["max_completion_tokens"], 256);
+        assert_eq!(body["max_completion_tokens"], 8192);
         let schema = &body["response_format"]["json_schema"]["schema"];
         assert_eq!(
             schema["properties"]["translations"]["items"]["required"],
@@ -605,7 +643,7 @@ fn online_labels_must_match_their_own_source() {
 #[test]
 fn llm_batches_reject_bad_ids_and_unsafe_output() {
     assert!(PARALLEL >= 3);
-    assert_eq!(BATCH_SIZE * ROW_OVERHEAD, 4096);
+    assert_eq!(BATCH_SIZE, 256);
     for content in [
         r#"{"translations":[]}"#,
         r#"{"translations":[{"id":0,"translation":"Hello"},{"id":0,"translation":"Again"}]}"#,

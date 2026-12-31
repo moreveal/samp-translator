@@ -1,6 +1,17 @@
 use super::process::BIN;
 use sha2::{Digest, Sha256};
 use super::*;
+pub(crate) fn ready_llm(surface: u16) -> (Service, Receiver<(String, bool, bool)>, mpsc::Sender<String>) {
+    let (mut service, requests, replies) = ready_service(false);
+    service.remote = Some(2);
+    service.selected = surface;
+    service.llm = batch::Queue::new(&crate::contract::Route {
+        profile: crate::contract::Profile::preset(2),
+        pair: "es-ru".into(), probe: false, catalog: false, cpu: false, fallback: None,
+    });
+    (service, requests, replies)
+}
+
 pub(crate) fn ready_service(
     shared: bool,
 ) -> (

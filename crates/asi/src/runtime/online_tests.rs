@@ -4,6 +4,25 @@ use samp_text::{Document, Page};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
 
+#[test]
+fn llm_limits_upgrade_existing_profiles_and_keep_an_explicit_lower_choice() {
+    let mut legacy = Settings::default();
+    legacy.profiles[2].tokens = 256;
+    legacy.profiles[7].tokens = 512;
+    let encoded = serde_json::to_vec(&legacy).unwrap();
+    let mut cfg = serde_json::from_slice::<SavedSettings>(&encoded).unwrap().restore();
+    assert_eq!(cfg.profiles[2].tokens, 8192);
+    assert_eq!(cfg.profiles[7].tokens, 8192);
+    assert_eq!(cfg.profiles[11].tokens, 256);
+    cfg.profiles[2].tokens = 512;
+    let encoded = serde_json::to_vec(&SavedSettings::from_settings(cfg)).unwrap();
+    let old = serde_json::from_slice::<Settings>(&encoded).unwrap();
+    assert!(old.valid() && old.profiles.iter().all(|p| p.tokens <= 4096));
+    let current = serde_json::from_slice::<SavedSettings>(&encoded).unwrap().restore();
+    assert_eq!(current.profiles[2].tokens, 512);
+    assert_eq!(current.profiles[7].tokens, 8192);
+}
+
 fn endpoint(response: &'static str, code: u16) -> (Profile, std::thread::JoinHandle<String>) {
     let (p, listener) = local_profile();
     let task = std::thread::spawn(move || {
@@ -130,6 +149,50 @@ fn llm_checks_exact_numbers_before_accepting_text_and_style_links() {
     let styled = "\x1ePay \x1f$20\x1f now";
     assert!(validate_llm(styled, "0:Оплати \x1f1:$20\x1f2: сейчас"));
     assert!(!validate_llm(styled, "0:Оплати $20\x1f2: сейчас"));
+    let health = "\x1eSalud: \x1f[100.0 / 100.0]";
+    assert!(validate_llm(health, "0:Здоровье: \x1f1:[100.0 / 100.0]"));
+    assert!(!validate_llm(health, "0:Здоровье: \x1f1:[100.0 /pay 100.0]"));
+    assert!(!validate_llm(health, "0:Здоровье: \x1f1:[100.0 / 99.0]"));
+    assert!(validate_llm("Description", &"Описание ".repeat(100)));
+    assert!(!validate_llm("Description", &"а".repeat(4097)));
+}
+
+#[test]
+#[ignore = "requires the embedded worker"]
+fn llm_collects_incoming_chat_across_frames_in_one_http_request() {
+    use serde_json::json;
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
+        .join(format!("online-window-{}", std::process::id()));
+    let (profile, listener) = local_profile();
+    let task = std::thread::spawn(move || {
+        respond_input(&listener, 200, json!({"translations":[
+            {"id":0, "translation":"Первое"}, {"id":1, "translation":"Второе"}
+        ]}))
+    });
+    let route = Route { profile, pair: "en-ru".into(), fallback: None, probe: false, catalog: false, cpu: false };
+    let mut s = Service::network(root, "en-ru", route).unwrap();
+    s.selected = 1;
+    s.remote = Some(10);
+    let start = Instant::now();
+    while !s.ready {
+        assert!(s.poll() && start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let first = Instant::now();
+    s.request("First");
+    while first.elapsed() < Duration::from_millis(100) {
+        assert!(s.poll());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    s.request("Second");
+    while s.busy() {
+        assert!(s.poll() && first.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let input = task.join().unwrap();
+    assert_eq!(input["target"], json!([{"id":0,"text":"First"}, {"id":1,"text":"Second"}]));
+    assert_eq!(s.cache["First"], "Первое");
+    assert_eq!(s.cache["Second"], "Второе");
 }
 
 #[test]
@@ -377,7 +440,7 @@ fn only_effective_routes_invalidate_their_direction() {
     check(&cfg, &next, false, false);
     next.profiles[2].model = "another-model".into();
     check(&cfg, &next, true, false);
-    next.profiles[10].tokens *= 2;
+    next.profiles[10].tokens /= 2;
     check(&cfg, &next, true, true);
 
     let mut next = cfg.clone();

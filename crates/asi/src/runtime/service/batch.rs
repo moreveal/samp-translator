@@ -11,6 +11,9 @@ struct Limit {
     resume: Option<Instant>,
 }
 
+const CHAT_WINDOW: Duration = Duration::from_millis(200);
+const ROW_OVERHEAD: usize = 16;
+
 // Share a budget across directions and surfaces without retaining credentials.
 fn limit(route: &Route) -> Arc<Mutex<Limit>> {
     type Limits = HashMap<[u8; 32], Weak<Mutex<Limit>>>;
@@ -47,6 +50,7 @@ struct Sent {
 
 pub(super) struct Queue {
     waiting: VecDeque<(String, bool)>,
+    chat_deadline: Option<Instant>,
     fields: HashMap<String, crate::contract::Field>,
     surface: u16,
     references: VecDeque<(Option<crate::contract::Field>, String)>,
@@ -81,6 +85,7 @@ impl Queue {
         }
         Some(Self {
             waiting: Default::default(),
+            chat_deadline: None,
             fields: Default::default(),
             surface: 0,
             references: VecDeque::new(),
@@ -97,6 +102,7 @@ impl Queue {
 
     pub fn reset(&mut self) {
         self.waiting.clear();
+        self.chat_deadline = None;
         self.fields.clear();
         self.references.clear();
         self.retries.clear();
@@ -143,13 +149,17 @@ impl Queue {
                 count += 1;
                 continue;
             }
+            bytes += text.len();
+            if bytes > crate::contract::LLM_INPUT_BYTES {
+                break;
+            }
             let runs = if text.starts_with(crate::alignment::ALIGNED) {
                 text.split('\x1f').count()
             } else {
                 0
             };
             let estimate =
-                crate::contract::ROW_OVERHEAD * (1 + runs) + text.chars().count().div_ceil(2);
+                ROW_OVERHEAD * (1 + runs) + text.chars().count().div_ceil(2);
             if estimate > budget {
                 break;
             }
@@ -262,6 +272,13 @@ impl Queue {
         }
         while !self.waiting.is_empty() {
             let count = self.group();
+            // A full batch of history can leave immediately. Never extend
+            // the first row's deadline when another frame adds a message.
+            if count == self.waiting.len()
+                && self.chat_deadline.is_some_and(|until| Instant::now() < until)
+            {
+                break;
+            }
             let keys = self
                 .waiting
                 .iter()
@@ -272,6 +289,7 @@ impl Queue {
                 break;
             }
             self.waiting.drain(..count);
+            self.chat_deadline = None;
         }
     }
 
@@ -310,6 +328,7 @@ impl Service {
         if queue.surface != self.selected {
             queue.references.clear();
             queue.surface = self.selected;
+            queue.chat_deadline = None;
         }
         if queue.contains(key) {
             if self.fresh
@@ -334,6 +353,9 @@ impl Service {
             < ANSWER_COUNT
         {
             self.admitted = self.admitted.wrapping_add(1);
+            if self.selected == 1 && queue.is_llm() && queue.waiting.is_empty() {
+                queue.chat_deadline = Some(Instant::now() + CHAT_WINDOW);
+            }
             queue.reserve_foreground = self.selected != 0;
             if let Some(field) = self.field {
                 queue.fields.insert(key.to_owned(), field);
@@ -431,7 +453,7 @@ mod tests {
     fn route() -> Route {
         let mut profile = Profile::preset(10);
         // Eight 9-character fixture rows including the per-row envelope.
-        profile.tokens = 8 * (crate::contract::ROW_OVERHEAD as u32 + 5);
+        profile.tokens = 8 * (ROW_OVERHEAD as u32 + 5);
         profile.url = "https://queue.invalid/v1".into();
         Route {
             profile,
@@ -463,6 +485,32 @@ mod tests {
             replies,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn chat_window_collects_across_polls_without_sliding_or_delaying_enter() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let (mut chat, requests, _) = super::super::tests::ready_llm(1);
+        let (mut draft, live, _answers) = super::super::tests::ready_llm(64);
+        chat.request("First");
+        let until = chat.llm.as_ref().unwrap().chat_deadline.unwrap();
+        assert!(until <= Instant::now() + CHAT_WINDOW);
+        chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now() + Duration::from_secs(30));
+        let deadline = chat.llm.as_ref().unwrap().chat_deadline;
+        chat.llm.as_mut().unwrap().flush(&chat.tx);
+        assert!(requests.try_recv().is_err());
+        chat.request("Second");
+        assert_eq!(chat.llm.as_ref().unwrap().chat_deadline, deadline);
+        draft.draft("Send now");
+        assert!(live.try_recv().is_ok());
+        chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+        chat.llm.as_mut().unwrap().flush(&chat.tx);
+        let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+        assert_eq!(batch.items, ["First", "Second"]);
+        chat.request("Next");
+        assert!(chat.llm.as_ref().unwrap().chat_deadline.is_some());
+        chat.reset_decoder();
+        assert!(chat.llm.as_ref().unwrap().chat_deadline.is_none());
     }
 
     #[test]

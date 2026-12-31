@@ -12,6 +12,61 @@ extern "C" fn dialog_drawing(drawing: bool) {
     DRAWING.store(drawing, Ordering::Release);
 }
 
+// Collect every field before the next worker poll. Keep the native window
+// intact while any part is pending, including an isolated alignment retry.
+pub(super) fn render_window(
+    page: Page,
+    svc: &mut Service,
+    tasks: &mut Vec<(Work, Option<Field>)>,
+) {
+    use crate::pipeline::{Alignment, Engine};
+    let kind = Surface::Dialog;
+    if !tasks.iter().any(|(task, _)| task.kind == kind) {
+        return;
+    }
+    svc.surface(kind.route());
+    if svc.alignment() != Alignment::Llm {
+        return;
+    }
+    let mut completed = Vec::new();
+    let mut pending = false;
+    let saved = svc.field;
+    tasks.retain(|(task, field)| {
+        if task.kind != kind {
+            return true;
+        }
+        svc.field = *field;
+        let result = if let Some(view) = task.view.as_deref() {
+            render(view, svc, kind.route(), false)
+        } else if let Ok(doc) = kind.document(&task.raw, page) {
+            render(&doc, svc, kind.route(), false)
+        } else {
+            Output::Failed
+        };
+        if let Some(value) = ready_output(result) {
+            completed.push((task.clone(), value));
+        } else {
+            pending = true;
+        }
+        false
+    });
+    svc.field = saved;
+    if pending {
+        return;
+    }
+    let Ok(mut queue) = QUEUE.lock() else { return };
+    if DRAWING.load(Ordering::Acquire)
+        || queue.pending.iter().filter(|j| j.kind == kind).count() != completed.len()
+        || completed.iter().any(|(task, _)| task.epoch != kind.epoch()
+            || !queue.pending.iter().any(|job| Arc::ptr_eq(&job.raw, &task.raw)))
+    {
+        return;
+    }
+    for (task, value) in completed {
+        queue.deliver(task, value);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Window {
     body: Vec<u8>,
@@ -131,6 +186,68 @@ unsafe extern "C" fn dialog_list(page: u32, id: i32, style: i32, body: *const u8
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dialog_llm_collects_one_window_and_waits_for_a_rejected_row() {
+        use crate::contract::{Batch, BatchResult, Reply};
+        let _lock = super::super::tests::FIXTURE.lock().unwrap();
+        configure(2, Page::Utf8 as u32);
+        let (mut svc, requests, replies) = crate::service::tests::ready_llm(2);
+        let run = |svc: &mut Service| {
+            tick(Page::Utf8, 1, Some(svc), Path::new(""), &mut None, &mut Default::default());
+        };
+        let title = b"Ficha";
+        let button = b"Cerrar";
+        let raw = format!("Descripción\n{}\n{{FFFFFF}}Estado: {{00FF00}}Normal\nAdvertencia",
+                          "Una persona con una chaqueta y pantalones de color oscuro. ".repeat(10));
+        let body = raw.as_bytes();
+        dialog_drawing(true);
+        {
+            let mut q = QUEUE.lock().unwrap();
+            q.list(12, 0, &[], Instant::now());
+            for (text, control) in [(body, 0x102), (button.as_slice(), 0x302), (title.as_slice(), 0x202)] {
+                q.note_control(text, control);
+                q.presentation(Surface::Dialog, text, 0);
+            }
+        }
+        run(&mut svc);
+        dialog_drawing(false);
+        assert!(svc.poll() && requests.try_recv().is_err());
+        run(&mut svc);
+        assert!(svc.poll());
+        let next = || serde_json::from_str::<Batch>(&requests.try_recv().unwrap().0).unwrap();
+        let first = next();
+        assert_eq!(first.items.len(), 6);
+        assert!(requests.try_recv().is_err());
+        assert_eq!(first.fields[0].unwrap().role, Role::Title);
+        assert_eq!(first.fields[1].unwrap().role, Role::Button);
+        assert_eq!(first.fields[4].unwrap().row, 2);
+        assert_eq!(first.items[4], "\x1eEstado: \x1fNormal");
+        let send = |id, values: &[&str]| {
+            let replies_for_batch = values.iter().map(|text| Reply {
+                status: if text.is_empty() { 12 } else { 2 }, text: text.to_string(), ..Default::default()
+            }).collect();
+            replies.send(serde_json::to_string(&BatchResult { id, replies: replies_for_batch }).unwrap()).unwrap();
+        };
+        send(first.id, &["Карточка", "Закрыть", "Описание", "Человек в тёмной одежде.",
+                         "0:Состояние: \x1f1:Норма", ""]);
+        assert!(svc.poll());
+        run(&mut svc);
+        let retry = next();
+        assert_eq!(retry.items, ["Advertencia"]);
+        assert!(QUEUE.lock().unwrap().result(Surface::Dialog, title).is_none());
+        send(retry.id, &[""]);
+        assert!(svc.poll());
+        run(&mut svc);
+        let mut q = QUEUE.lock().unwrap();
+        assert_eq!(q.presentation(Surface::Dialog, button, 0).as_deref(), Some("Закрыть"));
+        assert_eq!(q.presentation(Surface::Dialog, title, 0).as_deref(), Some("Карточка"));
+        let text = q.presentation(Surface::Dialog, body, 0).unwrap();
+        assert!(text.contains("Описание\nЧеловек в тёмной одежде."));
+        assert!(text.ends_with("{FFFFFF}Состояние: {00FF00}Норма\nAdvertencia"));
+        drop(q);
+        configure(0, 0);
+    }
+
     #[test]
     fn document_partial_results_keep_the_original_pending_cells() {
         let _lock = super::super::tests::FIXTURE.lock().unwrap();

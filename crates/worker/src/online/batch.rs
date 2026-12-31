@@ -89,7 +89,7 @@ impl Translation {
                 }
                 _ => return None,
             };
-            return valid_online_text(input, &text).then_some(text);
+            return valid_llm_text(input, &text).then_some(text);
         };
         let Self::Styled(runs) = self else {
             return None;
@@ -105,7 +105,7 @@ impl Translation {
             visible.push_str(&run.text);
             output.push(format!("{}:{}", run.source, run.text));
         }
-        valid_online_text(&fields.replace('\x1f', ""), &visible).then(|| output.join("\x1f"))
+        valid_llm_text(&fields.replace('\x1f', ""), &visible).then(|| output.join("\x1f"))
     }
 }
 
@@ -147,7 +147,7 @@ pub(super) fn positional(provider: usize, value: &Value, expected: usize) -> Opt
         .iter()
         .enumerate()
         .map(|(id, row)| {
-            let text = member.map_or(row, |key| &row[key]).as_str();
+            let text = member.map_or(row, |key| &row[key]).as_str().filter(|s| s.len() <= FIELD_BYTES);
             json!({"id": id, "translation": text})
         })
         .collect();
@@ -160,6 +160,12 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
     let pair = &route.pair;
     let single = items.len() == 1 && !items[0].starts_with('\x1e');
     let llm = (2..=10).contains(&p.id);
+    if llm && items.iter().map(String::len).sum::<usize>() > LLM_INPUT_BYTES {
+        return BatchResult {
+            id,
+            replies: items.iter().map(|_| Reply { status: 12, ..Reply::default() }).collect(),
+        };
+    }
     let envelope = |target: Value| {
         let source = match surface {
             1 => "incoming chat",
@@ -174,7 +180,11 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
             _ => "game text",
         };
         let field = single.then(|| fields.first()).flatten();
-        encode_input(json!({"surface":source, "references":context, "field":field}), target)
+        let mut metadata = json!({"surface":source, "references":context, "field":field});
+        if surface == 16 && pair.ends_with("-ru") {
+            metadata["font"] = json!("Russian GTA font. Use Russian letters and ASCII punctuation only. Keep HUD text short.");
+        }
+        encode_input(metadata, target)
     };
     if single {
         let input = llm.then(|| envelope(json!(items[0])));

@@ -149,6 +149,38 @@ impl Settings {
         }
     }
 }
+// Older builds reject the entire settings file if any profile exceeds 4096.
+// Keep the old reader usable and remember explicit smaller limits on save.
+#[derive(Serialize, Deserialize)]
+struct SavedSettings {
+    #[serde(flatten)]
+    settings: Settings,
+    #[serde(default)]
+    extended_limits: Option<Vec<usize>>,
+}
+impl SavedSettings {
+    fn from_settings(mut settings: Settings) -> Self {
+        let mut extended = Vec::new();
+        for (index, profile) in settings.profiles.iter_mut().enumerate() {
+            if profile.tokens > 4096 {
+                extended.push(index);
+                profile.tokens = 4096;
+            }
+        }
+        Self { settings, extended_limits: Some(extended) }
+    }
+    fn restore(mut self) -> Settings {
+        for (index, profile) in self.settings.profiles.iter_mut().enumerate() {
+            if (2..=10).contains(&profile.id) && (32..=4096).contains(&profile.tokens)
+                && self.extended_limits.as_ref().is_none_or(|ids| ids.contains(&index))
+            {
+                profile.tokens = LLM_TOKENS;
+            }
+        }
+        self.settings
+    }
+}
+
 // Encrypt the complete endpoint/key binding for the current Windows user.
 fn protect(bytes: &[u8], encrypt: bool) -> Option<Vec<u8>> {
     use std::ptr::{null, null_mut};
@@ -530,7 +562,8 @@ impl Session {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str::<Vec<u8>>(&s).ok())
             .and_then(|v| protect(&v, false))
-            .and_then(|v| serde_json::from_slice::<Settings>(&v).ok())
+            .and_then(|v| serde_json::from_slice::<SavedSettings>(&v).ok())
+            .map(SavedSettings::restore)
             .map(|mut cfg: Settings| {
                 if cfg.profiles.len() == 15 {
                     cfg.profiles.push(Profile::preset(15));
@@ -651,7 +684,8 @@ impl Session {
             let path = st.path.clone();
             drop(st);
             let saved = path.and_then(|path| {
-                let bytes = protect(&serde_json::to_vec(&self.cfg).ok()?, true)?;
+                let saved = SavedSettings::from_settings(self.cfg.clone());
+                let bytes = protect(&serde_json::to_vec(&saved).ok()?, true)?;
                 preferences::save(&path, &serde_json::to_string(&bytes).ok()?).ok()
             });
             st = STATE.lock().unwrap();

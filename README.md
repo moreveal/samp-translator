@@ -106,7 +106,9 @@ Remote endpoints require HTTPS. The refresh icon checks whether the server respo
 <details>
 <summary><strong>How chat history, dialogs and fallback work</strong></summary>
 
-Chat Completions services can receive a dialog in one request, including its title, buttons and list rows outside the visible area. Fields appear as their translations arrive. New chat takes priority and can start an extra request while older messages are still translating.
+Chat Completions services receive the dialog title, buttons, body and list rows together when they fit in one request. This can include rows outside the visible area. The plugin shows the translated fields together and keeps the original wherever translation failed.
+
+The plugin groups incoming chat messages for up to 200 ms from the first message. Pressing Enter skips this wait. The default output limit is 8192 tokens per request for new and existing language model connections. You can lower it in the connection settings.
 
 For incoming chat, outgoing chat and dialog replies, Chat Completions models can receive up to six recent original chat lines with any separate prefixes. The line being translated is excluded from that history. The outgoing model can receive history even if you translate incoming chat locally, use a different service or leave it untranslated. Dialog translations can include titles and column headings. This context can increase input costs.
 

@@ -787,6 +787,42 @@ mod tests {
     }
 
     #[test]
+    fn screen_counter_reuses_llm_phrase_with_native_sanltd_bytes() {
+        use crate::pipeline::{Alignment, Answer, Engine};
+        struct Model;
+        impl Engine for Model {
+            fn alignment(&self) -> Alignment { Alignment::Llm }
+            fn query(&mut self, key: &str, _: bool) -> Answer<'_> {
+                assert_eq!(key, "Hospital");
+                Answer::Final("Больница")
+            }
+        }
+        let now = Instant::now();
+        let field = Field::GameText(4);
+        let surface = Surface::GameText;
+        let until = Some(now + Duration::from_secs(5));
+        let raw = b"~w~Hospital ~y~110/300";
+        let mut display = Display::default();
+        let request = display.replace(Snapshot {
+            field, surface, raw, page: Page::Cp1252, profile: None, until,
+        }, |c| c.russian_reading()).unwrap().unwrap();
+        let mut model = Model;
+        let mut capture = Capture::new(&mut model);
+        let doc = request.document();
+        let text = render(doc, &mut capture, 16, false).tagged(0).unwrap();
+        assert_eq!(text, "~w~Больница ~y~110/300");
+        let bytes = screen_bytes(field, doc, &text, Some(SAN_LTD)).unwrap();
+        assert_eq!(bytes, encode_native(doc, "~w~Больница ~y~110/300", Some(SAN_LTD), 800).unwrap());
+        let replay = Replay {
+            request, page: Page::Cp1252, input: None, output: Some(SAN_LTD), answers: capture.freeze(),
+        };
+        let next = Source { field, surface, raw: b"~w~Hospital ~y~111/300".as_slice().into(), until };
+        let updated = replay.present(&next, now).unwrap();
+        assert_eq!(&bytes[..bytes.len()-7], &updated[..updated.len()-7]);
+        assert!(updated.ends_with(b"111/300"));
+    }
+
+    #[test]
     fn document_textdraw_replays_values_with_native_controls() {
         use crate::pipeline::{Answer, Engine};
         struct Offline;

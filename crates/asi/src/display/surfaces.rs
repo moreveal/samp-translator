@@ -740,6 +740,7 @@ pub fn tick(
         Some(crate::contract::Role::Button) => 2,
         _ => 3,
     });
+    dialog::render_window(page, svc, &mut tasks);
     for (task, field) in tasks {
         let surface = task.kind;
         if matches!(surface, Surface::Chat | Surface::Bubble | Surface::Utf8Bubble) {
@@ -840,16 +841,20 @@ fn render_dynamic(doc: &Document, engine: &mut impl crate::pipeline::Engine, tas
     publish(result, task)
 }
 fn publish(result: Output, task: Work) -> bool {
+    let Some(ready) = ready_output(result) else { return false };
+    let valid = !matches!(ready, Ready::Styled(Output::Failed));
+    QUEUE.lock().is_ok_and(|mut q| q.deliver(task, ready) && valid)
+}
+
+fn ready_output(result: Output) -> Option<Ready> {
     if matches!(result, Output::Pending | Output::Preview(_)) {
-        return false;
+        return None;
     }
-    let ready = match result.tagged(0).filter(|v| v.len() < 8192) {
+    Some(match result.tagged(0).filter(|v| v.len() < 8192) {
         None => Ready::Styled(Output::Failed),
         Some(_) if result.needs_base() => Ready::Styled(result),
         Some(text) => Ready::Text(text),
-    };
-    let valid = !matches!(ready, Ready::Styled(Output::Failed));
-    QUEUE.lock().is_ok_and(|mut q| q.deliver(task, ready) && valid)
+    })
 }
 
 #[cfg(test)]

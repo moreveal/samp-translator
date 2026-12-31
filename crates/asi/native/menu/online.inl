@@ -503,12 +503,12 @@ void onlineSettings(float w) {
         }
         if (languageModel(kind)) {
             label(y, tr("Лимит токенов", "Output token limit", "Ліміт токенів", "输出 token 上限"));
-            const char *limits[] = {"32", "64", "128", "256", "512", "1024", "2048", "4096"};
+            const char *limits[] = {"32", "64", "128", "256", "512", "1024", "2048", "4096", "8192"};
             int index = 0;
-            while (index < 7 && (32u << index) < form.tokens)
+            while (index + 1 < IM_ARRAYSIZE(limits) && (32u << index) < form.tokens)
                 ++index;
             at(0, y + 22);
-            if (pick("##limit", index, limits, 8, w))
+            if (pick("##limit", index, limits, IM_ARRAYSIZE(limits), w))
                 form.tokens = 32u << index;
             at(0, y + 62);
             toggleRow(tr("Новый параметр лимита OpenAI", "Use the newer OpenAI token limit",

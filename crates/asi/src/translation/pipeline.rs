@@ -256,13 +256,17 @@ fn render_with(
         engine.boundary(source, doc)
     };
     let mode = engine.alignment();
+    // Native GTA counters change faster than an online reply can arrive.
+    // Keep them in the document so the same phrase can replay with new values.
+    let group_numbers = mode == Alignment::Llm && source != 16;
+    let dialog = mode == Alignment::Llm && source == 2 && !live;
     let mut spans: Vec<(Kind, &str)> = Vec::new();
     let mut offset = 0;
     for (kind, text) in doc.spans() {
         offset += text.len();
         // A model sees one phrase per style, including authored numeric tokens.
         // Keep the source document typed for local translation and validation.
-        if mode == Alignment::Llm && (matches!(kind, Kind::Text | Kind::Number)
+        if group_numbers && (matches!(kind, Kind::Text | Kind::Number)
             || kind == Kind::Literal && matches!(text, "[" | "]"))
         {
             if let Some((Kind::Text, previous)) = spans.last_mut() {
@@ -405,6 +409,18 @@ fn render_with(
             // base color. Outgoing text cannot silently lose authored styles.
             if fields > 1 {
                 if mixed && (live || engine.preserve_styles()) {
+                    if dialog {
+                        // A rejected run map invalidates only this field. Keep its
+                        // original spans and continue collecting the other rows.
+                        for &(kind, text) in group {
+                            if let Kind::Color(c) = kind {
+                                color = Some(c);
+                            }
+                            parts.push(Part { kind, color, text: text.to_owned() });
+                        }
+                        pos = end;
+                        continue;
+                    }
                     return Output::Failed;
                 }
                 let phrase: String = group
@@ -425,6 +441,7 @@ fn render_with(
                             end = pos;
                             continue;
                         }
+                        Answer::Failed if dialog => phrase.clone(),
                         Answer::Failed => return Output::Failed,
                         Answer::Pending if !live => {
                             pending = true;
@@ -500,6 +517,7 @@ fn render_with(
                     out.push_str(&text);
                     return Output::Preview(out);
                 }
+                Answer::Failed if dialog => part.to_owned(),
                 Answer::Failed => return Output::Failed,
                 Answer::Pending if !live => {
                     pending = true;

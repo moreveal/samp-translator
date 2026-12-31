@@ -37,7 +37,7 @@ impl Profile {
         Self {
             id,
             url: BASE[id].into(),
-            tokens: 256,
+            tokens: if (2..=10).contains(&id) { LLM_TOKENS } else { 256 },
             format: if id == 3 { 1 } else { 0 },
             completion_limit: matches!(id, 2 | 10),
             ..Default::default()
@@ -51,7 +51,7 @@ impl Profile {
             && self.key.len() < 1024
             && self.model.len() < 256
             && self.format <= 2
-            && (32..=4096).contains(&self.tokens)
+            && (32..=LLM_TOKENS).contains(&self.tokens)
             && !self.key.chars().any(char::is_control)
     }
 }
@@ -77,12 +77,13 @@ pub struct Reply {
     pub backup: bool,
 }
 
-// Output budget includes the JSON object, integer ID and translated text.
-// The worker's absolute ceiling follows the maximum configurable completion.
-pub const ROW_OVERHEAD: usize = 16;
-pub const BATCH_SIZE: usize = 4096 / ROW_OVERHEAD;
+// Bound request size independently of the model's completion allowance.
+pub const LLM_TOKENS: u32 = 8192;
+pub const BATCH_SIZE: usize = 256;
+pub const LLM_INPUT_BYTES: usize = 16 * 1024;
 pub const RESPONSE_BYTES: usize = 64 * 1024;
-const FIELD_BYTES: usize = 1024;
+pub const FIELD_BYTES: usize = 1024;
+pub const LLM_FIELD_BYTES: usize = 8192;
 
 // Native arrays have positional results. Reserve space for two-byte JSON
 // escaping and an object wrapper for every accepted field.
@@ -110,7 +111,11 @@ pub const PARALLEL: usize = 4;
 // A leading slash, a command after whitespace or punctuation, and markup
 // must never enter a translated field. Use the same rule on both IPC ends.
 pub fn valid_online_text(source: &str, text: &str) -> bool {
-    if text.len() > FIELD_BYTES || text.trim().is_empty() {
+    text.len() <= FIELD_BYTES && valid_llm_text(source, text)
+}
+
+pub fn valid_llm_text(source: &str, text: &str) -> bool {
+    if text.len() > LLM_FIELD_BYTES || text.trim().is_empty() {
         return false;
     }
     if (source.contains(['{', '}']) || text.contains(['{', '}']))
@@ -118,21 +123,23 @@ pub fn valid_online_text(source: &str, text: &str) -> bool {
     {
         return false;
     }
-    let mut chars = text.chars().peekable();
-    let mut previous = ' ';
-    while let Some(c) = chars.next() {
+    for (i, c) in text.char_indices() {
         if c.is_control() {
             return false;
         }
-        if c == '/'
-            && !chars.peek().is_some_and(|next| {
-                (previous.is_alphabetic() && next.is_alphabetic())
-                    || (previous.is_ascii_digit() && next.is_ascii_digit())
-            })
-        {
-            return false;
+        if c == '/' {
+            let left = &text[..i];
+            let right = &text[i + 1..];
+            let ratio = |a: &str, b: &str| a.ends_with(|c: char| c.is_ascii_digit())
+                && b.starts_with(|c: char| c.is_ascii_digit());
+            if !(left.ends_with(char::is_alphabetic) && right.starts_with(char::is_alphabetic)
+                || ratio(left, right)
+                || left.strip_suffix(' ').zip(right.strip_prefix(' '))
+                    .is_some_and(|(a, b)| ratio(a, b) && source.contains(" / ")))
+            {
+                return false;
+            }
         }
-        previous = c;
     }
     true
 }
