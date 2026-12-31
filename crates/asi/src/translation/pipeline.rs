@@ -243,7 +243,10 @@ fn render_with(
     live: bool,
     provider: Option<&dyn crate::alignment::AlignmentEngine>,
 ) -> Output {
-    if doc
+    let mode = engine.alignment();
+    let llm = mode == Alignment::Llm;
+    let incoming = llm && !live && !matches!(source, 64 | 128);
+    if !incoming && doc
         .spans()
         .find(|(kind, text)| !matches!(kind, Kind::Color(_)) && !text.trim().is_empty())
         .is_some_and(|(_, text)| text.trim_start().starts_with('/'))
@@ -255,10 +258,8 @@ fn render_with(
     } else {
         engine.boundary(source, doc)
     };
-    let mode = engine.alignment();
     // Native GTA counters change faster than an online reply can arrive.
     // Keep them in the document so the same phrase can replay with new values.
-    let group_numbers = mode == Alignment::Llm && source != 16;
     let dialog = mode == Alignment::Llm && source == 2 && !live;
     let mut spans: Vec<(Kind, &str)> = Vec::new();
     let mut offset = 0;
@@ -266,8 +267,10 @@ fn render_with(
         offset += text.len();
         // A model sees one phrase per style, including authored numeric tokens.
         // Keep the source document typed for local translation and validation.
-        if group_numbers && (matches!(kind, Kind::Text | Kind::Number)
-            || kind == Kind::Literal && matches!(text, "[" | "]"))
+        let phrase = matches!(kind, Kind::Text | Kind::Number)
+            || kind == Kind::Literal && matches!(text, "[" | "]");
+        if (llm && source != 16 && phrase)
+            || (incoming && matches!(kind, Kind::Text | Kind::Command | Kind::Name | Kind::Literal))
         {
             if let Some((Kind::Text, previous)) = spans.last_mut() {
                 let start = offset - text.len() - previous.len();

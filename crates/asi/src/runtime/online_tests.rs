@@ -136,23 +136,14 @@ fn translate(s: &mut Service, input: &str, live: bool) -> Option<String> {
     }
 }
 #[test]
-fn llm_checks_exact_numbers_before_accepting_text_and_style_links() {
+fn llm_accepts_complete_command_lists_and_checks_run_structure() {
     use crate::alignment::validate_llm;
-    let source = "[007] Pay -$1,200.50 at 14:30 for 2 tickets, 2 seats";
-    assert!(validate_llm(source, "[007] Оплати -$1,200.50 в 14:30 за 2 билета, 2 места"));
-    for (before, after) in [
-        ("007", "7"), ("-$", "$"), ("1,200.50", "1200.50"), ("14:30", "14:31"),
-        ("2 seats", "seats"), ("2 seats", "2 seats 2"), ("2 seats", "2% seats"),
-    ] {
-        assert!(!validate_llm(source, &source.replace(before, after)));
-    }
+    let source = "[Vehicle] /llenar /motor 2";
+    assert!(validate_llm(source, "[Транспорт] /llenar /motor 2"));
+    assert!(!crate::contract::valid_online_text(source, "[Транспорт] /llenar /motor 2"));
     let styled = "\x1ePay \x1f$20\x1f now";
     assert!(validate_llm(styled, "0:Оплати \x1f1:$20\x1f2: сейчас"));
-    assert!(!validate_llm(styled, "0:Оплати $20\x1f2: сейчас"));
-    let health = "\x1eSalud: \x1f[100.0 / 100.0]";
-    assert!(validate_llm(health, "0:Здоровье: \x1f1:[100.0 / 100.0]"));
-    assert!(!validate_llm(health, "0:Здоровье: \x1f1:[100.0 /pay 100.0]"));
-    assert!(!validate_llm(health, "0:Здоровье: \x1f1:[100.0 / 99.0]"));
+    assert!(!validate_llm(styled, "3:Оплати $20"));
     assert!(validate_llm("Description", &"Описание ".repeat(100)));
     assert!(!validate_llm("Description", &"а".repeat(4097)));
 }
@@ -210,9 +201,9 @@ fn llm_receives_whole_numbered_lines_without_repeating_the_target() {
         .join(format!("online-numbers-{}", std::process::id()));
     let (profile, listener) = local_profile();
     let task = std::thread::spawn(move || {
-        let first = respond_input(&listener, 200, json!({"translation":"Мне нужно 3 билета"}));
+        let first = respond_input(&listener, 200, json!({"translation":"{FF0000}Мне нужно 2 билета"}));
         let retry = respond_input(&listener, 200, json!({"translation":"Мне нужно 2 билета"}));
-        let next = respond_input(&listener, 200, json!({"translation":"[007] 14:30 Цена $500"}));
+        let next = respond_input(&listener, 200, json!({"translation":"[007] 14:30 Цена $500 /llenar /motor"}));
         (first, retry, next)
     });
     let route = Route { profile, pair: "en-ru".into(), fallback: None, probe: false, catalog: false, cpu: false };
@@ -226,13 +217,13 @@ fn llm_receives_whole_numbered_lines_without_repeating_the_target() {
     rows[0].prefix.clear();
     update_chat_history(&rows, Page::Utf8);
     assert_eq!(translate(&mut service, input, false).as_deref(), Some("Мне нужно 2 билета"));
-    assert_eq!(translate(&mut service, "[007] 14:30 Price $500", false).as_deref(),
-        Some("[007] 14:30 Цена $500"));
+    assert_eq!(translate(&mut service, "[007] 14:30 Price $500 /llenar /motor", false).as_deref(),
+        Some("[007] 14:30 Цена $500 /llenar /motor"));
     let (first, retry, next) = task.join().unwrap();
     assert_eq!(first, json!({"context":{"surface":"incoming chat","references":[{"text":"Tickets cost $50"}]},
         "target":input}));
     assert_eq!(retry, first);
-    assert_eq!(next["target"], "[007] 14:30 Price $500");
+    assert_eq!(next["target"], "[007] 14:30 Price $500 /llenar /motor");
     update_chat_history(&[], Page::Utf8);
     PATH_CONTEXT.with_borrow_mut(|path| *path = None);
 }

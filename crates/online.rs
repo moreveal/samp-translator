@@ -108,13 +108,17 @@ pub fn group_limit(provider: usize) -> usize {
 pub const PARALLEL: usize = 4;
 
 // A slash between letters or digits can be ordinary text (a unit or ratio).
-// A leading slash, a command after whitespace or punctuation, and markup
-// must never enter a translated field. Use the same rule on both IPC ends.
+// Native translation APIs receive command-free fragments. LLM fields can
+// contain command lists. The editor separately rejects executable replies.
 pub fn valid_online_text(source: &str, text: &str) -> bool {
-    text.len() <= FIELD_BYTES && valid_llm_text(source, text)
+    text.len() <= FIELD_BYTES && valid_field(source, text, false)
 }
 
 pub fn valid_llm_text(source: &str, text: &str) -> bool {
+    valid_field(source, text, true)
+}
+
+fn valid_field(source: &str, text: &str, llm: bool) -> bool {
     if text.len() > LLM_FIELD_BYTES || text.trim().is_empty() {
         return false;
     }
@@ -127,7 +131,7 @@ pub fn valid_llm_text(source: &str, text: &str) -> bool {
         if c.is_control() {
             return false;
         }
-        if c == '/' {
+        if c == '/' && !(llm && source.contains('/')) {
             let left = &text[..i];
             let right = &text[i + 1..];
             let ratio = |a: &str, b: &str| a.ends_with(|c: char| c.is_ascii_digit())
