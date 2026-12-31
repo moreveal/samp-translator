@@ -792,9 +792,9 @@ void settings(const Frame &f) {
                "翻译招牌、告示牌等物体上的文字。图片中的文字保持不变。"));
     section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням", "发送时翻译"), true);
     feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат", "我的聊天消息"), 256, 6,
-            tr("Enter — отправить перевод\nAlt+Enter — отправить без перевода",
-               "Enter — send translation\nAlt+Enter — send original",
-               "Enter — надіслати переклад\nAlt+Enter — надіслати оригінал", "Enter — 发送译文\nAlt+Enter — 发送原文"));
+            tr("Enter — отправить перевод\nRShift+Enter — отправить без перевода",
+               "Enter — send translation\nRShift+Enter — send original",
+               "Enter — надіслати переклад\nRShift+Enter — надіслати оригінал", "Enter — 发送译文\nRShift+Enter — 发送原文"));
     SameLine(pad + cell + gap);
     feature(tr("Ответы в диалоги", "Dialog replies", "Відповіді в діалогах", "对话回复"), 512, 7,
             tr("Переводить введённый ответ на язык сервера. Пароли не переводятся.",
@@ -978,11 +978,11 @@ void draftBar(float scaleX, float scaleY, float scale) {
     float lineHeight = animated && live.update(hint.text, GetTickCount64()) ? live.layout(textWidth) : 0;
     float body =
         std::max(32.f, (lineHeight ? lineHeight : CalcTextSize(msg, nullptr, false, textWidth).y) + 15);
-    const char *keys = tr("Enter — отправить перевод     Alt+Enter — без перевода",
-                          "Enter  —  translation     Alt+Enter  —  original",
-                          "Enter  —  переклад     Alt+Enter  —  без перекладу", "Enter  —  发送译文     Alt+Enter  —  发送原文");
+    const char *keys = tr("Enter — перевод     RShift+Enter — без перевода",
+                          "Enter  —  translation     RShift+Enter  —  original",
+                          "Enter  —  переклад     RShift+Enter  —  без перекладу", "Enter  —  发送译文     RShift+Enter  —  发送原文");
     if (hint.state < 0)
-        keys = tr("Alt+Enter  —  без перевода", "Alt+Enter  —  original", "Alt+Enter  —  без перекладу", "Alt+Enter  —  原文");
+        keys = tr("RShift+Enter  —  без перевода", "RShift+Enter  —  original", "RShift+Enter  —  без перекладу", "RShift+Enter  —  原文");
     if (hint.state == 3)
         keys = tr("Enter — отправить исправленный текст", "Enter — send edited text",
                   "Enter — надіслати виправлений текст", "Enter — 发送编辑后的文本");
@@ -1059,9 +1059,9 @@ void draftBar(float scaleX, float scaleY, float scale) {
                                "Відредагуйте текст і натисніть Enter.", "编辑文本后按 Enter。"));
                 if (!hint.dialog)
                     TextColored(muted, "%s",
-                                tr("Alt+Enter — отправить без перевода.",
-                                   "Alt+Enter sends the text as typed.",
-                                   "Alt+Enter надішле текст без перекладу.", "Alt+Enter 按原样发送。"));
+                                tr("RShift+Enter — отправить без перевода.",
+                                   "RShift+Enter sends the text as typed.",
+                                   "RShift+Enter надішле текст без перекладу.", "RShift+Enter 按原样发送。"));
                 EndTooltip();
             }
         }

@@ -145,7 +145,7 @@ The adapter has no argument schema for custom commands. It excludes password dia
 
 1. The C++ editor observes the active field and queues a preview or a final request. Online generation is reserved for an explicit send or edit action.
 2. The ASI captures the request revision together with the text, path and outgoing epoch. The reverse service runs the text through the pipeline.
-3. Before publishing, the ASI checks that the revision, epoch and text still match. The editor displays partial results and uses a current final result for a translated submit. Alt + Enter uses the current field.
+3. Before publishing, the ASI checks that the revision, epoch and text still match. The editor displays partial results and uses a current final result for a translated submit. Right Shift + Enter uses the current field.
 4. The native editor retains control over the field and the submit route. The Rust encoding boundary checks whether the result fits the target format.
 
 Keep the preview and final answer in Unicode until submission. An explicit online request can outlast the local preview grace period. Changing the draft, losing focus or opening settings cancels the queued send. If encoding fails in the editor, retain the text and show the reason so the player can edit it.

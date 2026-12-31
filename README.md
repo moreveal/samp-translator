@@ -14,7 +14,7 @@ Read chat and dialogs in your language. Preview your reply in the server’s lan
 
 <img src="docs/chat.webp" alt="SA-MP chat translated from Russian into English, with a live reply preview and the original on hover" width="960">
 
-<kbd>Ctrl + Alt + T</kbd> Settings &nbsp; · &nbsp; <kbd>Enter</kbd> Send translation &nbsp; · &nbsp; <kbd>Alt + Enter</kbd> Send original
+<kbd>Ctrl + Alt + T</kbd> Settings &nbsp; · &nbsp; <kbd>Enter</kbd> Send translation &nbsp; · &nbsp; <kbd>Right Shift + Enter</kbd> Send original
 
 </div>
 
@@ -130,11 +130,11 @@ If the service is unavailable, local fallback tries an installed model. If trans
 | Read the original | Hover over a chat line. The eye icon toggles this feature |
 | Send the translation | Press **Enter**. If translation is still in progress, the plugin waits for the final result |
 | Edit the translation | Click **↑** next to the chat box, edit the text and press **Enter** |
-| Send the field unchanged | Press **Alt + Enter** |
+| Send the field unchanged | Press **Right Shift + Enter** |
 
 Chat, dialogs, speech bubbles and 3D labels translate in place. The original stays visible while you wait. You can enable dialog replies separately. Password fields are excluded.
 
-With outgoing chat translation on, the draft shows the **full command**. The first word, including the slash, stays exactly as typed. The rest goes through normal translation. Check the draft before sending, especially if the server expects specific parameters. Use the arrow to edit it or **Alt + Enter** to send the original. Turn off outgoing translation before entering sensitive information in chat.
+With outgoing chat translation on, the draft shows the **full command**. The first word, including the slash, stays exactly as typed. The rest goes through normal translation. Check the draft before sending, especially if the server expects specific parameters. Use the arrow to edit it or **Right Shift + Enter** to send the original. Turn off outgoing translation before entering sensitive information in chat.
 
 <details>
 <summary><strong>Chat settings, signs and your own messages</strong></summary>

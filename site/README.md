@@ -33,7 +33,7 @@ The build translates the three incoming lines for each of the 20 language pairs.
 
 Typing or choosing a sample reply starts a worker in the browser. It loads the runtime, vocabulary and model in that order. This adds a round trip on fast connections but prevents a large model transfer from blocking worker startup on slow ones. The worker translates from the player's language into the server language and stays warm while editing. English and Russian use about 27–28 MB per direction on first use. Other pairs can require two packs with English as the intermediate language. Cache Storage can reuse verified files where available. Uncached assets require an internet connection.
 
-The demo keeps the last three replies per server language in memory. Enter adds only the current result to this local history. Editing cancels pending submission. Alt + Enter and slash commands preserve the original text. A failed transfer leaves the draft available for retry. Keep user text out of URLs, logs and network requests.
+The demo keeps the last three replies per server language in memory. Enter adds only the current result to this local history. Editing cancels pending submission. Right Shift + Enter and slash commands preserve the original text. A failed transfer leaves the draft available for retry. Keep user text out of URLs, logs and network requests.
 
 ## Media and verification
 

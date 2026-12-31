@@ -215,6 +215,15 @@ const char *__fastcall getText(void *edit, void *) {
     }
     return readText(edit);
 }
+// The host can select a room or confirm a dialog after Shift is released.
+// Retain the modifier only for that Return press.
+bool forwardedOriginal = false;
+bool rightShiftHeld() {
+    return (GetKeyState(VK_RSHIFT) & 0x8000) != 0;
+}
+bool originalRequested() {
+    return forwardedOriginal || (rightShiftHeld() && (GetKeyState(VK_RETURN) & 0x8000));
+}
 #include "outgoing_rpc.inl"
 // Keep direct editing only inside the same command body.
 bool editingField(const Frame &f, const Field &field, const std::string &value) {
@@ -503,17 +512,13 @@ void dispatchRoom(const Frame *frame, const Field &field, unsigned char route, b
         if (routeEnter(*frame, field, false))
             return;
     }
-    // Preserve the host route for commands, Alt+Enter and accepted edits.
+    // Preserve the host route for commands, RShift+Enter and accepted edits.
     ChatSend receipt{translation_epoch()};
     if (frame && field.hosted())
         receipt = fieldReceipt(*frame, field, field.value());
     clear();
     room::forget();
     submitChat(std::move(receipt), true, [&] { room::submit(route); });
-}
-bool forwardedAltEnter = false;
-bool originalRequested() {
-    return forwardedAltEnter || (GetKeyState(VK_MENU) & 0x8000);
 }
 void __cdecl submitRoom(unsigned char route) {
     auto f = current();
@@ -561,79 +566,46 @@ int __fastcall cursor(void *owner, void *) {
 namespace {
 HWND attached = nullptr;
 bool enterHandled = false;
-bool routeKey(const Frame &f, const Field &field, UINT msg, LPARAM data, bool alt) {
-    if (enterHandled) {
-        if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
-            enterHandled = false;
-        return true;
+bool heldReturn(UINT msg, LPARAM data) {
+    const bool consume = enterHandled || (msg == WM_KEYDOWN && (data & (1L << 30)));
+    if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+        enterHandled = false;
+        forwardedOriginal = false;
     }
-    if (msg != WM_SYSKEYDOWN && msg != WM_KEYDOWN)
+    return consume;
+}
+bool routeKey(const Frame &f, const Field &field, UINT msg, LPARAM data, bool rightShift) {
+    if (enterHandled || forwardedOriginal)
+        return heldReturn(msg, data);
+    if (msg != WM_KEYDOWN || (data & (1L << 29)))
         return false;
-    // The settings panel has no text editor. It must not pass a chat Enter
-    // through to a competing submit owner while a translated draft is visible.
-    if (field.dialog && !dialogViaKeys)
+    const bool repeat = (data & (1L << 30)) != 0;
+    if (field.hosted() || (field.dialog && !dialogViaKeys)) {
+        // Let the host choose the destination and deliver the original key.
+        forwardedOriginal = rightShift && !repeat && field.edit && (!field.hosted() || room::submit) &&
+            draftBody(field.value(), field.dialog) != std::string::npos;
         return false;
+    }
     enterHandled = true;
-    if (routeEnter(f, field, alt, (data & (1L << 30)) != 0))
+    if (routeEnter(f, field, rightShift, repeat))
         return true;
     enterHandled = false;
     return false;
 }
-bool handleEnter(UINT msg, WPARAM key, LPARAM data) {
+bool filterReturn(UINT msg, WPARAM key, LPARAM data) {
     if (msg < WM_KEYFIRST || msg > WM_KEYLAST || key != VK_RETURN || submitting)
         return false;
     if (room::pendingInsert.owner)
         room::pendingInsert = {};
-    if (enterHandled) {
-        if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
-            enterHandled = false;
-        return true;
-    }
-    if (forwardedAltEnter)
-        return (msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) && (data & (1L << 30));
-    if (msg != WM_SYSKEYDOWN && msg != WM_KEYDOWN)
+    if (enterHandled || forwardedOriginal)
+        return heldReturn(msg, data);
+    // WH_KEYBOARD reports the Alt context in bit 29 before WM_SYSKEYDOWN.
+    if (msg != WM_KEYDOWN || (data & (1L << 29)))
         return false;
     auto f = current();
     if (!f || !f->mode || (f->flags & 16))
         return false;
-    const bool alt = (data & (1L << 29)) || (GetKeyState(VK_MENU) & 0x8000);
-    const auto field = active(f->flags);
-    if (field.hosted())
-        return false; // The room must select the destination before translation.
-    return routeKey(*f, field, msg, data, alt);
-}
-// The host must still choose the room, dispatch a command or confirm a dialog.
-// Give it a normal Return while retaining the bypass for its submit callback.
-void forwardReturn(UINT &msg, LPARAM &data, const Field &field) {
-    if (msg == WM_SYSKEYDOWN && !forwardedAltEnter && !(data & (1L << 30)) &&
-        field.edit && (!field.hosted() || room::submit) &&
-        draftBody(field.value(), field.dialog) != std::string::npos)
-        forwardedAltEnter = true;
-    if (!forwardedAltEnter)
-        return;
-    if (msg == WM_SYSKEYDOWN)
-        msg = WM_KEYDOWN;
-    else if (msg == WM_SYSCHAR)
-        msg = WM_CHAR;
-    else if (msg == WM_SYSKEYUP || msg == WM_KEYUP) {
-        msg = WM_KEYUP;
-        forwardedAltEnter = false;
-    }
-    data &= ~(1L << 29);
-}
-bool filterReturn(UINT &msg, WPARAM key, LPARAM &data) {
-    if (handleEnter(msg, key, data))
-        return true;
-    if (key != VK_RETURN || msg < WM_KEYFIRST || msg > WM_KEYLAST || submitting)
-        return false;
-    if (forwardedAltEnter)
-        forwardReturn(msg, data, {});
-    else if (msg == WM_SYSKEYDOWN && (data & (1L << 29))) {
-        auto f = current();
-        if (f && f->mode && !(f->flags & 16))
-            forwardReturn(msg, data, active(f->flags));
-    }
-    return false;
+    return routeKey(*f, active(f->flags), msg, data, rightShiftHeld());
 }
 // Observe the game UI thread before an input owner handles the queued
 // keystroke. A consumed Enter must not be dispatched a second time.
@@ -645,14 +617,13 @@ LRESULT CALLBACK editorReturn(int code, WPARAM key, LPARAM data) {
     if (code == HC_ACTION && key == VK_RETURN && attached && GetForegroundWindow() == attached) {
         const HWND focus = GetFocus();
         const bool released = (static_cast<ULONG_PTR>(data) & 0x80000000u) != 0;
-        // This is a new physical keypress, not the converted WM_KEYDOWN
-        // forwarded to a hosted editor. A host may have eaten the last key-up.
+        // A host may have eaten the last key-up.
         if (!released && !(data & (1L << 30))) {
-            forwardedAltEnter = false;
+            forwardedOriginal = false;
             enterHandled = false;
         }
-        if ((enterHandled || focus == attached || IsChild(attached, focus)) &&
-            handleEnter(released ? WM_KEYUP : WM_KEYDOWN, key, data)) {
+        if ((enterHandled || forwardedOriginal || focus == attached || IsChild(attached, focus)) &&
+            filterReturn(released ? WM_KEYUP : WM_KEYDOWN, key, data)) {
             chat_event(65536);
             return 1;
         }
@@ -668,6 +639,7 @@ void listenEnter(bool enabled) {
         UnhookWindowsHookEx(enterQueue);
         enterQueue = nullptr;
         enterHandled = false;
+        forwardedOriginal = false;
     }
 }
 HHOOK mouseQueue = nullptr;
@@ -779,7 +751,7 @@ bool arrowDown = false;
 ULONGLONG arrowDraft = 0;
 unsigned editClicks = 0;
 extern "C" bool onlineKeyboard(UINT, WPARAM);
-bool consumeChatMessage(HWND hwnd, UINT &msg, WPARAM key, LPARAM &data) {
+bool consumeChatMessage(HWND hwnd, UINT msg, WPARAM key, LPARAM data) {
     observeHoverInput(msg, key, GetTickCount64());
     if (msg == WM_KEYDOWN && (key == VK_ESCAPE || key == VK_F6 || key == VK_RETURN))
         room::pendingInsert = {};
@@ -793,7 +765,7 @@ bool consumeChatMessage(HWND hwnd, UINT &msg, WPARAM key, LPARAM &data) {
         enterHandled = false;
         arrowDown = false;
         escapeHeld = false;
-        forwardedAltEnter = false;
+        forwardedOriginal = false;
     }
     if (consumeEscape(msg, key, data))
         return true;
@@ -897,7 +869,7 @@ void testListWheel(HWND hwnd) {
 void updateWheel(bool visible) {
     auto f = current();
     const bool outgoingEnabled = inputBase && f && f->mode && !(f->flags & 16) && (f->flags & 768);
-    listenEnter(outgoingEnabled && (enterHandled || active(f->flags).edit));
+    listenEnter(outgoingEnabled && (enterHandled || forwardedOriginal || active(f->flags).edit));
     listenWheel(visible || escapeHeld || outgoingEnabled);
 }
 void bindChatKeys(HWND hwnd) {

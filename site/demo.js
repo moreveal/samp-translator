@@ -94,7 +94,7 @@ function show(phase, text) {
 }
 
 function shortcuts() {
-  const labels = editing ? [['Enter', t.sendEdits], ['Esc', t.cancel]] : [['Enter', t.enter], ['Alt + Enter', t.alt]];
+  const labels = editing ? [['Enter', t.sendEdits], ['Esc', t.cancel]] : [['Enter', t.enter], ['RShift + Enter', t.sendOriginal]];
   $('shortcuts').replaceChildren(...labels.map(([key, action]) => {
     const span = document.createElement('span');
     const kbd = document.createElement('kbd');
@@ -267,11 +267,20 @@ $('cancel').onclick = () => {
   update(0);
 };
 input.oninput = () => update();
+// Enter's shiftKey flag combines both physical Shift keys.
+let rightShiftDown = false;
+function trackShift(event) {
+  if (event.code === 'ShiftRight' || (event.key === 'Shift' && event.location === 2))
+    rightShiftDown = event.type === 'keydown';
+}
+window.addEventListener('keydown', trackShift);
+window.addEventListener('keyup', trackShift);
+window.addEventListener('blur', () => { rightShiftDown = false; });
 input.onkeydown = event => {
   if (event.isComposing) return;
   if (event.key === 'Enter') {
     event.preventDefault();
-    if (!event.repeat) send(event.altKey);
+    if (!event.repeat && !event.altKey) send(rightShiftDown && event.shiftKey);
   }
   if (event.key === 'Escape' && editing) $('cancel').click();
 };

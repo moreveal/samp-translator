@@ -239,7 +239,7 @@ bool __fastcall outgoingRpc(void *client, void *, int *id, RpcStream *stream,
     auto f = current();
     auto d = get<void *>(inputBase, api.dialog);
     if (!f || !f->mode || (f->flags & (512 | 16)) != 512 || settingsVisible.load() ||
-        (GetKeyState(VK_MENU) & 0x8000) || !replyPacket(d, *stream) || !currentClient(client))
+        originalRequested() || !replyPacket(d, *stream) || !currentClient(client))
         return forward(stream);
     char raw[513]{};
     unsigned n = decode_reply(f->page, stream->data + 6, stream->bits / 8 - 6, raw);

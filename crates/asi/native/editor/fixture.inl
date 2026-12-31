@@ -174,22 +174,18 @@ int checkRoom(const Frame &frame) {
         draft.translated = testedTranslation;
     };
     prepare(source);
-    UINT key = WM_SYSKEYDOWN;
-    LPARAM bits = (1L << 29) | 1;
-    forwardReturn(key, bits, {});
-    if (key != WM_SYSKEYDOWN || forwardedAltEnter)
+    // Neither the system shortcut nor an ordinary Return selects original text.
+    if (filterReturn(WM_SYSKEYDOWN, VK_RETURN, (1L << 29) | 1) ||
+        filterReturn(WM_KEYDOWN, VK_RETURN, (1L << 29) | 1) ||
+        routeKey(enabled, field, WM_KEYDOWN, 1, false) || forwardedOriginal)
         return -__LINE__;
-    forwardReturn(key, bits, field);
-    if (key != WM_KEYDOWN || bits != 1 || !forwardedAltEnter ||
-        filterReturn(key, VK_RETURN, bits))
+    if (routeKey(enabled, field, WM_KEYDOWN, 1, true) || !forwardedOriginal ||
+        filterReturn(WM_KEYDOWN, VK_RETURN, 1))
         return -__LINE__;
     dispatchRoom(&enabled, field, 0, originalRequested());
-    key = WM_SYSKEYDOWN;
-    bits = (1L << 30) | (1L << 29) | 1;
-    if (!filterReturn(key, VK_RETURN, bits))
+    if (!filterReturn(WM_KEYDOWN, VK_RETURN, (1L << 30) | 1))
         return -__LINE__;
-    key = WM_SYSKEYUP;
-    if (filterReturn(key, VK_RETURN, bits) || key != WM_KEYUP || forwardedAltEnter ||
+    if (filterReturn(WM_KEYUP, VK_RETURN, 1L << 30) || forwardedOriginal ||
         roomSends != 2 || roomRoute != 0 || roomSent != source)
         return -__LINE__;
     prepare("Edited text 42");
@@ -244,6 +240,20 @@ extern "C" int st_check_editor() {
     if (phase == 3)
         return checkRoom(*f);
     if (!phase) {
+        // Only change the fixture thread's input state. No physical key events.
+        BYTE savedKeys[256]{}, keys[256]{};
+        if (!GetKeyboardState(savedKeys)) return -__LINE__;
+        keys[VK_RETURN] = keys[VK_MENU] = 0x80;
+        bool shortcut = SetKeyboardState(keys) && !originalRequested();
+        keys[VK_MENU] = 0;
+        keys[VK_SHIFT] = keys[VK_LSHIFT] = 0x80;
+        shortcut = shortcut && SetKeyboardState(keys) && !rightShiftHeld() && !originalRequested();
+        keys[VK_LSHIFT] = 0;
+        keys[VK_RSHIFT] = 0x80;
+        shortcut = shortcut && SetKeyboardState(keys) && rightShiftHeld() && originalRequested();
+        keys[VK_RETURN] = 0;
+        shortcut = shortcut && SetKeyboardState(keys) && !originalRequested();
+        if (!SetKeyboardState(savedKeys) || !shortcut) return -__LINE__;
         // The entire command remains native in a dialog. Chat uses just the
         // first word and separators as a literal prefix.
         for (auto line : {"/me waves", " /do open", "/sms 152 hello", "/sms hello 152",
@@ -356,7 +366,7 @@ extern "C" int st_check_editor() {
     const bool previousMenu = settingsVisible.exchange(true);
     for (bool panel : {true, false}) {
         settingsVisible.store(panel);
-        for (bool alt : {false, true}) {
+        for (bool rightShift : {false, true}) {
             draft.field = field;
             draft.mode = russian.mode;
             draft.page = russian.page;
@@ -364,13 +374,12 @@ extern "C" int st_check_editor() {
             draft.source = field.value();
             draft.translated = "Где аэропорт?";
             int before = calls;
-            const UINT down = alt ? WM_SYSKEYDOWN : WM_KEYDOWN;
-            if (!routeKey(russian, field, down, 0, alt) ||
-                !routeKey(russian, field, down, 1L << 30, alt) ||
-                !routeKey(russian, field, alt ? WM_SYSCHAR : WM_CHAR, 0, alt) ||
-                !routeKey(russian, field, alt ? WM_SYSKEYUP : WM_KEYUP, 0, alt) ||
+            if (!routeKey(russian, field, WM_KEYDOWN, 0, rightShift) ||
+                !routeKey(russian, field, WM_KEYDOWN, 1L << 30, !rightShift) ||
+                !routeKey(russian, field, WM_CHAR, 0, false) ||
+                !routeKey(russian, field, WM_KEYUP, 0, false) ||
                 calls != before + 1 || enterHandled || submitting ||
-                captured != (alt ? field.value() : std::string("\xC3\xE4\xE5 \xE0\xFD\xF0\xEE\xEF\xEE\xF0\xF2?")))
+                captured != (rightShift ? field.value() : std::string("\xC3\xE4\xE5 \xE0\xFD\xF0\xEE\xEF\xEE\xF0\xF2?")))
                 return -__LINE__;
         }
     }
@@ -509,6 +518,12 @@ extern "C" int st_check_editor() {
     submitOriginal(reply, replyFrame, value);
     ok = ok && calls == 11;
     replyFrame.flags = 512;
+    const bool savedViaKeys = dialogViaKeys;
+    dialogViaKeys = false;
+    ok = ok && !routeKey(replyFrame, reply, WM_KEYDOWN, 1, true) && originalRequested() &&
+         filterReturn(WM_KEYDOWN, VK_RETURN, 1L << 30) &&
+         !filterReturn(WM_KEYUP, VK_RETURN, 1L << 30) && !forwardedOriginal;
+    dialogViaKeys = savedViaKeys;
     submitOriginal(reply, replyFrame, value);
     ok = ok && calls == 12 && buttonSeen == 1 && captured == value && !submitting;
     draft.field = reply;
