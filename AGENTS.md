@@ -6,7 +6,7 @@ Write all public repository material in English. This includes the main README, 
 
 ## Release naming
 
-Use SAMP Translator 2.4 for player-facing materials and 2.4.0 for package metadata. Identify historical test evidence by build hash or development checkpoint rather than numbered prerelease labels. Do not equate release naming with passing the remaining compatibility checks.
+Patch releases never change the visual identity. Show only major.minor in the game, menus, notices, badges, screenshots, website, guides and release titles. Every 2.4.x release is SAMP Translator 2.4. Keep SAMPTranslator.asi and SAMPTranslator.zip unchanged as filenames. Use the full major.minor.patch for package metadata, Git tags, download URLs and diagnostic records. See [release policy](docs/RELEASING.md). Identify historical test evidence by build hash or development checkpoint rather than numbered prerelease labels. Do not equate release naming with passing the remaining compatibility checks.
 
 ## Build outputs
 
