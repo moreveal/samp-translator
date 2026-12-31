@@ -1254,11 +1254,8 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
     if (!geometry)
         return;
     int x = get<int>(panel, 0x116) + get<int>(geometry, 8);
-    // A dialog has its action buttons immediately below the editor.
-    // Keep the actual top edge until ImGui has measured the wrapped draft.
-    int y = get<int>(panel, 0x11a) + get<int>(geometry, 12);
-    if (!field.dialog)
-        y += get<int>(geometry, 20) + 5;
+    // Both editors anchor the preview to the bottom of the actual input.
+    int y = get<int>(panel, 0x11a) + get<int>(geometry, 12) + get<int>(geometry, 20) + 5;
     const bool encodingError = draft.error == -4;
     const bool lengthError = draft.error == -3;
     hint = {draft.state == DraftState::UseField ? draft.source : draft.translated,

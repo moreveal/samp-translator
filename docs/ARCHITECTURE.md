@@ -67,6 +67,8 @@ The main D135A5CD atlas omits Latin Extended-A. Its two embedded fonts contain Å
 
 ### Overlay fonts and DX9 recovery
 
+Chat provides the last observed row and input geometry. Build the ImGui frame there and submit the full overlay once at the existing EndScene callback so later SA-MP dialogs cannot cover it. If that callback is unavailable or missed, draw directly. A device reset drops pending draw data. Revisit this boundary if a client starts rendering its controls after EndScene. Use the cursor for both chat tooltips and the bottom edge of each native field for draft previews.
+
 The [overlay atlas](../crates/asi/native/menu/fonts.inl) serves settings, drafts and originals on hover. It includes the selected language pair, menu script, shared Latin text, punctuation and icons. The larger title face needs only the product name. Mixed text can add another script for the current draw. Outside a Chinese or Korean route, only the Chinese and Korean characters in the visible text and menu are requested. A change in coverage replaces the atlas. Keeping full coverage on an active East Asian route avoids rebuilding it as each new draft arrives.
 
 Keep the alpha mask for device resets and release the font files after rasterization. The overlay owns the DX9 font texture. It expands the mask directly into locked texture rows with white RGB and the original eight-bit alpha. This avoids allocating a second full image in the 32-bit game, even temporarily. The pinned ImGui DX9 backend's new-frame step only creates its default font texture, so the overlay skips that step and uses the backend for draw submission and geometry buffers. Recheck this contract when upgrading ImGui or adding colored glyphs. Keep the packed rectangles needed for the software cursor.

@@ -13,7 +13,9 @@ struct Row {
 struct Group {
     size_t first, end;
 };
+enum class Reset { None, Clear, Restore };
 struct Page {
+    Reset reset = Reset::None;
     unsigned profile = 0, revision = 0, provider = 0, icon = 0, flags = 0;
     bool open = false, editing = false, existing = false, bulk = false, invalid = false;
     bool resetScroll = false, focusName = false;
@@ -52,7 +54,7 @@ void refresh() {
     if ((!s.editing && !s.bulk && !*s.search) || !s.listHeight)
         s.listHeight = std::clamp(154.f + 35*s.rows.size() + 43*s.groups.size(), 318.f, 606.f);
 }
-enum class Change : unsigned { Toggle, Save, Remove, Translate, Cancel, Engine, Apply };
+enum class Change : unsigned { Toggle, Save, Remove, Translate, Cancel, Engine, Apply, Clear, Restore };
 bool change(Change op, unsigned mode = 0, unsigned engine = 0) {
     auto &s = state;
     const auto key = op == Change::Remove ? s.deleting.c_str() : s.name;
@@ -73,6 +75,7 @@ void escape() {
     if (ImGui::GetCurrentContext()->OpenPopupStack.Size) {
         ImGui::ClosePopupToLevel(0,true);
         state.deleting.clear();
+        state.reset = Reset::None;
     } else if (state.editing || state.bulk) {
         backToList();
     } else close();
@@ -110,10 +113,10 @@ const char *learnLabel() {
     return tr("Пополнять из чата","Learn from chat","Додавати з чату","从聊天中收集");
 }
 const char *learnHelp() {
-    return tr("Строки с новыми командами отправляются в LLM даже при выключенном переводе чата. Сервис может брать плату.",
-              "Lines with new commands go to an LLM even with chat translation off. Charges may apply.",
-              "Рядки з новими командами надсилаються до LLM навіть без перекладу чату. Можлива оплата.",
-              "即使关闭聊天翻译，含新命令的行也会发送给语言模型，可能收费。");
+    return tr("Если есть новая команда, LLM получит всю пачку строк даже при выключенном переводе чата. Возможна плата.",
+              "An LLM receives the whole chat batch when it contains a new command, even with chat translation off. Charges may apply.",
+              "Якщо є нова команда, LLM отримає всю групу рядків навіть без перекладу чату. Можлива оплата.",
+              "即使关闭聊天翻译，含新命令的整批聊天内容也会发送给语言模型，可能收费。");
 }
 void insert(const std::string &name) {
     auto &s = state;
@@ -179,6 +182,17 @@ bool enginePicker(unsigned current, bool llmOnly, float width) {
     if (!open && textWidth(selected) > width-40) tip(selected);
     return changed;
 }
+bool option(const char *id, Icon icon, const char *title, bool danger=false) {
+    using namespace ImGui;
+    const auto at=GetCursorScreenPos();
+    const float h=GetFrameHeight();
+    const bool clicked=InvisibleButton(id,{GetContentRegionAvail().x,h});
+    if (IsItemHovered())
+        GetWindowDrawList()->AddRectFilled(at,GetItemRectMax(),tint(danger ? red : lilac,32),7);
+    symbol(icon,at.x+14,at.y+h*.5f,danger ? red : lilac);
+    label(at.x+33,at.y+h*.5f,danger ? red : white,title);
+    return clicked;
+}
 void learning(float right, float mid) {
     using namespace ImGui;
     unsigned on = (state.flags >> 1) & 1;
@@ -188,29 +202,56 @@ void learning(float right, float mid) {
     if (on != ((state.flags>>1)&1)) change(Change::Toggle);
     tip(learnHelp());
     const char *settings = tr("Настройки словаря","Dictionary settings","Налаштування словника","词典设置");
-    if (action("##options",{right-30,mid-15},30,30,Icon::Sliders,nullptr,Tone::Plain,settings))
+    if (action("##options",{right-30,mid-15},30,30,Icon::Settings,nullptr,Tone::Plain,settings))
         OpenPopup("##learn");
-    SetNextWindowSize({320,0});
+    SetNextWindowPos({right,mid+23},ImGuiCond_Always,{1,0});
+    SetNextWindowSize({334,0});
+    PushStyleVar(ImGuiStyleVar_ItemSpacing,{8,5});
     if (BeginPopup("##learn")) {
         TextColored(accent,"%s",settings);
-        TextWrapped("%s",learnHelp());
         Spacing();
         TextDisabled("%s",tr("LLM для отдельных запросов","LLM for separate requests",
                              "LLM для окремих запитів","独立请求使用的语言模型"));
         enginePicker((state.flags >> 8)&255,true,GetContentRegionAvail().x);
-        if (dictionary_count(state.profile)) {
-            Spacing();
-            Separator();
-            Spacing();
-            if (action("##translate-book",GetCursorScreenPos(),GetContentRegionAvail().x,GetFrameHeight(),
-                    Icon::Arrow,tr("Перевести весь словарь","Translate entire dictionary",
-                    "Перекласти весь словник","翻译整个词典"),Tone::Soft)) {
+        const auto count=dictionary_count(state.profile);
+        if (count || (state.flags&32)) {
+            Spacing(); Separator(); Spacing();
+        }
+        if (!state.groups.empty()) {
+            auto &folded=*state.search ? state.searchCollapsed : state.collapsed;
+            bool fold=std::any_of(state.groups.begin(),state.groups.end(),[&](Group group) {
+                return !folded.count(state.rows[group.first].category);
+            });
+            if (option("##fold",fold ? Icon::Fold : Icon::Expand,fold ?
+                    tr("Свернуть все категории","Collapse all categories","Згорнути всі категорії","折叠所有分类") :
+                    tr("Развернуть все категории","Expand all categories","Розгорнути всі категорії","展开所有分类"))) {
+                for (auto group : state.groups) {
+                    auto &category=state.rows[group.first].category;
+                    if (fold) folded.insert(category);
+                    else folded.erase(category);
+                }
+                state.resetScroll=true;
                 CloseCurrentPopup();
-                openTranslation();
             }
+        }
+        if (count && option("##translate-book",Icon::Language,tr("Перевести весь словарь","Translate entire dictionary",
+                            "Перекласти весь словник","翻译整个词典"))) {
+            CloseCurrentPopup();
+            openTranslation();
+        }
+        if ((state.flags&32) && option("##restore",Icon::Restore,tr("Снова собирать удалённые команды",
+                "Allow deleted commands again","Знову збирати видалені команди","允许重新收集已删除的命令"))) {
+            CloseCurrentPopup();
+            state.reset=Reset::Restore;
+        }
+        if (count && option("##clear-book",Icon::Trash,tr("Очистить словарь","Clear dictionary",
+                "Очистити словник","清空词典"),true)) {
+            CloseCurrentPopup();
+            state.reset=Reset::Clear;
         }
         EndPopup();
     }
+    PopStyleVar();
 }
 
 void inputOutline(ImVec2 a, ImVec2 b, bool active) {
@@ -499,7 +540,7 @@ void translation(float x, float y, float w, float bottom) {
     if (action("##cancel-bulk",{x+w-2*button-10,bottom-h},button,h,Icon::None,cancelLabel(),Tone::Soft))
         backToList();
     BeginDisabled(busy || (!ready && !pair));
-    if (action("##convert",{x+w-button,bottom-h},button,h,ready ? Icon::Tick : Icon::Spark,ready ?
+    if (action("##convert",{x+w-button,bottom-h},button,h,ready ? Icon::Tick : Icon::Language,ready ?
             tr("Применить","Apply","Застосувати","应用") :
             tr("Перевести","Translate","Перекласти","翻译"),Tone::Primary)) {
         if (ready) {
@@ -567,7 +608,7 @@ void editor(float x,float y,float w,float bottom) {
 void confirmDelete() {
     using namespace ImGui;
     auto &s = state;
-    if (s.deleting.empty()) return;
+    if (s.deleting.empty() && s.reset==Reset::None) return;
     if (!IsPopupOpen("##confirm-delete")) OpenPopup("##confirm-delete");
     SetNextWindowPos({GetIO().DisplaySize.x*.5f,GetIO().DisplaySize.y*.5f},ImGuiCond_Always,{.5f,.5f});
     SetNextWindowSize({337,0});
@@ -575,17 +616,46 @@ void confirmDelete() {
     PushStyleVar(ImGuiStyleVar_ItemSpacing,{9,12});
     if (BeginPopupModal("##confirm-delete",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                         ImGuiWindowFlags_NoSavedSettings)) {
-        TextColored(ImVec4(1,.63f,.73f,1),"%s",tr("Удалить команду?","Delete command?","Видалити команду?","删除命令？"));
-        TextWrapped("%s",s.deleting.c_str());
-        TextWrapped("%s",tr("Она больше не будет добавляться из чата.","It will no longer be added from chat.",
-                            "Вона більше не додаватиметься з чату.","将不再从聊天中自动添加。"));
+        const bool clear=s.reset==Reset::Clear, restore=s.reset==Reset::Restore;
+        if (clear) {
+            TextColored(ImVec4(1,.63f,.73f,1),"%s",tr("Очистить словарь?","Clear dictionary?",
+                "Очистити словник?","清空词典？"));
+            TextWrapped("%s %u",tr("Команд на этом сервере —","Commands on this server —",
+                "Команд на цьому сервері —","此服务器的命令数"),dictionary_count(s.profile));
+            TextWrapped("%s",tr("Все записи и исключения этого сервера удалятся. Настройки сохранятся.",
+                "All entries and exclusions on this server will be deleted. Settings will stay the same.",
+                "Усі записи й винятки цього сервера буде видалено. Налаштування збережуться.",
+                "将删除该服务器的所有条目和排除项，保留设置。"));
+        } else if (restore) {
+            TextColored(accent,"%s",tr("Снять исключения?","Reset exclusions?","Скинути винятки?","重置排除项？"));
+            TextWrapped("%s",tr("При автосборе удалённые команды снова смогут добавляться из чата.",
+                "Learning can add deleted commands again when they appear in chat.",
+                "Під час збору видалені команди знову додаватимуться з чату.","开启收集后，已删除的命令可以从聊天中再次添加。"));
+        } else {
+            TextColored(ImVec4(1,.63f,.73f,1),"%s",tr("Удалить команду?","Delete command?","Видалити команду?","删除命令？"));
+            TextWrapped("%s",s.deleting.c_str());
+            TextWrapped("%s",tr("Она больше не будет добавляться из чата.","It will no longer be added from chat.",
+                                "Вона більше не додаватиметься з чату.","将不再从聊天中自动添加。"));
+        }
         auto p = GetCursorScreenPos();
         const float button = (GetContentRegionAvail().x-10)*.5f, h=GetFrameHeight();
         const bool cancel=action("##cancel",p,button,h,Icon::None,cancelLabel(),Tone::Soft);
-        const bool remove=action("##remove",{p.x+button+10,p.y},button,h,Icon::Trash,removeLabel(),Tone::Danger);
+        const char *submit=clear ? tr("Очистить","Clear","Очистити","清空") : restore ?
+            tr("Разрешить","Allow","Дозволити","允许") : removeLabel();
+        const bool remove=action("##remove",{p.x+button+10,p.y},button,h,restore ? Icon::Restore : Icon::Trash,
+                                 submit,restore ? Tone::Primary : Tone::Danger);
         if (cancel || remove) {
-            if (remove && change(Change::Remove) && s.editing) backToList();
+            if (remove && change(clear ? Change::Clear : restore ? Change::Restore : Change::Remove)) {
+                if (clear) {
+                    *s.search=0;
+                    s.collapsed.clear();
+                    s.searchCollapsed.clear();
+                    s.resetScroll=true;
+                }
+                if (s.editing) backToList();
+            }
             s.deleting.clear();
+            s.reset=Reset::None;
             CloseCurrentPopup();
         }
         EndPopup();

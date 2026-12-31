@@ -94,9 +94,13 @@ The UI maps installed font files only during atlas construction. Chinese and Kor
 
 In a private fullscreen session, repeat Alt+Tab several times with an original, settings and a draft visible in turn. Verify text and cursor recovery, then change the language pair and repeat. Record the build hash, display mode and any `UiFontUploadFailed` event from `startup.log`. The fixture simulates the failed upload state and cannot establish the cause of a particular client failure.
 
+DX9 case 72 paints a late panel after preparing a dialog draft. Check that the input and translated preview are still visible in `dialog-draft.bmp` with the preview below the field. Check hover on native and hosted chat while moving horizontally and near the screen edges. The tooltip follows the pointer, flips above it when needed and clears on scroll.
+
 ## Command dictionary
 
-DX9 checks 60–69 use an isolated eight-command sample. Inspect the paired menu buttons, search results, empty view, compact category fold, editor, whole-book conversion and delete confirmation. The pencil and bin must leave the insertion request empty. Clicking the first command must request only `/pay`. The fixture sends nothing.
+DX9 checks 60–71 use an isolated eight-command sample. Inspect the paired menu buttons, search results, empty view, compact category fold, editor, whole-book conversion, settings and delete confirmations. The pencil and bin must leave the insertion request empty. Clicking the first command must request only `/pay`. Opening the clear confirmation must retain all eight entries. The fixture sends nothing.
+
+Run `transport_help_shares_one_request_and_category_across_sections` against the loopback server. Check that the request carries every section, the heading and 35 required command keys. A single category must apply to all 35 action strings. Run `dictionary_uses_the_chat_window_and_retries_only_missing_names` for combined translation, partial cache hits and standalone collection. Expect 35 distinct new names across nine rows, a common heading, eight initial replies and a single retry for 27 missing names. An already saved or excluded command must stay out of both requests. Verify that a late response cannot repopulate a cleared dictionary.
 
 On a private server, repeat with native and hosted input, with translation on and off. Verify that selecting a command opens an empty chat field with one trailing space and the caret at the end. Confirm that existing drafts, password fields and dialogs stay untouched. Check that editing a category icon survives reconnecting and that switching servers changes the count. Start a conversion while a search is active. Check that Cancel and a failed request leave all saved entries intact. Apply a complete conversion and check that newly learned entries survive.
 

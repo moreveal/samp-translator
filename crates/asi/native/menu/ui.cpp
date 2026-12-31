@@ -932,10 +932,8 @@ float overlaySpace() {
 ImVec2 draftPosition(const DraftHint &anchor, float scale, ImVec2 screen, float width, float height, float room) {
     float x = anchor.x / scale;
     float y = anchor.y / scale;
-    if (anchor.dialog) {
+    if (anchor.dialog)
         x += (anchor.width / scale - width) * .5f;
-        y -= height + 5.f;
-    }
     return {std::clamp(x, 6.f, std::max(6.f, (room ? room + 12.f : screen.x) - width - 6)),
             std::clamp(y, 6.f, std::max(6.f, screen.y - height - 6))};
 }
@@ -1070,23 +1068,24 @@ void draftBar(float scaleX, float scaleY, float scale) {
     End();
     PopStyleVar();
 }
-// The input dialog is rendered after the chat. Delay only the tooltip draw
-// data until the current device finishes its scene. No additional window.
+// SA-MP can still draw dialogs and input after chat. Submit the whole overlay
+// once at the end of this scene, before ImGui can reuse its draw lists.
 using EndSceneFn=HRESULT(WINAPI *)(IDirect3DDevice9 *);
 void *nextScene=nullptr;
 void *sceneTarget=nullptr;
-thread_local ImDrawData *pendingTip=nullptr;
+thread_local ImDrawData *pendingOverlay=nullptr;
+thread_local bool pendingOriginal=false;
 thread_local bool lateFrame=false;
 HRESULT WINAPI finishScene(IDirect3DDevice9 *d){
-    if(pendingTip && d==device && ctx){
-        auto draw=pendingTip;
-        pendingTip=nullptr;
+    if(pendingOverlay && d==device && ctx){
+        auto draw=pendingOverlay;
+        pendingOverlay=nullptr;
         auto previous=ImGui::GetCurrentContext();
         ImGui::SetCurrentContext(ctx);
         ImGui_ImplDX9_RenderDrawData(draw);
         ImGui::SetCurrentContext(previous);
         lateFrame=true;
-        chat_event(2048);
+        if (pendingOriginal) chat_event(2048);
     }
     return reinterpret_cast<EndSceneFn>(nextScene)(d);
 }
@@ -1098,7 +1097,15 @@ bool lateSupported(IDirect3DDevice9 *d){
     }
     return nextScene && sceneTarget==fn;
 }
-void tooltip(const Hit &hit,const Item &item){
+ImVec2 originalPosition(ImVec2 cursor, ImVec2 screen, float width, float height) {
+    constexpr float pad = 5.f;
+    float y = cursor.y + 18.f;
+    if (y + height > screen.y - pad)
+        y = cursor.y - height - 8.f;
+    return {std::clamp(cursor.x,pad,std::max(pad,screen.x-width-pad)),
+            std::clamp(y,pad,std::max(pad,screen.y-height-pad))};
+}
+void tooltip(const Item &item){
     using namespace ImGui;
 
     if(item.original.empty())return;
@@ -1121,20 +1128,7 @@ void tooltip(const Hit &hit,const Item &item){
         at=next;
     }
     const float width=content+24, height=GetTextLineHeight()*(rows.size()+1)+21;
-    float x=hit.rect.right+12.f;
-    float y=hit.rect.top-8.f;
-    if (room) {
-        x = 6.f;
-        y = hit.rect.bottom + 6.f;
-        if (y + height > screen.y - 4)
-            y = hit.rect.top - height - 6.f;
-    } else if(x+width+4>screen.x){
-        x=std::clamp(float(hit.rect.left),4.f,std::max(4.f,screen.x-width-4));
-        y=hit.rect.top-height-6.f;
-        if(y<4)y=hit.rect.bottom+6.f;
-    }
-    y=std::clamp(y,4.f,std::max(4.f,screen.y-height-4));
-    SetNextWindowPos({x,y});
+    SetNextWindowPos(originalPosition(GetIO().MousePos,screen,width,height));
     SetNextWindowSize({width,height});
     PushStyleVar(ImGuiStyleVar_WindowPadding,{11,8});
     PushStyleVar(ImGuiStyleVar_ItemSpacing,{4,4});
@@ -1175,13 +1169,16 @@ bool testDraftPosition() {
             float width = 400 / scale;
             auto at = draftPosition(anchor, scale, screen, width, height, 0);
             if (std::abs(at.x + width / 2 - 840 / scale) > .01f ||
-                std::abs(at.y + height + 5 - 420 / scale) > .01f)
+                std::abs(at.y - 420 / scale) > .01f)
                 return false;
         }
     }
     anchor.dialog = false;
     auto chat = draftPosition(anchor, 1, {1600, 900}, 480, 48, 0);
-    return chat.x == 600 && chat.y == 420;
+    const auto at = originalPosition({132,96},{800,600},248,60);
+    const auto edge = originalPosition({796,590},{800,600},248,60);
+    return chat.x == 600 && chat.y == 420 && at.x == 132 && at.y == 114 &&
+           edge.x + 248 < 800 && edge.y + 60 < 590;
 }
 
 // Build a temporary draw argument only for strings the stock font can reproduce.
@@ -1300,7 +1297,7 @@ Snapshot current() { return std::atomic_load(&latest); }
 extern "C" void label_view(const float *, const float *);
 void lostUi() {
     label_view(nullptr, nullptr);
-    pendingTip=nullptr;
+    pendingOverlay=nullptr;
     if (ctx && device) {
         ImGui::SetCurrentContext(ctx);
         invalidateUiObjects();
@@ -1317,8 +1314,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         else
             label_view(nullptr, nullptr);
     }
-    const bool missedTip=pendingTip!=nullptr;
-    pendingTip=nullptr;
+    const bool missedScene=pendingOverlay!=nullptr;
+    pendingOverlay=nullptr;
     lateFrame=false;
     static unsigned menuProfile = 0;
     const bool escapeMenu = settingsCloseRequested.exchange(false);
@@ -1357,7 +1354,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     }
     if (!menu)
         locale = (f.flags >> 6) & 3;
-    const bool checkBook = demo && check >= 60 && check <= 69;
+    const bool checkBook = demo && check >= 60 && check <= 71;
     static int bookCase = 0, bookPass = 0;
     if (checkBook) {
         if (bookCase != check) {
@@ -1367,6 +1364,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             book::state.open = check != 68;
             if (check == 62) strcpy_s(book::state.search,"/llenar");
             if (check == 65) strcpy_s(book::state.search,"/ll");
+            if (check == 71) book::state.reset=book::Reset::Clear;
             if (check == 63) {
                 book::openTranslation();
                 book::state.from = 1;
@@ -1493,6 +1491,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     GetClientRect(cp.hFocusWindow, &client);
     io.MousePos = {float(p.x) * io.DisplaySize.x / std::max(1L, client.right),
                    float(p.y) * io.DisplaySize.y / std::max(1L, client.bottom)};
+    if (demo && check && hit)
+        io.MousePos = {(hit->rect.left+22.f)/scale,(hit->rect.top+6.f)/scale};
     // A fullscreen device can lose its hardware cursor without losing SA-MP's input mode.
     // Keep the pointer in the same DX9 pass and coordinate space as the widgets.
     CURSORINFO ci{sizeof(CURSORINFO)};
@@ -1636,11 +1636,11 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         // Exercise the first group's fold button and all three independent row actions.
         const float width = std::min(530.f,io.DisplaySize.x-16);
         const float height = std::min(book::state.listHeight,io.DisplaySize.y-20);
-        const bool click = check == 62 || check == 64 || check == 67 || check == 69;
+        const bool click = check == 62 || check == 64 || check == 67 || check == 69 || check == 70;
         io.MousePos = ImVec2(2,2);
         if (bookPass >= 2 && bookPass <= 4 && click)
-            io.MousePos = {(io.DisplaySize.x-width)*.5f+(check==62 ? width-68 : check==67 ? width-40 : 56),
-                           (io.DisplaySize.y-height)*.5f+(check==64 ? 132 : 168)};
+            io.MousePos = {(io.DisplaySize.x-width)*.5f+(check==70 ? width-33 : check==62 ? width-68 : check==67 ? width-40 : 56),
+                           (io.DisplaySize.y-height)*.5f+(check==70 ? 29 : check==64 ? 132 : 168)};
         io.MouseDown[0] = bookPass == 3 && click;
     }
     if (menu && (panel || pathOpen || book::state.open) && listWheel)
@@ -1669,7 +1669,14 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             check == 56 ? testedCommand : check == 4 ? testedTranslation : "",
             check == 5 ? 1 : 2, 41, 169, 424, GetTickCount64() - 380};
     }
-    if (check == 4 || check == 56 || check == 59) {
+    if (check == 72) {
+        menu=false;
+        auto background=GetBackgroundDrawList();
+        background->AddRectFilled({148,154},{606,189},IM_COL32(23,21,30,255),4);
+        background->AddRect({148,154},{606,189},IM_COL32(216,210,226,255),4);
+        background->AddText({161,162},IM_COL32_WHITE,"Can I pay by card?");
+    }
+    if (check == 4 || check == 56 || check == 59 || check == 72) {
         for (auto &word : live.words)
             word.born = GetTickCount64() - 300;
     }
@@ -1712,18 +1719,14 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             chat_event(32768);
     } else if (hit && hit->slot < f.entries.size() && !f.entries[hit->slot].original.empty() &&
                (!menu || !IsWindowHovered(ImGuiHoveredFlags_AnyWindow))) {
-        Hit scaled = *hit;
-        scaled.rect = {LONG(hit->rect.left / scale), LONG(hit->rect.top / scale),
-                       LONG(hit->rect.right / scale), LONG(hit->rect.bottom / scale)};
-        tooltip(scaled, f.entries[hit->slot]);
+        tooltip(f.entries[hit->slot]);
         drewOriginal = true;
         if (menu)
             chat_event(16384);
     }
     if (showRoom && !hint.state) {
-        auto r = roomHover.bounds;
-        tooltip({{LONG(r.left / scale), LONG(r.top / scale), LONG(r.right / scale), LONG(r.bottom / scale)}, 0},
-                roomHover.item);
+        tooltip(roomHover.item);
+        drewOriginal = true;
     }
     if (showReply) {
         const char *label = replyStatus == ReplyStatus::InsertFailed
@@ -1772,9 +1775,10 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             }
         draws->DisplaySize = {float(vp.Width), float(vp.Height)};
     }
-    if((hit || showRoom) && !menu && !hint.state && !missedTip && lateSupported(d))
-        pendingTip=draws;
-    else
+    if (draws->TotalVtxCount && !missedScene && lateSupported(d)) {
+        pendingOriginal = drewOriginal;
+        pendingOverlay = draws;
+    } else
         ImGui_ImplDX9_RenderDrawData(draws);
     if (!demo && menu && book::state.open && !book::state.requested.empty()) {
         std::string command;
@@ -1790,6 +1794,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         const auto &s = book::state;
         if (check == 68) return !s.open && dictionary_count(f.profile) == 8;
         if (check == 69) return s.requested == "/pay" && s.deleting.empty() && !s.editing;
+        if (check == 70) return GetCurrentContext()->OpenPopupStack.Size == 1;
+        if (check == 71) return s.reset == book::Reset::Clear && dictionary_count(f.profile) == 8;
         if (!s.requested.empty()) return false;
         if (check == 64) return s.collapsed.size() == 1;
         if (check == 67) return s.deleting == "/pay" && !s.editing;

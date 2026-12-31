@@ -203,7 +203,7 @@ static int checkUiFonts(IDirect3DDevice9 *d, HWND window, Frame frame, const wch
         if (FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)) || FAILED(d->BeginScene()))
             return false;
         renderUi(d, frame, &row, false, true, 58, failFontLock);
-        return SUCCEEDED(d->EndScene()) && previewLateFrame() == (hint.state == 0) && validAtlas();
+        return SUCCEEDED(d->EndScene()) && previewLateFrame() && validAtlas();
     };
     auto has = [](ImWchar c) { return ImGui::GetIO().Fonts->Fonts[0]->FindGlyphNoFallback(c) != nullptr; };
     item.original = "Hello";
@@ -290,7 +290,7 @@ static int dictionaryCapture(IDirect3DDevice9 *d, const Frame &f, int check, con
         ok = SUCCEEDED(d->Clear(0,nullptr,D3DCLEAR_TARGET,0xff293949,1,0)) && SUCCEEDED(d->BeginScene());
         if (ok) {
             bool shown = renderUi(d, sample, nullptr, false, true, check);
-            ok = SUCCEEDED(d->EndScene()) && (i < 5 || shown);
+            ok = SUCCEEDED(d->EndScene()) && previewLateFrame() && (i < 5 || shown);
         }
     }
     ok = ok && capture(d, image);
@@ -327,7 +327,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     auto f = current();
     if (!f)
         return check ? -__LINE__ : 0;
-    if (check >= 60 && check <= 69)
+    if (check >= 60 && check <= 71)
         return dictionaryCapture(d, *f, check, image);
     if (check == 58)
         return checkUiFonts(d, window, *f, image);
@@ -335,6 +335,8 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
         hint = {"/duda ¿Dónde está la autoescuela?", 2, 41, 169, 360, GetTickCount64() - 500};
         hint.encodingError = true;
     }
+    if (check == 72)
+        hint = {"¿Puedo pagar con tarjeta?", 2, 148, 194, 458, GetTickCount64() - 500, true};
     if (check == 11 || check == 13) {
         auto sample = std::make_shared<Frame>(*f);
         sample->mode = previewRoute("EN", check == 11 ? "SR" : "ZH");
@@ -403,6 +405,11 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
             D3DRECT input{44,110,730,139};
             d->Clear(1,&input,D3DCLEAR_TARGET,0xff484853,1,0);
         }
+        if (check==72) {
+            // A late client panel must stay behind the preview.
+            D3DRECT dialog{130,120,624,280};
+            d->Clear(1,&dialog,D3DCLEAR_TARGET,0xff18191c,1,0);
+        }
         d->EndScene();
         if (switches) {
             // Observe the real settings mailbox without consuming the session's action.
@@ -412,13 +419,17 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
                 return -5300 - pass;
             }
         }
-        if (check == 1 && previewLateFrame() == partialUpload)
+        if ((check == 1 || check == 2 || check == 4 || check == 72) && previewLateFrame() == partialUpload)
             return -__LINE__;
         if ((check == 1 || check == 2) && !partialUpload && !validAtlas())
             return -__LINE__;
     }
     if (check == 4 && (!result || !testEditClick(window)))
         return check ? -__LINE__ : 0;
+    if (check == 72) {
+        if (IsRectEmpty(&editButton)) return -__LINE__;
+        hint = {};
+    }
     if (check == 59) {
         hint = {};
         if (IsRectEmpty(&editButton)) return -__LINE__;

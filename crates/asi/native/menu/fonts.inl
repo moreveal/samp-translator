@@ -82,6 +82,21 @@ ImFont *addFace(ImFontAtlas &atlas, const system_font::Blob *face, float size,
     return font;
 }
 
+namespace book {
+// IDs 0..8 are persisted in commands.json. Keep their order across font changes.
+enum class Icon : unsigned {
+    Folder, Wallet, Message, Car, Home, People, Case, Pin, Star,
+    Book, Back, Search, Close, Plus, Pencil, Trash, Tick, Down, Right,
+    Connections, Arrow, Language, Settings, Insert, Lock, Fold, Expand, Restore, None
+};
+constexpr ImWchar symbols[] = {
+    0xe8b7, 0xe8c7, 0xe8bd, 0xe804, 0xe80f, 0xe716, 0xe821, 0xe707, 0xe734,
+    0xe82d, 0xe72b, 0xe721, 0xe711, 0xe710, 0xe70f, 0xe74d, 0xe8fb, 0xe96e, 0xe970,
+    0xe71b, 0xe72a, 0xf2b7, 0xe713, 0xe97a, 0xe72e, 0xe700, 0xe8fd, 0xe7a7
+};
+static_assert(IM_ARRAYSIZE(symbols) == unsigned(Icon::None));
+}
+
 bool buildFonts(ImFontAtlas &atlas, const system_font::Blob *hanFace, const UiGlyphs &glyphs) {
     atlas.Clear();
     const unsigned scripts = glyphs.scripts;
@@ -105,12 +120,20 @@ bool buildFonts(ImFontAtlas &atlas, const system_font::Blob *hanFace, const UiGl
     if (!face) face = fallback.open(L"arialbd.ttf");
     if (!addFace(atlas, face, 17.5f, cfg, body.Data))
         atlas.AddFontDefault();
-    // Use Windows Settings and Refresh glyphs without bundling a font.
-    static const ImWchar refresh[] = {0xe713, 0xe713, 0xe72c, 0xe72c, 0xe890, 0xe890, 0xed1a, 0xed1a, 0};
+    // Merge only the system icons used by this UI.
+    builder.Clear();
+    for (auto code : book::symbols) builder.AddChar(code);
+    builder.AddChar(0xe72c); // Refresh
+    builder.AddChar(0xe890); // Show
+    builder.AddChar(0xed1a); // Hide
+    ImVector<ImWchar> iconRanges;
+    builder.BuildRanges(&iconRanges);
     ImFontConfig icon;
     icon.MergeMode = true;
-    if (!addFace(atlas, icons.open(L"SegoeIcons.ttf"), 16, icon, refresh))
-        addFace(atlas, iconFallback.open(L"segmdl2.ttf"), 16, icon, refresh);
+    icon.OversampleV = 2;
+    icon.RasterizerMultiply = 1.15f;
+    if (!addFace(atlas, icons.open(L"SegoeIcons.ttf"), 16, icon, iconRanges.Data))
+        addFace(atlas, iconFallback.open(L"segmdl2.ttf"), 16, icon, iconRanges.Data);
     cfg.MergeMode = true;
     cfg.OversampleH = cfg.OversampleV = 1;
     ImVector<ImWchar> extraKo, extraZh;

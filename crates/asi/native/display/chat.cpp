@@ -304,16 +304,8 @@ static int __cdecl finishChat(void *chat, int busy) {
             }
         }
     }
-    Hit anchor{};
-    if (hit) {
+    if (hit)
         chat_event(8);
-        anchor = *hit;
-        for (auto &neighbor : hits) {
-            if (neighbor.slot < 100 && abs(neighbor.rect.top - hit->rect.top) < 68)
-                anchor.rect.right = std::max(anchor.rect.right, neighbor.rect.right);
-        }
-        hit = &anchor;
-    }
     updateDraft(*f, focused, toggle || settingsVisible.load());
     bool open = renderUi(dev, *f, hit, toggle);
     if (f->external)
