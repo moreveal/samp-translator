@@ -1,0 +1,1 @@
+Service icons from [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/c71762f85b4eb965f369de91a1063cd5cebbd623/packages), distributed under the [MIT license](LICENSE). The PNG variants follow the GitHub color scheme.

@@ -2,14 +2,11 @@
 
 **English** · [Русский](README.ru.md) · [简体中文](README.zh-CN.md)
 
-# SAMP Translator 2.4
-
-**The best translator for SA-MP**
+# <img src="site/assets/logo.svg" width="44" alt=""> SAMP Translator 2.4
 
 Read chat and dialogs in your language. Preview your reply in the server’s language before you send it.
 
-**Offline translation** runs on your PC. Download the language pack once. No API key required.<br>
-For translations that use recent chat history, connect **OpenAI, DeepSeek, Ollama** or your own Chat Completions model.
+**Translate locally without an API key or connect a model that follows the conversation.**
 
 <a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.4"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/en.html#demo"><img src="https://img.shields.io/badge/Try%20the%20demo-34314B?style=for-the-badge" alt="Try the demo"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
 
@@ -17,7 +14,21 @@ For translations that use recent chat history, connect **OpenAI, DeepSeek, Ollam
 
 <img src="docs/chat.webp" alt="SA-MP chat translated from Russian into English, with a live reply preview and the original on hover" width="960">
 
+<kbd>Ctrl + Alt + T</kbd> Settings &nbsp; · &nbsp; <kbd>Enter</kbd> Send translation &nbsp; · &nbsp; <kbd>Alt + Enter</kbd> Send original
+
 </div>
+
+## Getting started
+
+1. Close GTA San Andreas. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip) and remove any older copy of the plugin.
+2. Place `SAMPTranslator.asi` next to `gta_sa.exe`. You need an ASI loader on Windows. The game and loader are separate.
+3. Open SA-MP and press **Ctrl + Alt + T**. Set **Server language** and **Your language**, then turn on translation at the top. The plugin detects the server encoding and remembers it for that server.
+
+**Firefox Translations is the default offline translator.** The plugin downloads each language pack on first use. The Russian → English pack takes about 31 MiB on disk. Replies may need a second pack.
+
+You stay connected to the game server as usual. With **On CPU** selected, the plugin translates text on your PC without sending it to a translation service. You don’t need an API key, GPU acceleration, Python, MoonLoader or SAMPFUNCS.
+
+[Installation guide](INSTALL.md) · [Try Firefox in your browser](https://moreveal.github.io/samp-translator/en.html#demo) (the demo runs the base translator without the plugin’s game context or chat history)
 
 ## How context works
 
@@ -37,18 +48,6 @@ For translations that use recent chat history, connect **OpenAI, DeepSeek, Ollam
 | i was driving to spawn | Я ехал на нерест (fish spawning) | Я ехал на спавн (the spawn point) |
 | how much is a truck skin? | Сколько стоит кожа грузовика? (hide) | Сколько стоит скин грузовика? (cosmetic skin) |
 
-## Getting started
-
-1. Close GTA San Andreas. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip) and remove any older copy of the plugin.
-2. Place `SAMPTranslator.asi` next to `gta_sa.exe`. You need an ASI loader on Windows. The game and loader are separate.
-3. Open SA-MP and press **Ctrl + Alt + T**. Set **Server language** and **Your language**, then turn on translation at the top. The plugin detects the server encoding and remembers it for that server.
-
-**Firefox Translations is the default offline translator.** The plugin downloads each language pack on first use. The Russian → English pack takes about 31 MiB on disk. Replies may need a second pack.
-
-You stay connected to the game server as usual. With **On CPU** selected, the plugin translates text on your PC without sending it to a translation service. You don’t need an API key, GPU acceleration, Python, MoonLoader or SAMPFUNCS.
-
-[Installation guide](INSTALL.md) · [Try Firefox in your browser](https://moreveal.github.io/samp-translator/en.html#demo) (the demo runs the base translator without the plugin’s game context or chat history)
-
 ## Translation modes
 
 **Choose a translator for each part of the game.** For example, use offline translation for incoming chat, a language model for your roleplay replies, and leave dialog replies unchanged. Click the gear beside each switch to pick a connection and set its local fallback.
@@ -57,7 +56,7 @@ You stay connected to the game server as usual. With **On CPU** selected, the pl
 | --- | --- | --- |
 | Translate without a key or per-message fees | **On CPU** | Firefox translates one message at a time. Short lines and slang can trip it up. |
 | Follow a conversation | **OpenAI** or **OpenAI Compatible** | Use a hosted model or run your own through **Ollama** or **LM Studio**. The model can use chat history and dialog headings. |
-| Use a translation service | **DeepL Free / Pro**, **Google Translate**, **Yandex Cloud**, **YandexFree** or **LibreTranslate** | No extra chat history. YandexFree works without a key when the service is reachable. |
+| Use a translation service | <img src="docs/providers/deepl-color.svg" width="18" height="18" alt="">&nbsp;**DeepL Free / Pro**, <img src="docs/providers/google-color.svg" width="18" height="18" alt="">&nbsp;**Google Translate**, <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/yandex-dark.png"><img src="docs/providers/yandex-light.png" width="18" height="18" alt=""></picture>&nbsp;**Yandex Cloud**, **YandexFree** or **LibreTranslate** | No extra chat history. YandexFree works without a key when the service is reachable. |
 
 <details>
 <summary><strong>How a 31 MiB model beat three larger ones in our test</strong></summary>
@@ -70,7 +69,12 @@ One reviewer scored this development benchmark. It covers one language pair and 
 
 ## Online and API
 
-Use the **OpenAI** preset or enter the base URL of a service that supports **OpenAI Chat Completions**. Options include DeepSeek, Gemini, OpenRouter, Groq and Qwen through their compatible endpoints. Check the specific model with **Test translation**.
+| Connection | Examples |
+| --- | --- |
+| Cloud models | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/openai-dark.png"><img src="docs/providers/openai-light.png" width="18" height="18" alt=""></picture>&nbsp;OpenAI &nbsp; <img src="docs/providers/deepseek-color.svg" width="18" height="18" alt="">&nbsp;DeepSeek &nbsp; <img src="docs/providers/gemini-color.svg" width="18" height="18" alt="">&nbsp;Gemini &nbsp; <img src="docs/providers/openrouter-color.svg" width="18" height="18" alt="">&nbsp;OpenRouter &nbsp; <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/groq-dark.png"><img src="docs/providers/groq-light.png" width="18" height="18" alt=""></picture>&nbsp;Groq &nbsp; <img src="docs/providers/qwen-color.svg" width="18" height="18" alt="">&nbsp;Qwen |
+| Local models | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/ollama-dark.png"><img src="docs/providers/ollama-light.png" width="18" height="18" alt=""></picture>&nbsp;Ollama &nbsp; <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/lmstudio-dark.png"><img src="docs/providers/lmstudio-light.png" width="18" height="18" alt=""></picture>&nbsp;LM&nbsp;Studio |
+
+Choose **OpenAI** for its preset. For other models, select **OpenAI Compatible** and supply a base URL that supports **Chat Completions**. Check your model with **Test translation**.
 
 ### Connect your own API
 

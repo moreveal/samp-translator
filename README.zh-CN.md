@@ -2,14 +2,11 @@
 
 [English](README.md) · [Русский](README.ru.md) · **简体中文**
 
-# SAMP Translator 2.4
-
-**最好的 SA-MP 翻译插件**
+# <img src="site/assets/logo.svg" width="44" alt=""> SAMP Translator 2.4
 
 用中文看懂外服聊天和对话框，直接打中文，发送前就能预览译文。
 
-**离线翻译**在你的电脑上运行。语言包只需下载一次，无需 API 密钥。<br>
-如果希望翻译时参考聊天记录，可以接入 **OpenAI、DeepSeek、Ollama** 或自己搭建的兼容 Chat Completions 的模型。
+**无需密钥即可在本机翻译，也可接入能参考聊天记录的模型。**
 
 <a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载 2.4"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/en.html#demo"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-34314B?style=for-the-badge" alt="在线体验"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E9%A1%B9%E7%9B%AE-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="支持项目"></a>
 
@@ -17,7 +14,21 @@
 
 <img src="docs/chat.webp" alt="SA-MP 游戏内聊天翻译、输入框下方的回复预览和鼠标悬停查看原文" width="960">
 
+<kbd>Ctrl + Alt + T</kbd> 设置 &nbsp; · &nbsp; <kbd>Enter</kbd> 发送译文 &nbsp; · &nbsp; <kbd>Alt + Enter</kbd> 发送原文
+
 </div>
+
+## 快速开始
+
+1. 关闭 GTA San Andreas，[下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip)，移除旧版翻译插件。
+2. 将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。Windows 上需要 ASI 加载器，压缩包不含游戏和加载器。
+3. 启动 SA-MP，按 **Ctrl + Alt + T**，在菜单顶部选择 **ZH**。设置**服务器语言**和**你的语言**，然后打开顶部的总开关。插件会自动检测并记住每个服务器的编码。
+
+**离线翻译由 Firefox Translations 提供。** 首次使用时，插件会联网下载所需的语言包。俄语 → 英语的语言包约占 31 MiB，回复可能还需要反向语言包。中文离线翻译使用简体中文，两个非英语语言之间的翻译会以英语为中转。
+
+游戏仍然需要连接服务器。选择 **使用 CPU** 后，插件在你的电脑上翻译文本，无需将文本发送给翻译服务，也无需 API 密钥、独立显卡、Python、MoonLoader 或 SAMPFUNCS。
+
+[完整安装说明](INSTALL.zh-CN.md) · [在浏览器中体验 Firefox 翻译](https://moreveal.github.io/samp-translator/en.html#demo)（演示支持英、俄、西、德、法五种语言，不含插件的游戏语境模型和聊天上下文）
 
 ## 上下文怎样影响翻译
 
@@ -37,18 +48,6 @@
 | i was driving to spawn | Я ехал на нерест（去产卵） | Я ехал на спавн（开车去出生点） |
 | how much is a truck skin? | Сколько стоит кожа грузовика?（卡车的皮革） | Сколько стоит скин грузовика?（卡车皮肤） |
 
-## 快速开始
-
-1. 关闭 GTA San Andreas，[下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip)，移除旧版翻译插件。
-2. 将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。Windows 上需要 ASI 加载器，压缩包不含游戏和加载器。
-3. 启动 SA-MP，按 **Ctrl + Alt + T**，在菜单顶部选择 **ZH**。设置**服务器语言**和**你的语言**，然后打开顶部的总开关。插件会自动检测并记住每个服务器的编码。
-
-**离线翻译由 Firefox Translations 提供。** 首次使用时，插件会联网下载所需的语言包。俄语 → 英语的语言包约占 31 MiB，回复可能还需要反向语言包。中文离线翻译使用简体中文，两个非英语语言之间的翻译会以英语为中转。
-
-游戏仍然需要连接服务器。选择 **使用 CPU** 后，插件在你的电脑上翻译文本，无需将文本发送给翻译服务，也无需 API 密钥、独立显卡、Python、MoonLoader 或 SAMPFUNCS。
-
-[完整安装说明](INSTALL.zh-CN.md) · [在浏览器中体验 Firefox 翻译](https://moreveal.github.io/samp-translator/en.html#demo)（演示支持英、俄、西、德、法五种语言，不含插件的游戏语境模型和聊天上下文）
-
 ## 翻译模式
 
 **每项功能都可以单独选择翻译引擎。** 例如，本机翻译收到的聊天消息，角色扮演时用语言模型翻译自己发出的消息，对话框回复则保留原文。点击各开关旁的齿轮即可选择连接并设置本地备用翻译。
@@ -57,7 +56,7 @@
 | --- | --- | --- |
 | 不填密钥，也不按条付费 | **使用 CPU** | Firefox 逐条翻译，遇到俚语和简短回复时可能会误解。 |
 | 参考前几句对话 | **OpenAI** 或 **OpenAI Compatible** | 使用云端模型，或通过 **Ollama**、**LM Studio** 在本机运行模型。模型可以参考聊天记录和对话框标题。 |
-| 使用熟悉的翻译服务 | **DeepL Free / Pro**、**Google Translate**、**Yandex Cloud**、**YandexFree** 或 **LibreTranslate** | 不会额外发送聊天记录。能连上 YandexFree 时，无需密钥即可使用。 |
+| 使用熟悉的翻译服务 | <img src="docs/providers/deepl-color.svg" width="18" height="18" alt="">&nbsp;**DeepL Free / Pro**、<img src="docs/providers/google-color.svg" width="18" height="18" alt="">&nbsp;**Google Translate**、<picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/yandex-dark.png"><img src="docs/providers/yandex-light.png" width="18" height="18" alt=""></picture>&nbsp;**Yandex Cloud**、**YandexFree** 或 **LibreTranslate** | 不会额外发送聊天记录。能连上 YandexFree 时，无需密钥即可使用。 |
 
 <details>
 <summary><strong>为什么默认选用 31 MiB 的模型？</strong></summary>
@@ -70,7 +69,12 @@
 
 ## 在线服务与 API
 
-可直接选择 **OpenAI**，或填写支持 **OpenAI Chat Completions** 的服务地址。DeepSeek、Gemini、OpenRouter、Groq 和 Qwen 均可通过兼容接口接入。选好模型后请先测试翻译。
+| 连接 | 示例 |
+| --- | --- |
+| 云端模型 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/openai-dark.png"><img src="docs/providers/openai-light.png" width="18" height="18" alt=""></picture>&nbsp;OpenAI &nbsp; <img src="docs/providers/deepseek-color.svg" width="18" height="18" alt="">&nbsp;DeepSeek &nbsp; <img src="docs/providers/gemini-color.svg" width="18" height="18" alt="">&nbsp;Gemini &nbsp; <img src="docs/providers/openrouter-color.svg" width="18" height="18" alt="">&nbsp;OpenRouter &nbsp; <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/groq-dark.png"><img src="docs/providers/groq-light.png" width="18" height="18" alt=""></picture>&nbsp;Groq &nbsp; <img src="docs/providers/qwen-color.svg" width="18" height="18" alt="">&nbsp;Qwen |
+| 本机模型 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/ollama-dark.png"><img src="docs/providers/ollama-light.png" width="18" height="18" alt=""></picture>&nbsp;Ollama &nbsp; <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/lmstudio-dark.png"><img src="docs/providers/lmstudio-light.png" width="18" height="18" alt=""></picture>&nbsp;LM&nbsp;Studio |
+
+OpenAI 可直接选择 **OpenAI** 预设。其他模型请选择 **OpenAI Compatible**，填写支持 **Chat Completions** 的基础 URL，然后点击 **测试翻译**。
 
 ### 接入自己的 API
 
@@ -107,6 +111,8 @@
 <summary><strong>聊天记录、对话框翻译和本地备用翻译如何工作</strong></summary>
 
 插件可以通过一次请求将整个对话框发送给 Chat Completions 服务，包括标题、按钮和需要滚动才能看到的列表行。各部分翻译完成后就会显示。新消息优先处理，在聊天记录还没翻译完时可能会单独发起请求。
+
+使用语言模型时，插件会根据聊天频率等待 50 到 300 毫秒，将收到的消息合并翻译。批次满后立即发送，按 Enter 发送回复也无需等待。插件会自动请求最多 16,384 个输出令牌。如果翻译后的命令超过客户端 128 字节的输入缓冲区，插件可能会额外请求一次更短的译文，产生额外费用。
 
 翻译收到的聊天消息、发出的聊天消息和对话框回复时，Chat Completions 模型最多可以收到最近六条聊天原文，包括已有的独立前缀。当前翻译的消息不会在上文中重复出现。即使接收的消息由本机或其他服务翻译，或根本不翻译，发送时使用的模型仍可能收到这些记录。翻译对话框时，模型还可能收到窗口标题和列名。额外的上下文可能增加输入费用。
 

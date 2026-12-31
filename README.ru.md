@@ -2,14 +2,11 @@
 
 [English](README.md) · **Русский** · [简体中文](README.zh-CN.md)
 
-# SAMP Translator 2.4
-
-**Лучший переводчик для SA-MP**
+# <img src="site/assets/logo.svg" width="44" alt=""> SAMP Translator 2.4
 
 Читай чат и диалоги на русском. Пока ты пишешь ответ, под строкой ввода виден перевод на язык сервера.
 
-**Офлайн-перевод** работает на твоём ПК. Скачай языковой пакет один раз — ключ API не нужен.<br>
-Чтобы переводчик учитывал историю чата, подключи **OpenAI, DeepSeek, Ollama** или свою модель.
+**Переводи на своём ПК без ключа или подключи модель с историей чата.**
 
 <a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.4"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/ru.html#demo"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%BF%D1%80%D0%BE%D0%B1%D0%BE%D0%B2%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge" alt="Попробовать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
 
@@ -17,7 +14,21 @@
 
 <img src="docs/chat.webp" alt="Перевод чата в SA-MP, черновик ответа под строкой ввода и оригинал сообщения при наведении" width="960">
 
+<kbd>Ctrl + Alt + T</kbd> Настройки &nbsp; · &nbsp; <kbd>Enter</kbd> Отправить перевод &nbsp; · &nbsp; <kbd>Alt + Enter</kbd> Отправить оригинал
+
 </div>
+
+## Как начать
+
+1. Закрой GTA San Andreas. [Скачай SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip) и убери старые копии плагина.
+2. Положи `SAMPTranslator.asi` рядом с `gta_sa.exe`. Для запуска в Windows нужен ASI-загрузчик. Игра и загрузчик в архив не входят.
+3. Запусти SA-MP и нажми **Ctrl + Alt + T**. Укажи **Язык сервера** и **Ваш язык**, затем включи перевод вверху меню. Плагин сам определит кодировку и запомнит её для этого сервера.
+
+**По умолчанию выбран офлайн-переводчик Firefox Translations.** При первом использовании плагин скачает нужные языковые пакеты. Пакет с русского на английский занимает около 31 МиБ на диске. Для ответов может понадобиться обратный пакет.
+
+Ты играешь на сервере как обычно. В режиме **На CPU** плагин переводит текст на твоём компьютере и не отправляет его в сервисы перевода. Ключ API, Python, MoonLoader и SAMPFUNCS не нужны.
+
+[Инструкция по установке](INSTALL.ru.md) · [Попробовать Firefox в браузере](https://moreveal.github.io/samp-translator/ru.html#demo) (в демо работает базовый переводчик без игровой модели плагина и истории чата)
 
 ## Что меняет контекст
 
@@ -37,18 +48,6 @@
 | i was driving to spawn | Я ехал на нерест | Я ехал на спавн |
 | how much is a truck skin? | Сколько стоит кожа грузовика? | Сколько стоит скин грузовика? |
 
-## Как начать
-
-1. Закрой GTA San Andreas. [Скачай SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.0/SAMPTranslator.zip) и убери старые копии плагина.
-2. Положи `SAMPTranslator.asi` рядом с `gta_sa.exe`. Для запуска в Windows нужен ASI-загрузчик. Игра и загрузчик в архив не входят.
-3. Запусти SA-MP и нажми **Ctrl + Alt + T**. Укажи **Язык сервера** и **Ваш язык**, затем включи перевод вверху меню. Плагин сам определит кодировку и запомнит её для этого сервера.
-
-**По умолчанию выбран офлайн-переводчик Firefox Translations.** При первом использовании плагин скачает нужные языковые пакеты. Пакет с русского на английский занимает около 31 МиБ на диске. Для ответов может понадобиться обратный пакет.
-
-Ты играешь на сервере как обычно. В режиме **На CPU** плагин переводит текст на твоём компьютере и не отправляет его в сервисы перевода. Ключ API, Python, MoonLoader и SAMPFUNCS не нужны.
-
-[Инструкция по установке](INSTALL.ru.md) · [Попробовать Firefox в браузере](https://moreveal.github.io/samp-translator/ru.html#demo) (в демо работает базовый переводчик без игровой модели плагина и истории чата)
-
 ## Режимы перевода
 
 **Для каждой задачи можно выбрать свой переводчик.** Например, включи офлайн-перевод входящих сообщений, для своих реплик в RP подключи языковую модель, а **Ответы в диалоги** оставь выключенными. Нажми на шестерёнку рядом с переключателем, чтобы выбрать подключение и настроить локальный резерв.
@@ -57,7 +56,7 @@
 | --- | --- | --- |
 | Переводить без ключа и платы за сообщения | **На CPU** | Firefox переводит по одной реплике. На сленге и коротких фразах может ошибаться. |
 | Учитывать ход разговора | **OpenAI** или **OpenAI Compatible** | Подключи облачную модель или запусти свою через **Ollama** или **LM Studio**. Она может учитывать историю чата и заголовки диалогов. |
-| Подключить привычный переводчик | **DeepL Free / Pro**, **Google Translate**, **Yandex Cloud**, **YandexFree** или **LibreTranslate** | История чата не передаётся. YandexFree работает без ключа, когда сервис доступен. |
+| Подключить привычный переводчик | <img src="docs/providers/deepl-color.svg" width="18" height="18" alt="">&nbsp;**DeepL Free / Pro**, <img src="docs/providers/google-color.svg" width="18" height="18" alt="">&nbsp;**Google Translate**, <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/yandex-dark.png"><img src="docs/providers/yandex-light.png" width="18" height="18" alt=""></picture>&nbsp;**Yandex Cloud**, **YandexFree** или **LibreTranslate** | История чата не передаётся. YandexFree работает без ключа, когда сервис доступен. |
 
 <details>
 <summary><strong>Как модель на 31 МиБ обошла три более крупные в нашем тесте</strong></summary>
@@ -70,7 +69,12 @@
 
 ## Онлайн и API
 
-Для **OpenAI** есть готовая настройка. Для других сервисов с поддержкой **OpenAI Chat Completions** укажи базовый адрес API. Так можно подключить DeepSeek, Gemini, OpenRouter, Groq или Qwen через совместимый интерфейс. Для проверки конкретной модели нажми **Проверить перевод**.
+| Подключение | Примеры |
+| --- | --- |
+| Облачные модели | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/openai-dark.png"><img src="docs/providers/openai-light.png" width="18" height="18" alt=""></picture>&nbsp;OpenAI &nbsp; <img src="docs/providers/deepseek-color.svg" width="18" height="18" alt="">&nbsp;DeepSeek &nbsp; <img src="docs/providers/gemini-color.svg" width="18" height="18" alt="">&nbsp;Gemini &nbsp; <img src="docs/providers/openrouter-color.svg" width="18" height="18" alt="">&nbsp;OpenRouter &nbsp; <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/groq-dark.png"><img src="docs/providers/groq-light.png" width="18" height="18" alt=""></picture>&nbsp;Groq &nbsp; <img src="docs/providers/qwen-color.svg" width="18" height="18" alt="">&nbsp;Qwen |
+| Модели на твоём ПК | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/ollama-dark.png"><img src="docs/providers/ollama-light.png" width="18" height="18" alt=""></picture>&nbsp;Ollama &nbsp; <picture><source media="(prefers-color-scheme: dark)" srcset="docs/providers/lmstudio-dark.png"><img src="docs/providers/lmstudio-light.png" width="18" height="18" alt=""></picture>&nbsp;LM&nbsp;Studio |
+
+Для **OpenAI** есть готовая настройка. Для других моделей выбери **OpenAI Compatible** и укажи базовый адрес API с поддержкой **Chat Completions**. Нажми **Проверить перевод**, чтобы проверить выбранную модель.
 
 ### Как подключить свой API
 
