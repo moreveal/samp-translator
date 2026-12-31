@@ -31,6 +31,7 @@ enum DictionaryMode {
 struct Prompt<'a> {
     input: Option<&'a str>,
     dictionary: DictionaryMode,
+    requested: &'a [String],
     outgoing: bool,
     budget: Option<usize>,
 }
@@ -529,7 +530,7 @@ impl Client {
             }
             if let Some(prompt) = prompt {
                 if prompt.dictionary != DictionaryMode::Off {
-                    batch::configure_dictionary(&mut req.body, p, pair, prompt.dictionary);
+                    batch::configure_dictionary(&mut req.body, p, pair, prompt.dictionary, prompt.requested);
                 }
                 if let Some(input) = prompt.input {
                     req.body["messages"][1]["content"] = json!(input);
@@ -564,7 +565,9 @@ impl Client {
             let url = req.url;
             // Large structured replies can take longer than single lines.
             // Stay below the session's 45-second watchdog.
-            let timeout = if probe { 3 } else if (2..=10).contains(&p.id)
+            let timeout = if probe { 3 } else if prompt.is_some_and(|p| !p.requested.is_empty()) {
+                40
+            } else if (2..=10).contains(&p.id)
                 && (batch.len() > 8 || text.len() > 1024) { 30 } else { 10 };
             let mut r = self
                 .agent
@@ -666,7 +669,7 @@ impl Client {
                 let content = batch::content(&v).ok_or(12u32)?;
                 if prompt.is_some_and(|p| p.dictionary == DictionaryMode::Standalone) {
                     let result: Value = serde_json::from_str(content).map_err(|_| 12u32)?;
-                    result["commands"].as_array().ok_or(12u32)?;
+                    result["commands"].as_object().ok_or(12u32)?;
                 } else {
                     batch::parse(content, batch).ok_or(12u32)?;
                 }

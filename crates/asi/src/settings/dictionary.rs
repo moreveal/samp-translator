@@ -40,6 +40,35 @@ struct State {
     claimed: BTreeMap<String, Instant>,
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
+
+#[derive(Clone, Debug)]
+pub(crate) struct Claim {
+    epoch: u64,
+    pub names: Vec<String>,
+    pub siblings: Vec<String>,
+}
+
+impl Claim {
+    pub fn pending(&self) -> Option<Self> {
+        let st = STATE.lock().unwrap();
+        if self.epoch != st.epoch || !st.book.enabled {
+            return None;
+        }
+        let mut next = self.clone();
+        next.names
+            .retain(|name| !st.book.rows.contains_key(name) && !st.book.hidden.contains(name));
+        (!next.names.is_empty()).then_some(next)
+    }
+
+    pub fn release(&self) {
+        let mut st = STATE.lock().unwrap();
+        if st.epoch == self.epoch {
+            for name in &self.names {
+                st.claimed.remove(name);
+            }
+        }
+    }
+}
 fn clean(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
 }
@@ -51,7 +80,7 @@ fn command(s: &str) -> bool {
 fn names(keys: &[String]) -> BTreeSet<String> {
     let mut result = BTreeSet::new();
     for key in keys.iter().filter(|s| s.contains('/')) {
-        let text = key.trim_start_matches('\x1e').replace('\x1f', "");
+        let text = crate::online::visible_key(key);
         if let Ok(doc) = Document::new(text.as_bytes(), Page::Utf8, &[]) {
             for (kind, token) in doc.spans() {
                 if kind == Kind::Command && clean(token, 64) {
@@ -71,24 +100,29 @@ impl State {
             && self.claimed.get(name).is_none_or(|until| *until <= now)
     }
 
-    // One claim covers the normal translation and the delayed chat listener.
+    // Both the translation queue and collection-only requests use this snapshot.
     // An unanswered request can be retried on a later observation.
-    fn claim(&mut self, keys: &[String], now: Instant) -> Option<u64> {
+    fn claim(&mut self, keys: &[String], now: Instant) -> Option<Claim> {
         if !self.book.enabled {
             return None;
         }
         self.claimed.retain(|_, until| *until > now);
-        let mut requested = false;
+        let mut requested = Vec::new();
         for name in names(keys) {
             if self.claimed.len() >= 2048 {
                 break;
             }
             if self.needed(&name, now) {
-                self.claimed.insert(name, now + Duration::from_secs(90));
-                requested = true;
+                self.claimed
+                    .insert(name.clone(), now + Duration::from_secs(90));
+                requested.push(name);
             }
         }
-        requested.then_some(self.epoch)
+        (!requested.is_empty()).then_some(Claim {
+            epoch: self.epoch,
+            names: requested,
+            siblings: Vec::new(),
+        })
     }
 
     fn open(path: Option<PathBuf>, profile: u32, epoch: u64) -> Self {
@@ -137,17 +171,38 @@ impl State {
         self.error = false;
         true
     }
-    fn add(&mut self, epoch: u64, keys: &[String], entries: Vec<[String; 3]>) {
-        if self.epoch != epoch || !self.book.enabled || entries.is_empty() {
-            return;
-        }
-        let allowed = names(keys);
+    fn reset_entries(&mut self, clear_all: bool) -> bool {
         let mut book = self.book.clone();
+        book.hidden.clear();
+        if clear_all {
+            book.rows.clear();
+            book.icons.clear();
+        }
+        if !self.save(book) {
+            return false;
+        }
+        self.claimed.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.cancel_translation();
+        true
+    }
+
+    fn add(&mut self, claim: &mut Claim, entries: Vec<[String; 3]>) -> usize {
+        if self.epoch != claim.epoch || !self.book.enabled {
+            claim.names.clear();
+            return 0;
+        }
+        let mut book = self.book.clone();
+        let mut answered = BTreeSet::new();
         for [name, category, description] in entries {
             if book.rows.len() + book.hidden.len() >= 2048 {
+                claim.names.clear();
                 break;
             }
-            if allowed.contains(&name)
+            if category.is_empty() && description.is_empty() {
+                // Explicitly unknown is different from a missing response.
+                answered.insert(name);
+            } else if claim.names.binary_search(&name).is_ok()
                 && !book.hidden.contains(&name)
                 && clean(&category, 96)
                 && clean(&description, 256)
@@ -156,9 +211,17 @@ impl State {
                 book.rows.entry(name).or_insert([category, description]);
             }
         }
-        if book.rows.len() != self.book.rows.len() {
-            self.save(book);
+        let added = book.rows.len() - self.book.rows.len();
+        if added > 0 && !self.save(book) {
+            claim.names.clear();
+            return 0;
         }
+        claim.names.retain(|name| {
+            !answered.contains(name)
+                && !self.book.rows.contains_key(name)
+                && !self.book.hidden.contains(name)
+        });
+        added
     }
 }
 pub fn connect(dir: Option<&Path>, addr: Option<SocketAddr>, profile: u32) {
@@ -168,14 +231,39 @@ pub fn connect(dir: Option<&Path>, addr: Option<SocketAddr>, profile: u32) {
     let mut st = STATE.lock().unwrap();
     *st = State::open(path, profile, st.epoch.wrapping_add(1));
 }
-pub fn request(keys: &[String]) -> Option<u64> {
-    if !keys.iter().any(|k| k.contains('/')) {
+pub fn request(keys: &[String], observed: Option<&(u64, Vec<String>)>) -> Option<Claim> {
+    if !keys.iter().any(|k| k.contains('/'))
+        && !observed.is_some_and(|(_, rows)| rows.iter().any(|k| k.contains('/')))
+    {
         return None;
     }
-    STATE.lock().unwrap().claim(keys, Instant::now())
+    let mut st = STATE.lock().unwrap();
+    let Some((epoch, rows)) = observed else {
+        return st.claim(keys, Instant::now());
+    };
+    if *epoch != st.epoch || !st.book.enabled {
+        return None;
+    }
+    // Cached translations and untranslatable headings are still part of the
+    // current help list. Preserve them as references, never as new display jobs.
+    let mut seen: BTreeSet<_> = keys.iter().map(|s| crate::online::visible_key(s)).collect();
+    let mut bytes = keys.iter().map(String::len).sum::<usize>();
+    let mut input = keys.to_vec();
+    for row in rows {
+        if seen.insert(std::borrow::Cow::Borrowed(row)) {
+            bytes += row.len();
+            if bytes > crate::contract::LLM_INPUT_BYTES {
+                break;
+            }
+            input.push(row.clone());
+        }
+    }
+    let mut claim = st.claim(&input, Instant::now())?;
+    claim.siblings = input.split_off(keys.len());
+    Some(claim)
 }
-pub fn record(epoch: u64, keys: &[String], entries: Vec<[String; 3]>) {
-    STATE.lock().unwrap().add(epoch, keys, entries);
+pub fn record(claim: &mut Claim, entries: Vec<[String; 3]>) -> usize {
+    STATE.lock().unwrap().add(claim, entries)
 }
 
 type Visit = extern "C" fn(*const c_char, *const c_char, *const c_char, u32);
@@ -230,6 +318,7 @@ unsafe extern "C" fn dictionary_read(
         | u32::from(st.error) << 2
         | u32::from(st.translating) << 3
         | u32::from(st.review.is_some()) << 4
+        | u32::from(!st.book.hidden.is_empty()) << 5
         | (st.book.engine as u32) << 8
         | u32::from(st.progress) << 16
 }
@@ -262,6 +351,9 @@ unsafe extern "C" fn dictionary_change(
     }
     if action == 6 {
         return st.apply_translation();
+    }
+    if matches!(action, 7 | 8) {
+        return st.reset_entries(action == 7);
     }
     let [key, c, d] = [name, cat, desc].map(|p| {
         unsafe { CStr::from_ptr(p) }
@@ -302,7 +394,7 @@ unsafe extern "C" fn dictionary_change(
 #[derive(Default)]
 pub struct Listener {
     scope: (u64, usize, usize),
-    pending: std::collections::VecDeque<(Instant, String)>,
+    pending: std::collections::VecDeque<String>,
     worker: Option<Service>,
     used: Option<Instant>,
 }
@@ -315,6 +407,7 @@ impl Listener {
         previous: &[crate::client::Row],
         page: Page,
         translating: bool,
+        chat: Option<&mut Service>,
     ) {
         let st = STATE.lock().unwrap();
         if !st.book.enabled {
@@ -352,27 +445,15 @@ impl Listener {
         if rows != previous {
             let from = crate::client::retained(previous, rows);
             for row in &rows[from..] {
-                if !row.body.contains(&b'/') {
-                    continue;
-                }
-                let Ok(doc) = Document::new(&row.body, page, &[]) else {
+                // Keep the title and all siblings. The shared queue decides
+                // whether the complete window contains any new commands.
+                let Some(text) = crate::online::chat_body(row, page) else {
                     continue;
                 };
-                if !doc.spans().any(|(kind, _)| kind == Kind::Command) {
-                    continue;
-                }
-                let text: String = doc
-                    .spans()
-                    .filter(|(k, _)| !matches!(k, Kind::Color(_) | Kind::Control))
-                    .map(|(_, s)| s)
-                    .collect();
-                if self.pending.len() >= 128 {
+                if self.pending.len() >= crate::client::KEEP {
                     self.pending.pop_front();
                 }
-                self.pending.push_back((
-                    now + Duration::from_millis(if shared.is_some() { 1200 } else { 120 }),
-                    text,
-                ));
+                self.pending.push_back(text);
             }
         }
         if let Some(worker) = &mut self.worker {
@@ -384,55 +465,46 @@ impl Listener {
                 self.worker = None;
             }
         }
-        while let Some((deadline, text)) = self.pending.front() {
-            if now < *deadline {
-                break;
+        if self.pending.is_empty() {
+            return;
+        }
+        if shared.is_some() {
+            if chat.is_some_and(|s| s.collecting_chat(epoch, self.pending.make_contiguous())) {
+                return;
             }
+            // In the normal case every new name was claimed by chat. Only
+            // bypassed or previously cached translations need a separate job.
             let st = STATE.lock().unwrap();
             let missing = st.epoch == epoch
-                && names(std::slice::from_ref(text))
+                && names(self.pending.make_contiguous())
                     .iter()
                     .any(|k| st.needed(k, now));
-            drop(st);
             if !missing {
-                self.pending.pop_front();
-                continue;
-            }
-            let pair = MODES[mode].0;
-            if self.worker.is_none() {
-                let Some(route) = crate::online::dictionary_route(engine, pair)
-                    .filter(|r| matches!(r.profile.id, 2..=10))
-                else {
-                    self.pending.clear();
-                    return;
-                };
-                self.worker = Service::network(root.into(), pair, route).map(|mut worker| {
-                    worker.remote = Some(engine);
-                    worker
-                });
-                self.used = Some(now);
-            }
-            let Some(worker) = &mut self.worker else {
                 self.pending.clear();
                 return;
-            };
-            if !worker.ready {
-                break;
             }
-            // A previous dictionary-only response may have omitted this entry.
-            // Recreate that private worker after its queue drains so its translation
-            // cache cannot suppress a later attempt.
-            if worker.cache.contains_key(text) {
-                if worker.busy() {
-                    break;
-                }
-                self.worker = None;
-                break;
-            }
-            worker.selected = 512;
-            worker.request(text);
+        }
+        if self.worker.is_none() {
+            let pair = MODES[mode].0;
+            self.worker = crate::online::dictionary_route(engine, pair)
+                .filter(|r| matches!(r.profile.id, 2..=10))
+                .and_then(|route| Service::network(root.into(), pair, route))
+                .map(|mut worker| {
+                    worker.remote = Some(engine);
+                    worker.selected = 512;
+                    worker
+                });
             self.used = Some(now);
-            self.pending.pop_front();
+        }
+        let Some(worker) = &mut self.worker else {
+            self.pending.clear();
+            return;
+        };
+        if worker.ready {
+            for text in self.pending.drain(..) {
+                worker.request(&text);
+            }
+            self.used = Some(now);
         }
     }
 }
@@ -448,6 +520,9 @@ pub(crate) fn preview(root: &Path, check: i32, render: impl FnOnce() -> i32) -> 
     };
     let en = check == 60;
     sample.book.enabled = check != 66;
+    if check == 70 {
+        sample.book.hidden.insert("/old".into());
+    }
     if check != 66 {
         for (i, ru, english, commands) in [
             (
@@ -515,13 +590,42 @@ mod tests {
         state.book.enabled = true;
         let now = Instant::now();
         let keys = ["/pay 12".to_string()];
-        assert_eq!(state.claim(&keys, now), Some(0));
-        assert_eq!(state.claim(&["Other: /pay".into()], now), None);
-        assert_eq!(state.claim(&["/pay /motor".into()], now), Some(0));
-        assert_eq!(state.claim(&keys, now + Duration::from_secs(91)), Some(0));
+        assert_eq!(state.claim(&keys, now).unwrap().names, ["/pay"]);
+        assert!(state.claim(&["Other: /pay".into()], now).is_none());
+        assert_eq!(
+            state.claim(&["/pay /motor".into()], now).unwrap().names,
+            ["/motor"]
+        );
+        assert_eq!(
+            state
+                .claim(&keys, now + Duration::from_secs(91))
+                .unwrap()
+                .names,
+            ["/pay"]
+        );
         assert!(!command("/pay 15"));
         assert!(command("/cmd(arg)"));
     }
+    #[test]
+    fn collection_distinguishes_compact_commands_from_slashes_in_headings() {
+        let keys = ["\x1e[Cars/Bikes]\x1f /lights /(open)(close)door /horn".to_owned()];
+        assert_eq!(
+            names(&keys),
+            BTreeSet::from(["/lights", "/(open)(close)door", "/horn"].map(String::from))
+        );
+        let mut st = State::default();
+        st.book.enabled = true;
+        let mut claim = st.claim(&keys, Instant::now()).unwrap();
+        st.add(
+            &mut claim,
+            vec![
+                ["/lights", "", ""].map(String::from),
+                ["/horn", "Cars", "This is too many words"].map(String::from),
+            ],
+        );
+        assert_eq!(claim.names, ["/(open)(close)door", "/horn"]);
+    }
+
     #[test]
     fn server_book_keeps_manual_edits_and_rejects_foreign_commands() {
         let root =
@@ -548,12 +652,17 @@ mod tests {
                 ["/fake", "Money", "Missing"].map(String::from),
             ]
         };
-        st.add(1, &keys, entries());
+        let claim = |epoch| Claim {
+            epoch,
+            names: names(&keys).into_iter().collect(),
+            siblings: Vec::new(),
+        };
+        st.add(&mut claim(1), entries());
         assert!(st.book.rows.is_empty());
         st.book.enabled = true;
-        st.add(2, &keys, entries());
+        st.add(&mut claim(2), entries());
         assert!(st.book.rows.is_empty());
-        st.add(1, &keys, entries());
+        st.add(&mut claim(1), entries());
         assert_eq!(st.book.rows.len(), 3);
         let mut book = st.book.clone();
         book.rows.get_mut("/pay").unwrap()[1] = "My edit".into();
@@ -563,10 +672,25 @@ mod tests {
         book.icons.insert("Unused".into(), 3);
         assert!(st.save(book));
         let mut loaded = State::open(Some(path(7777)), 2, 3);
-        loaded.add(3, &keys, entries());
+        loaded.add(&mut claim(3), entries());
         assert_eq!(loaded.book.rows["/pay"][1], "My edit");
         assert_eq!(loaded.book.icons, BTreeMap::from([("Money".into(), 1)]));
         assert!(!loaded.book.rows.contains_key("/motor"));
         assert!(State::open(Some(path(7778)), 3, 4).book.rows.is_empty());
+        loaded.book.engine = 2;
+        assert!(loaded.reset_entries(false));
+        assert!(loaded.book.hidden.is_empty());
+        assert_eq!(loaded.book.rows.len(), 2);
+        let mut stale = loaded.claim(&keys, Instant::now()).unwrap();
+        assert!(loaded.reset_entries(true));
+        assert_eq!(loaded.add(&mut stale, entries()), 0);
+        let mut fresh = State::open(Some(path(7777)), 4, 5);
+        assert!(fresh.book.enabled && fresh.book.engine == 2);
+        assert!(
+            fresh.book.rows.is_empty()
+                && fresh.book.icons.is_empty()
+                && fresh.book.hidden.is_empty()
+        );
+        assert_eq!(fresh.claim(&keys, Instant::now()).unwrap().names.len(), 3);
     }
 }

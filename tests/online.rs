@@ -459,7 +459,7 @@ fn llm_large_dialog_and_native_font_keep_independent_limits() {
         probe: false, catalog: false, fallback: None, cpu: false,
     };
     let job = |surface, items| Batch {
-        dictionary: false,
+        dictionary: vec![],
         command: None,
         id: 1, surface, items, fields: vec![], context: vec![],
     };
@@ -530,7 +530,7 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
         cpu: false,
     };
     let batch = Batch {
-        dictionary: false,
+        dictionary: vec![],
         command: None,
         id: 57, surface: 1, context: vec![],
         fields: vec![],
@@ -797,7 +797,7 @@ fn positional_batches_require_complete_arrays_and_validate_each_field() {
             profile: fixture(id), pair: "pt-en".into(), fallback: None,
             cpu: false, probe: false, catalog: false,
         };
-        let request = Batch { dictionary: false, command: None, id: 33, surface: 0, context: vec![], items: vec!["porta".into(),"rua".into()], fields: vec![] };
+        let request = Batch { dictionary: vec![], command: None, id: 33, surface: 0, context: vec![], items: vec!["porta".into(),"rua".into()], fields: vec![] };
         let result = batch::translate(&Client::new(addr), &route, request);
         let (_, payload) = received.join().unwrap();
         assert_eq!(payload[array_field(id).unwrap()], json!(["porta","rua"]));
@@ -818,7 +818,7 @@ fn single_field_context_is_identical_and_excluded_from_label_validation() {
             probe: false, catalog: false, cpu: false,
         };
         let batch = Batch {
-            dictionary: false,
+            dictionary: vec![],
             command: None,
             id: 1, surface: 2, items: vec!["Abrir".into()], fields: vec![Some(cell)],
             context: vec![Reference { field: Some(title), text: "Porta {E}".into(), prefix: None }],
@@ -872,7 +872,7 @@ fn chat_style_is_scoped_to_the_players_own_messages() {
     for surface in [1, 2, 64, 128] {
         let (addr, task) = server(200, chat(r#"{"translation":"like mine"}"#).to_string());
         let job = Batch {
-            dictionary: false, id: 8, surface, items: vec!["как у мя".into()],
+            dictionary: vec![], id: 8, surface, items: vec!["как у мя".into()],
             fields: vec![], context: vec![], command: None,
         };
         assert_eq!(batch::translate(&Client::new(addr), &route, job).replies[0].status, 2);
@@ -891,7 +891,7 @@ fn command_translation_gets_the_remaining_wire_budget() {
         fallback: None, cpu: false,
     };
     let job = Batch {
-        dictionary: false,
+        dictionary: vec![],
         id: 8, surface: 64, items: vec!["Hello".into()], fields: vec![], context: vec![],
         command: Some(CommandBudget { bytes: 125, page: 1252, compact: true }),
     };
@@ -923,49 +923,114 @@ fn rejected_output_budget_uses_provider_default_and_remembers_it() {
 
 #[test]
 fn command_dictionary_uses_the_translation_request() {
-    let (addr, received) = server(200, chat(r#"{"translations":[[0,"Transport: /llenar"]],"commands":[{"name":"/llenar","category":"Transport","description":"Refuel"}]}"#).to_string());
+    let response = chat(r#"{
+        "translations":[[0,"Transport help"],[1,"Cars: /llenar /motor /luces"]],
+        "category":"Transport",
+        "commands":{"/motor":"Start engine","/llenar":"Refuel",
+                    "/luces":["Other","Overwrite"],"/fake":["Spam","Extra"]}
+    }"#);
+    let (addr, received) = server(200, response.to_string());
     let route = Route { profile: fixture(2), pair: "es-en".into(), probe: false, catalog: false, fallback: None, cpu: false };
-    let job = Batch { id: 42, dictionary: true, command: None, surface: 1,
-        fields: vec![], context: vec![], items: vec!["Transporte: /llenar".into()] };
+    let job = Batch { id: 42, dictionary: vec!["/llenar".into(),"/motor".into()], command: None, surface: 1,
+        fields: vec![], context: vec![], items: vec!["Ayuda de transporte".into(),"Coches: /llenar /motor /luces".into()] };
     let result = batch::translate(&Client::new(addr), &route, job);
-    assert_eq!(result.replies[0].text, "Transport: /llenar");
+    assert_eq!(result.replies[1].text, "Cars: /llenar /motor /luces");
+    assert_eq!(result.commands.len(), 2);
     assert_eq!(result.commands[0], ["/llenar", "Transport", "Refuel"]);
+    assert_eq!(result.commands[1], ["/motor", "Transport", "Start engine"]);
     let (_, body) = received.join().unwrap();
-    assert_eq!(body["response_format"]["json_schema"]["schema"]["properties"]["commands"]["type"], "array");
+    let commands = &body["response_format"]["json_schema"]["schema"]["properties"]["commands"];
+    assert_eq!(commands["type"], "object");
+    assert_eq!(commands["required"], json!(["/llenar","/motor"]));
+    assert_eq!(commands["properties"].as_object().unwrap().len(), 2);
+    assert_eq!(model_input(&body)["context"]["dictionary"], commands["required"]);
+    assert_eq!(model_input(&body)["target"][0]["text"], "Ayuda de transporte");
+    assert_eq!(model_input(&body)["target"][1]["text"], "Coches: /llenar /motor /luces");
     assert!(body["messages"][0]["content"].as_str().unwrap().contains("without arguments"));
 }
 
 #[test]
 fn command_dictionary_only_batches_rows_without_requesting_translations() {
-    let response = chat(r#"{"commands":[
-        {"name":"/llenar","category":"Transport","description":"Refuel"},
-        {"name":"/motor","category":"Transport","description":"Start engine"}
-    ]}"#);
+    let response = chat(r#"{"category":"Transport","commands":{
+        "/llenar":"Refuel","/motor":"Start engine","/pay":["Money","Give money"],"/unknown":""
+    }}"#);
     let (addr, received) = server(200, response.to_string());
     let route = Route {
         profile: fixture(2), pair: "es-en".into(), probe: false, catalog: false,
         fallback: None, cpu: false,
     };
-    let items = vec!["Transporte: /llenar".to_string(), "/motor".to_string()];
+    let items = vec!["Transporte: /llenar".to_string(), "/motor".to_string(), "/pay /unknown".into()];
     let job = Batch {
-        id: 43, dictionary: true, command: None, surface: 512,
+        id: 43, dictionary: vec!["/llenar".into(),"/motor".into(),"/pay".into(),"/unknown".into()], command: None, surface: 512,
         fields: vec![], context: vec![], items: items.clone(),
     };
     let result = batch::translate(&Client::new(addr), &route, job);
-    assert_eq!(result.commands.len(), 2);
+    assert_eq!(result.commands.len(), 4);
     assert_eq!(result.commands[1], ["/motor", "Transport", "Start engine"]);
-    assert_eq!(result.replies.len(), 2);
+    assert_eq!(result.commands[2], ["/pay", "Money", "Give money"]);
+    assert_eq!(result.commands[3], ["/unknown", "", ""]);
+    assert_eq!(result.replies.len(), items.len());
     for (reply, original) in result.replies.iter().zip(&items) {
         assert_eq!(reply.status, 2);
         assert_eq!(&reply.text, original);
     }
     let (_, body) = received.join().unwrap();
     let schema = &body["response_format"]["json_schema"]["schema"];
-    assert_eq!(schema["required"], json!(["commands"]));
+    assert_eq!(schema["required"], json!(["category","commands"]));
     assert!(schema["properties"].get("translations").is_none());
     let input = model_input(&body);
     assert_eq!(input["target"][0]["text"], items[0]);
     assert_eq!(input["target"][1]["text"], items[1]);
     let prompt = body["messages"][0]["content"].as_str().unwrap();
     assert!(prompt.contains("without arguments") && !prompt.contains("translations"));
+}
+
+#[test]
+fn transport_help_shares_one_request_and_category_across_sections() {
+    let items = [
+        "[VEHÍCULOS] /registrar /(encender)(apagar)neon",
+        "[AERONAVES] /radar /trafico",
+        "[MOTOS/BICICLETAS] /atar /desatar",
+        "[DEPÓSITO] /pagardeposito",
+        "[________ AYUDA DE TRANSPORTE ________]",
+        "[VEHÍCULOS] /papeles /llaves /radio /llenar /lata /usar /aceite",
+        "[VEHÍCULOS] /localizar /cinturon /ver /asiento /bloqueo /motor /maletero /guantera",
+        "[VEHÍCULOS] /luces /capo /(panel)ventanilla /estacionar /(q)letrero /autopartes /metermoto",
+        "[VEHÍCULOS] /prestar /quitar /tirar /transferir /vender /reportar",
+    ];
+    let names: Vec<_> = items.iter().flat_map(|s| s.split_whitespace())
+        .filter(|s| s.starts_with('/')).map(str::to_owned).collect();
+    assert_eq!(names.len(), 35);
+    let actions: Value = names.iter().map(|name| (name.clone(), json!("Drive"))).collect();
+    let response = chat(&json!({
+        "translations": (0..items.len()).map(|i| json!([i, items[i]])).collect::<Vec<_>>(),
+        "category": "Transport", "commands": actions
+    }).to_string());
+    let (addr, received) = server(200, response.to_string());
+    let route = Route {
+        profile: fixture(2), pair: "es-en".into(), probe: false, catalog: false,
+        fallback: None, cpu: false,
+    };
+    let result = batch::translate(&Client::new(addr), &route, Batch {
+        id: 44, dictionary: names.clone(), command: None, surface: 1,
+        fields: vec![], context: vec![], items: items.map(str::to_owned).to_vec(),
+    });
+    let (_, body) = received.join().unwrap();
+    let input = model_input(&body);
+    assert_eq!(input["context"]["dictionary"], json!(names));
+    for (i, row) in items.iter().enumerate() {
+        assert_eq!(input["target"][i]["text"], *row);
+    }
+    let schema = &body["response_format"]["json_schema"]["schema"];
+    assert_eq!(schema["required"], json!(["translations", "category", "commands"]));
+    let commands = &schema["properties"]["commands"];
+    assert_eq!(commands["required"], json!(names));
+    assert_eq!(commands["properties"].as_object().unwrap().len(), 35);
+    assert_eq!(result.replies.len(), items.len());
+    assert!(result.replies.iter().all(|r| r.status == 2));
+    assert_eq!(result.commands.len(), 35);
+    for (entry, name) in result.commands.iter().zip(names) {
+        assert_eq!(entry[0], name);
+        assert_eq!(entry[1], "Transport");
+    }
 }

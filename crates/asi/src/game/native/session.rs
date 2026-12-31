@@ -361,9 +361,6 @@ pub(crate) fn session(
             };
             fresh_from = echoes.update(old, &rows, codec);
         }
-        if !demo {
-            listener.tick(&root, mode, &rows, &previous, codec, active && visible && effective & CHAT_TRANSLATION != 0);
-        }
         let mut items: Vec<Prepared> = Vec::new();
         crate::scheduler::Cycle {
             page: codec,
@@ -407,6 +404,10 @@ pub(crate) fn session(
                     .collect();
             }
         });
+        if !demo {
+            listener.tick(&root, mode, &rows, &previous, codec,
+                active && visible && effective & CHAT_TRANSLATION != 0, service.as_deref_mut());
+        }
         if refresh {
             publish_chat(profile, state, demo, &items);
             previous = rows;

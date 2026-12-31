@@ -47,7 +47,9 @@ pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[Stri
     }
 }
 
-pub(super) fn configure_dictionary(body: &mut Value, p: &Profile, pair: &str, mode: DictionaryMode) {
+pub(super) fn configure_dictionary(
+    body: &mut Value, p: &Profile, pair: &str, mode: DictionaryMode, requested: &[String],
+) {
     let standalone = mode == DictionaryMode::Standalone;
     let prompt = &mut body["messages"][0]["content"];
     let (_, to) = pair.split_once('-').unwrap();
@@ -56,27 +58,37 @@ pub(super) fn configure_dictionary(body: &mut Value, p: &Profile, pair: &str, mo
     } else {
         prompt.as_str().unwrap_or_default().to_owned()
     };
-    *prompt = json!(format!("{prefix}\nInclude commands: [{{name,category,description}}] for each distinct slash command in target only. Copy /name without arguments. In {to}, use a short category from the heading and a 1-4 word action. Skip unclear commands."));
+    *prompt = json!(format!("{prefix}\nRead the entire help list, even if its title appears mid-batch. In {to}, return one broad \"category\" for the main topic including all subheadings. Return \"commands\" mapping EVERY exact name in context.dictionary without arguments to a 1–4 word action string, including all commands on each line. Use \"\" if unclear. Only for a separate, unrelated topic use [other category,action] instead."));
     if p.format != 0 {
         return;
     }
     let schema = &mut body["response_format"]["json_schema"]["schema"];
     if standalone {
-        schema["required"] = json!(["commands"]);
+        schema["required"] = json!(["category","commands"]);
         schema["properties"] = json!({});
     } else {
-        schema["required"] = json!(["translations","commands"]);
+        schema["required"] = json!(["translations","category","commands"]);
     }
-    schema["properties"]["commands"] = json!({"type":"array","items":{
-        "type":"object","additionalProperties":false,
-        "required":["name","category","description"],
-        "properties":{"name":{"type":"string"},"category":{"type":"string"},"description":{"type":"string"}}
-    }});
+    // A row ID does not identify a command. A single help row can contain many.
+    schema["properties"]["category"] = json!({"type":"string"});
+    schema["$defs"]["action"] = json!({"anyOf":[
+        {"type":"string"},
+        {"type":"array","minItems":2,"maxItems":2,"items":{"type":"string"}}
+    ]});
+    let mut properties = serde_json::Map::new();
+    for name in requested {
+        properties.insert(name.clone(), json!({"$ref":"#/$defs/action"}));
+    }
+    schema["properties"]["commands"] = json!({
+        "type":"object","additionalProperties":false,"required":requested,"properties":properties
+    });
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entries {
+    #[serde(default, rename = "category")]
+    _category: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "commands")]
     _commands: Option<serde::de::IgnoredAny>,
     translations: Vec<Row>,
@@ -194,13 +206,12 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
     let Batch { dictionary, id, items, fields, surface, context, command } = batch;
     let p = &route.profile;
     let pair = &route.pair;
-    let mode = match (dictionary && (2..=10).contains(&p.id), surface) {
+    let mode = match (!dictionary.is_empty() && (2..=10).contains(&p.id), surface) {
         (true, 512) => DictionaryMode::Standalone,
         (true, 1 | 2) => DictionaryMode::Combined,
         _ => DictionaryMode::Off,
     };
-    let dictionary = mode != DictionaryMode::Off;
-    let single = !dictionary && items.len() == 1 && !items[0].starts_with('\x1e');
+    let single = mode == DictionaryMode::Off && items.len() == 1 && !items[0].starts_with('\x1e');
     let llm = (2..=10).contains(&p.id);
     if llm && items.iter().map(String::len).sum::<usize>() > LLM_INPUT_BYTES {
         return BatchResult {
@@ -213,6 +224,7 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
     let prompt = Prompt {
         input: None,
         dictionary: mode,
+        requested: &dictionary,
         outgoing: matches!(surface, 64 | 128),
         budget: budget.map(|c| c.bytes),
     };
@@ -232,7 +244,7 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
         };
         let field = single.then(|| fields.first()).flatten();
         let mut metadata = json!({"surface":source, "references":context, "field":field});
-        if dictionary { metadata["dictionary"] = json!(true); }
+        if mode != DictionaryMode::Off { metadata["dictionary"] = json!(&dictionary); }
         if let Some(limit) = budget {
             metadata["output_budget"] = json!({
                 "bytes": limit.bytes,
@@ -304,15 +316,21 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
         }
     }
     let mut commands = Vec::new();
-    if dictionary && report.status == 2 && let Ok(v) = serde_json::from_str::<Value>(&report.text)
-        && let Some(entries) = v["commands"].as_array()
+    if mode != DictionaryMode::Off && report.status == 2 && let Ok(v) = serde_json::from_str::<Value>(&report.text)
+        && let Some(entries) = v["commands"].as_object()
     {
-        for entry in entries.iter().take(128) {
-            if let (Some(name), Some(category), Some(description)) =
-                (entry["name"].as_str(), entry["category"].as_str(), entry["description"].as_str())
-            {
-                commands.push([name.into(), category.into(), description.into()]);
-            }
+        let topic = v["category"].as_str();
+        for name in dictionary {
+            let (category, action) = match (entries.get(&name), topic) {
+                (Some(Value::String(s)), _) if s.is_empty() => ("", ""),
+                (Some(Value::String(s)), Some(category)) => (category, s.as_str()),
+                (Some(Value::Array(pair)), _) => match pair.as_slice() {
+                    [Value::String(c), Value::String(s)] => (c.as_str(), s.as_str()),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            commands.push([name, category.to_owned(), action.to_owned()]);
         }
     }
     BatchResult { id, replies, commands }

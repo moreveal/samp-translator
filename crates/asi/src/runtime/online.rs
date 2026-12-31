@@ -848,10 +848,24 @@ thread_local! {
 
 pub(crate) const CHAT_LIMIT: usize = 6;
 
+pub(crate) fn chat_body(row: &crate::client::Row, page: samp_text::Page) -> Option<String> {
+    use samp_text::{Document, Kind};
+    let doc = Document::new(&row.body, page, &[]).ok()?;
+    let mut plain = String::new();
+    for (kind, span) in doc.spans() {
+        match kind {
+            Kind::Color(_) => {}
+            Kind::Control | Kind::Tab | Kind::Newline => plain.push(' '),
+            _ => plain.push_str(span),
+        }
+    }
+    let text = plain.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 // Read original chat bodies before the display pass. Editor submissions and
 // translated display runs are not history sources.
 pub(crate) fn update_chat_history(rows: &[crate::client::Row], page: samp_text::Page) {
-    use samp_text::{Document, Kind};
     CHAT_HISTORY.with_borrow_mut(|chat| {
         chat.clear();
         if rows.is_empty() || !PATH_CONTEXT.with_borrow(|path| {
@@ -862,40 +876,31 @@ pub(crate) fn update_chat_history(rows: &[crate::client::Row], page: samp_text::
             return;
         }
         for row in rows.iter().rev().take(crate::client::KEEP) {
-            let Ok(doc) = Document::new(&row.body, page, &[]) else { continue };
-            let mut plain = String::new();
-            for (kind, span) in doc.spans() {
-                match kind {
-                    Kind::Color(_) => {}
-                    Kind::Control | Kind::Tab | Kind::Newline => plain.push(' '),
-                    _ => plain.push_str(span),
-                }
-            }
-            let text = plain.trim();
-            if text.is_empty() {
-                continue;
-            }
+            let Some(text) = chat_body(row, page) else { continue };
             // Native entries include a trailing colon. The SDK observer sees
             // the prefix before CChat adds it. Never extract one from the body.
             let prefix = page.decode(&row.prefix).ok().and_then(|raw| {
                 let name = raw.trim().trim_end_matches(':').trim_end();
                 (!name.is_empty() && !name.chars().any(char::is_control)).then(|| name.to_owned())
             });
-            chat.push(Reference { text: text.to_owned(), prefix, field: None });
+            chat.push(Reference { text, prefix, field: None });
         }
     });
+}
+
+pub(crate) fn visible_key(key: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    match key.strip_prefix(crate::alignment::ALIGNED) {
+        Some(runs) => Cow::Owned(runs.replace('\x1f', "")),
+        None => Cow::Borrowed(key),
+    }
 }
 
 pub(crate) fn chat_context(targets: &[String]) -> Vec<Reference> {
     CHAT_HISTORY.with_borrow(|chat| {
         // Compare the visible text of styled and plain targets alike.
-        let pending: std::collections::HashSet<_> = targets.iter().map(|key| {
-            use std::borrow::Cow;
-            match key.strip_prefix(crate::alignment::ALIGNED) {
-                Some(runs) => Cow::Owned(runs.replace('\x1f', "")),
-                None => Cow::Borrowed(key.as_str()),
-            }
-        }).collect();
+        let pending: std::collections::HashSet<_> =
+            targets.iter().map(|key| visible_key(key)).collect();
         let mut result: Vec<_> = chat.iter()
             .filter(|row| !pending.contains(row.text.as_str()))
             .take(CHAT_LIMIT)

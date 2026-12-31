@@ -1,6 +1,7 @@
 //! Bounded online work per connection. Only the session thread touches the queue.
 use super::*;
 use crate::contract::{Batch, BatchResult, PARALLEL, Reference, Route};
+use crate::dictionary::Claim;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -43,23 +44,32 @@ enum Attempt {
 }
 
 struct Sent {
-    dictionary: Option<u64>,
+    dictionary: Option<Claim>,
+    dictionary_only: bool,
     keys: Vec<String>,
     attempt: Attempt,
     started: Instant,
     obsolete: bool,
 }
 
+struct RetryBatch {
+    parent: u64,
+    keys: Vec<String>,
+    dictionary: Option<Claim>,
+    dictionary_only: bool,
+}
+
 pub(super) struct Queue {
     waiting: VecDeque<(String, bool)>,
     arrivals: VecDeque<Instant>,
     chat_deadline: Option<Instant>,
+    observed: Option<(u64, Vec<String>)>,
     command: Option<crate::contract::CommandBudget>,
     fields: HashMap<String, crate::contract::Field>,
     surface: u16,
     references: VecDeque<(Option<crate::contract::Field>, String)>,
     reserve_foreground: bool,
-    retries: VecDeque<(u64, Vec<String>)>,
+    retries: VecDeque<RetryBatch>,
     sent: HashMap<u64, Sent>,
     limit: Arc<Mutex<Limit>>,
     pub(super) log: Option<PathBuf>,
@@ -75,6 +85,10 @@ impl Drop for Queue {
 }
 
 impl Queue {
+    fn is_chat(&self) -> bool {
+        matches!(self.surface, 1 | 512)
+    }
+
     pub(super) fn is_llm(&self) -> bool {
         matches!(self.provider, 2..=10)
     }
@@ -91,6 +105,7 @@ impl Queue {
             waiting: Default::default(),
             arrivals: Default::default(),
             chat_deadline: None,
+            observed: None,
             command: None,
             fields: Default::default(),
             surface: 0,
@@ -110,6 +125,7 @@ impl Queue {
         self.waiting.clear();
         self.arrivals.clear();
         self.chat_deadline = None;
+        self.observed = None;
         self.fields.clear();
         self.references.clear();
         self.retries.clear();
@@ -124,7 +140,7 @@ impl Queue {
 
     pub(super) fn contains(&self, key: &str) -> bool {
         self.waiting.iter().any(|(s, _)| s == key)
-            || self.retries.iter().flat_map(|(_, keys)| keys).any(|s| s == key)
+            || self.retries.iter().flat_map(|retry| &retry.keys).any(|s| s == key)
             || self
                 .sent
                 .values()
@@ -188,6 +204,8 @@ impl Queue {
                 _ => vec![],
             };
         }
+        // A separate dictionary connection gets the current burst only, never
+        // additional history or player prefixes from another connection.
         if self.surface == 1 {
             return crate::online::chat_context(keys);
         }
@@ -231,18 +249,31 @@ impl Queue {
             return false;
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let dictionary = if self.is_llm() && matches!(self.surface, 1 | 2 | 512) && attempt == Attempt::Incoming {
-            crate::dictionary::request(&keys)
+        let retry = self.retries.front().filter(|_| attempt == Attempt::Retry);
+        let missing = retry.and_then(|r| r.dictionary.as_ref());
+        let dictionary = if let Some(claim) = missing {
+            claim.pending()
+        } else if self.is_llm() && (self.is_chat() || self.surface == 2) && attempt == Attempt::Incoming {
+            crate::dictionary::request(&keys, self.observed.as_ref())
         } else { None };
-        if self.surface == 512 && dictionary.is_none() {
+        let dictionary_only = self.surface == 512 || retry.is_some_and(|r| r.dictionary_only);
+        if dictionary_only && dictionary.is_none() {
             return true;
         }
+        let mut context = self.context(&keys, attempt);
+        if let Some(claim) = &dictionary {
+            for text in &claim.siblings {
+                if !context.iter().any(|r| r.text == *text) {
+                    context.push(Reference { text: text.clone(), ..Default::default() });
+                }
+            }
+        }
         let batch = Batch {
-            dictionary: dictionary.is_some(),
+            dictionary: dictionary.as_ref().map(|c| c.names.clone()).unwrap_or_default(),
             command: self.command.filter(|_| attempt == Attempt::Draft && self.surface == 64),
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            surface: self.surface,
-            context: self.context(&keys, attempt),
+            surface: if dictionary_only { 512 } else { self.surface },
+            context,
             fields: if self.fields.is_empty() {
                 vec![]
             } else {
@@ -250,21 +281,17 @@ impl Queue {
             },
             items: keys,
         };
-        let Ok(line) = serde_json::to_string(&batch) else {
-            return false;
-        };
-        if tx.try_send((line, false, false)).is_err() {
+        if !serde_json::to_string(&batch).is_ok_and(|line| tx.try_send((line, false, false)).is_ok()) {
+            if attempt == Attempt::Incoming && let Some(claim) = &dictionary {
+                claim.release();
+            }
             return false;
         }
         limit.active += 1;
         drop(limit);
-        let parent = if attempt == Attempt::Retry {
-            self.retries.front().map_or(0, |(id, _)| *id)
-        } else {
-            0
-        };
+        let parent = retry.map_or(0, |r| r.parent);
         self.record(batch.id, format_args!(
-            "sent surface={} rows={} retry_of={parent}", batch.surface, batch.items.len()
+            "sent surface={} rows={} retry_of={parent} commands={}", batch.surface, batch.items.len(), batch.dictionary.len()
         ));
         // Only split dialogs need references from an earlier request.
         if self.surface == 2 && attempt == Attempt::Incoming && self.is_llm() {
@@ -288,6 +315,7 @@ impl Queue {
             batch.id,
             Sent {
                 dictionary,
+                dictionary_only,
                 keys: batch.items,
                 attempt,
                 started: Instant::now(),
@@ -318,9 +346,9 @@ impl Queue {
         // Keep capacity for fresh chat when a malformed batch needs several
         // independent retries. Reuse the same connection budget as first attempts.
         if !self.waiting.front().is_some_and(|v| v.1)
-            && let Some((_, keys)) = self.retries.front()
+            && let Some(retry) = self.retries.front()
             && (self.waiting.is_empty() || !self.sent.values().any(|s| s.attempt == Attempt::Retry))
-            && self.send(keys.clone(), tx, Attempt::Retry)
+            && self.send(retry.keys.clone(), tx, Attempt::Retry)
         {
             self.retries.pop_front();
         }
@@ -343,6 +371,7 @@ impl Queue {
                 break;
             }
             self.waiting.drain(..count);
+            self.observed = None;
             self.chat_deadline = None;
         }
     }
@@ -377,6 +406,28 @@ impl Queue {
 }
 
 impl Service {
+    // Let the real chat queue claim the names before a cache hit or a skipped
+    // translation falls back to dictionary-only collection.
+    pub(crate) fn collecting_chat(&mut self, epoch: u64, rows: &[String]) -> bool {
+        let worker = match self.paths.get_mut(&1) {
+            Some(path) => path.as_mut(),
+            None => self,
+        };
+        if !worker.ready {
+            return true;
+        }
+        let Some(q) = worker.llm.as_mut().filter(|q| q.surface == 1 && q.is_llm()) else {
+            return false;
+        };
+        if q.waiting.is_empty() {
+            return false;
+        }
+        if !q.observed.as_ref().is_some_and(|(e, batch)| *e == epoch && batch == rows) {
+            q.observed = Some((epoch, rows.to_vec()));
+        }
+        true
+    }
+
     // The same text can have a different budget after a command or page change.
     // Invalidate only the outgoing LLM path, including any late replies.
     pub(crate) fn command_budget(&mut self, budget: Option<crate::contract::CommandBudget>) -> bool {
@@ -394,6 +445,7 @@ impl Service {
             queue.references.clear();
             queue.surface = self.selected;
             queue.arrivals.clear();
+            queue.observed = None;
             queue.chat_deadline = None;
         }
         if queue.contains(key) {
@@ -415,11 +467,11 @@ impl Service {
             } else {
                 queue.send(vec![key.to_owned()], &self.tx, Attempt::Draft);
             }
-        } else if queue.waiting.len() + queue.retries.iter().map(|(_, keys)| keys.len()).sum::<usize>()
+        } else if queue.waiting.len() + queue.retries.iter().map(|r| r.keys.len()).sum::<usize>()
             < ANSWER_COUNT
         {
             self.admitted = self.admitted.wrapping_add(1);
-            if self.selected == 1 && queue.is_llm() {
+            if queue.is_chat() && queue.is_llm() {
                 queue.chat_arrival(Instant::now());
             }
             queue.reserve_foreground = self.selected != 0;
@@ -467,8 +519,38 @@ impl Service {
             if job.keys.len() != batch.replies.len() {
                 return false;
             }
-            if let Some(epoch) = job.dictionary {
-                crate::dictionary::record(epoch, &job.keys, batch.commands);
+            let mut retry_dictionary = None;
+            if let Some(mut claim) = job.dictionary {
+                let expected = claim.names.len();
+                let returned = batch.commands.len();
+                let added = crate::dictionary::record(&mut claim, batch.commands);
+                let missing = claim.names.len();
+                let retry = missing > 0 && job.attempt == Attempt::Incoming && batch.replies.iter()
+                    .any(|r| matches!(r.status, 2 | 9 | 11 | 12 | 13));
+                queue.record(batch.id, format_args!(
+                    "dictionary requested={expected} returned={returned} added={added} missing={missing} retry={retry}"
+                ));
+                if retry && !job.dictionary_only && batch.replies.iter().all(|r| matches!(r.status, 9 | 11 | 13)) {
+                    // A connection failure already retries the entire translation.
+                    // Keep both tasks together, including after rate limiting.
+                    retry_dictionary = Some(claim);
+                } else if retry {
+                    // Retain every original heading and sibling. Retry only
+                    // missing names, without translating or publishing rows again.
+                    queue.retries.push_back(RetryBatch {
+                        parent: batch.id, keys: job.keys.clone(), dictionary: Some(claim), dictionary_only: true,
+                    });
+                }
+                if job.dictionary_only {
+                    for report in batch.replies {
+                        if report.status != 2 {
+                            queue.pause(report.status, report.retry);
+                        }
+                        crate::online::observe(self.remote.unwrap(), &report);
+                    }
+                    queue.record(batch.id, format_args!("dictionary done elapsed_ms={}",job.started.elapsed().as_millis()));
+                    continue;
+                }
             }
             let mut transient = Vec::new();
             let mut accepted = 0;
@@ -505,7 +587,9 @@ impl Service {
                         // Retry malformed, missing or rejected translations in isolation.
                         (Attempt::Incoming, 12) => {
                             retry_rows += 1;
-                            queue.retries.push_back((batch.id, vec![key]));
+                            queue.retries.push_back(RetryBatch {
+                                parent: batch.id, keys: vec![key], dictionary: None, dictionary_only: false,
+                            });
                         }
                         // Do not multiply request volume after a provider outage or 429.
                         (Attempt::Incoming, 9 | 11 | 13) => transient.push(key),
@@ -524,7 +608,9 @@ impl Service {
                 queue.record(batch.id, format_args!("failure reason={reason} status={status} rows={rows}"));
             }
             if !transient.is_empty() {
-                queue.retries.push_back((batch.id, transient));
+                queue.retries.push_back(RetryBatch {
+                    parent: batch.id, keys: transient, dictionary: retry_dictionary, dictionary_only: false,
+                });
             }
         }
         let queue = self.llm.as_mut().unwrap();
@@ -634,6 +720,131 @@ mod tests {
         assert!(chat.llm.as_ref().unwrap().chat_deadline.is_some());
         chat.reset_decoder();
         assert!(chat.llm.as_ref().unwrap().chat_deadline.is_none());
+    }
+
+    #[test]
+    fn dictionary_uses_the_chat_window_and_retries_only_missing_names() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap_or_else(|| "target".into()))
+            .join(format!("book-window-{}", std::process::id()));
+        for (surface, cached) in [(1, false), (1, true), (512, false)] {
+            crate::dictionary::preview(&root, 70, || {
+                let (mut chat, requests, replies) = super::super::tests::ready_llm(surface);
+                let mut names = Vec::new();
+                let mut rows = Vec::new();
+                for n in [2,2,2,1,0,7,8,7,6] {
+                    if n == 0 {
+                        rows.push("[ Vehicle help ]".to_owned());
+                        continue;
+                    }
+                    let mut line = "[Cars/Bikes]".to_owned();
+                    for _ in 0..n {
+                        let name = format!("/drive{:02}", names.len());
+                        line.push(' ');
+                        line.push_str(&name);
+                        names.push(name);
+                    }
+                    rows.push(line);
+                }
+                rows[0].push_str(" /pay /old /drive00");
+                if cached {
+                    for row in &rows[4..=5] {
+                        chat.cache.insert(row.clone(), "Already translated".into());
+                    }
+                }
+                chat.request(&rows[0]);
+                let queue = chat.llm.as_mut().unwrap();
+                assert!(queue.chat_deadline.is_some());
+                queue.chat_deadline = Some(Instant::now() + Duration::from_secs(30));
+                for line in &rows[1..] {
+                    chat.request(line);
+                    assert!(chat.poll());
+                    assert!(requests.try_recv().is_err());
+                }
+                if surface == 1 {
+                    assert!(chat.collecting_chat(0, &rows));
+                }
+                chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+                assert!(chat.poll());
+                let next = || -> Batch { serde_json::from_str(&requests.try_recv().unwrap().0).unwrap() };
+                let first = next();
+                if cached {
+                    assert_eq!(first.items, [&rows[..4], &rows[6..]].concat());
+                    assert!(rows[4..=5].iter().all(|row| first.context.iter().any(|r| r.text == *row)));
+                } else {
+                    assert_eq!(first.items, rows);
+                }
+                assert_eq!(first.dictionary, names);
+                assert!(crate::dictionary::request(&rows, None).is_none());
+                let answer = |batch: &Batch, names: &[String]| {
+                    let mut out: BatchResult = serde_json::from_str(&result(batch,"Translated",2)).unwrap();
+                    out.commands = names.iter().map(|name|
+                        [name.clone(),"Transport".into(),"Drive".into()]).collect();
+                    replies.send(serde_json::to_string(&out).unwrap()).unwrap();
+                };
+                answer(&first, &names[..8]);
+                assert!(chat.poll());
+                let retry = next();
+                assert_eq!(retry.surface, 512);
+                assert_eq!(retry.items, first.items);
+                assert!(rows.iter().all(|row| retry.items.contains(row) ||
+                    retry.context.iter().any(|r| r.text == *row)));
+                assert_eq!(retry.dictionary, names[8..]);
+                let before = chat.revision;
+                answer(&retry, &names[8..]);
+                assert!(chat.poll());
+                assert_eq!(chat.revision, before);
+                assert!(requests.try_recv().is_err());
+                assert_eq!(chat.cache.contains_key(&rows[0]), surface == 1);
+                let file = std::fs::read(root.join("fixture-commands.json")).unwrap();
+                let saved: serde_json::Value = serde_json::from_slice(&file).unwrap();
+                assert_eq!(saved["rows"].as_object().unwrap().len(), 8 + 35);
+                assert_eq!(saved["rows"]["/drive34"][0], "Transport");
+                assert!(saved["rows"].get("/old").is_none());
+                if surface == 512 {
+                    for row in &rows {
+                        chat.request(row);
+                    }
+                    chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+                    assert!(chat.poll());
+                    assert!(requests.try_recv().is_err());
+                    assert!(!chat.busy());
+                }
+                1
+            });
+        }
+    }
+
+    #[test]
+    fn dictionary_stays_in_the_chat_retry_after_a_provider_outage() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap_or_else(|| "target".into()))
+            .join(format!("book-retry-{}", std::process::id()));
+        crate::dictionary::preview(&root, 70, || {
+            let (mut chat, requests, replies) = super::super::tests::ready_llm(1);
+            chat.request("[Vehicle help]");
+            chat.request("/fuel /trunk");
+            let next = || -> Batch { serde_json::from_str(&requests.try_recv().unwrap().0).unwrap() };
+            chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+            assert!(chat.poll());
+            let first = next();
+            assert_eq!(first.dictionary, ["/fuel", "/trunk"]);
+            replies.send(result(&first, "", 11)).unwrap();
+            assert!(chat.poll());
+            assert!(requests.try_recv().is_err());
+            let queue = chat.llm.as_mut().unwrap();
+            assert_eq!(queue.retries.len(), 1);
+            queue.paused = None;
+            assert!(chat.poll());
+            let retry = next();
+            assert_eq!(retry.surface, 1);
+            assert_eq!(retry.items, first.items);
+            assert_eq!(retry.dictionary, first.dictionary);
+            replies.send(result(&retry, "", 11)).unwrap();
+            assert!(chat.poll());
+            assert!(!chat.busy());
+            1
+        });
     }
 
     #[test]

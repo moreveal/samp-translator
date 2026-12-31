@@ -233,8 +233,16 @@ fn command_len(s: &str) -> Option<usize> {
             if name > 0 {
                 return Some(3 + name + n);
             }
-            let suffix = identifier(tail);
-            return (suffix > 0).then_some(3 + n + suffix);
+            // Some help lists print several alternatives before a common suffix.
+            // Preserve the authored notation without expanding possible commands.
+            let mut rest = tail;
+            while let Some(group) = rest.strip_prefix('(') {
+                let len = identifier(group);
+                if len == 0 { return None; }
+                rest = group[len..].strip_prefix(')')?;
+            }
+            let suffix = identifier(rest);
+            return (suffix > 0).then_some(s.len() - rest.len() + suffix);
         }
     }
     (name > 0).then_some(1 + name)
@@ -252,7 +260,7 @@ fn token(s: &str, boundary: bool, names: &[&str]) -> Option<(Kind, usize)> {
         {
             return Some((Kind::Color(u32::from_str_radix(&s[1..7], 16).unwrap()), 8));
         }
-        '/' | '(' => {
+        '/' | '(' if boundary => {
             if let Some(n) = command_len(s) {
                 return Some((Kind::Command, n));
             }
