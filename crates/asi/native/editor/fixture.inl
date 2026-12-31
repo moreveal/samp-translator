@@ -263,6 +263,17 @@ extern "C" int st_check_editor() {
         dialog[44] = 1;
         if (selectField(256, dialog, owner).edit || !selectField(512, dialog, owner).dialog)
             return -__LINE__;
+        // A visible dialog must not divert a confirmed chat submission.
+        dialog[44] = 3;
+        if (submitField(768, owner, false, dialog, owner).edit) return -__LINE__;
+        void *separate = dialog;
+        memcpy(dialog + 36, &separate, sizeof(separate));
+        const auto chat = submitField(768, owner, false, dialog, owner);
+        memcpy(dialog + 36, &box, sizeof(box));
+        dialog[44] = 1;
+        if (chat.owner != owner || chat.dialog || chat.edit != box ||
+            submitField(512, owner, false, dialog, owner).edit)
+            return -__LINE__;
         if (selectField(0, nullptr, owner).edit)
             return -__LINE__;
         phase = 1;
@@ -308,7 +319,10 @@ extern "C" int st_check_editor() {
     draft.state = DraftState::Waiting;
     draft.enterUntil = GetTickCount64() + 1800;
     submitOriginal(field, *f, value);
-    if (calls != 3 || captured != value || draft.enterUntil || submitting)
+    if (calls != 2 || draft.enterUntil || submitting)
+        return -__LINE__;
+    submitOriginal(field, *f, field.value());
+    if (calls != 3 || captured != field.value() || draft.enterUntil || submitting)
         return -__LINE__;
     // A ready English-to-Russian draft must reach the native reader as CP1251.
     Frame russian = *f;
@@ -396,6 +410,63 @@ extern "C" int st_check_editor() {
         return -__LINE__;
     if (!routeEnter(russian, field, false) || calls != 11 || captured != "/Xcmd   152 Привет")
         return -__LINE__;
+    // A bypass and an arrow edit still need the server code page, even
+    // when the system ANSI page is different. No network calls are made.
+    Frame spanish = russian;
+    spanish.page = 1;
+    const auto previousProcess = process;
+    process = reinterpret_cast<Process>(captureSubmit);
+    const int beforeEncoding = calls;
+    if (!field.set("/b ¿Cómo estás?") || !routeEnter(spanish, field, true) ||
+        captured != "/b \xbf" "C\xf3mo est\xe1s?" || calls != beforeEncoding + 1)
+        return -__LINE__;
+    draft.field = field;
+    draft.mode = spanish.mode;
+    draft.page = spanish.page;
+    draft.source = "/b Hello";
+    draft.translated = "/b Hola";
+    draft.body = 3;
+    beginEdit();
+    if (editingField(spanish, field, "") || editingField(spanish, field, "Hello") ||
+        editingField(spanish, field, "/me Hola") || !editingField(spanish, field, "/b Mañana"))
+        return -__LINE__;
+    if (!field.set("/b Mañana") || !routeEnter(spanish, field, false) ||
+        captured != "/b Ma\xf1" "ana" || calls != beforeEncoding + 2)
+        return -__LINE__;
+    for (auto sample : {"Привет", "/b Привет"}) {
+        if (!field.set(sample) || !routeEnter(spanish, field, true) || draft.error != -4 ||
+            calls != beforeEncoding + 2 || field.value() != sample ||
+            !routeEnter(spanish, field, false) || draft.state != DraftState::Waiting ||
+            calls != beforeEncoding + 2)
+            return -__LINE__;
+        clear();
+    }
+    if (!field.set("/me Привет")) return -__LINE__;
+    draft.field = field;
+    draft.page = spanish.page;
+    draft.mode = spanish.mode;
+    draft.source = "/b Hello";
+    draft.body = 3;
+    beginEdit();
+    if (!routeEnter(spanish, field, false) || draft.state != DraftState::Waiting ||
+        !draft.enterUntil || calls != beforeEncoding + 2)
+        return -__LINE__;
+    draft.editWhenReady = true;
+    room::edit = "pending";
+    UINT lost = WM_KILLFOCUS;
+    LPARAM data = 0;
+    consumeChatMessage(nullptr, lost, 0, data);
+    if (draft.enterUntil || draft.editWhenReady || !room::edit.empty()) return -__LINE__;
+    clear();
+    draft.field = field;
+    draft.source = "Old message";
+    draft.translated = "Mensaje";
+    draft.state = DraftState::Ready;
+    submit(field, spanish, draft.source);
+    if (calls != beforeEncoding + 2) return -__LINE__;
+    clear();
+    calls = beforeEncoding;
+    process = previousProcess;
     rpcOriginal = previousRpc;
     if (!field.set(english)) return -__LINE__;
     fixtureSet = nullptr;

@@ -133,6 +133,17 @@ Field selectField(unsigned flags, void *d, void *input) {
         return {input, get<void *>(input, 8)};
     return {};
 }
+// A native chat submit identifies its own owner even when a dialog also
+// owns the keyboard. Never inspect a dialog field from the chat callback.
+Field submitField(unsigned flags, void *owner, bool dialog, void *panel, void *input) {
+    if (!dialog && owner && owner == input) {
+        auto chat = selectField(flags, nullptr, input);
+        if (get<int>(panel, 40) && chat.edit == get<void *>(panel, 36))
+            return {};
+        return chat;
+    }
+    return selectField(flags, panel, input);
+}
 Field active(unsigned flags) {
     return selectField(flags, get<void *>(inputBase, api.dialog), get<void *>(inputBase, api.input));
 }
@@ -205,6 +216,15 @@ const char *__fastcall getText(void *edit, void *) {
     return readText(edit);
 }
 #include "outgoing_rpc.inl"
+// Keep direct editing only inside the same command body.
+bool editingField(const Frame &f, const Field &field, const std::string &value) {
+    if (draft.state != DraftState::UseField || !(draft.field == field) ||
+        draft.epoch != translation_epoch() || draft.mode != f.mode || draft.page != f.page)
+        return false;
+    const auto body = draftBody(value, field.dialog);
+    return body != std::string::npos && body == draft.body &&
+           value.compare(0, body, draft.source, 0, body) == 0;
+}
 void request(const Field &field, const Frame &f, const std::string &value, bool enter, bool edit = false) {
     cancelPendingReply();
     const auto body = draftBody(value, field.dialog);
@@ -216,6 +236,8 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
     if (draft.epoch != translation_epoch() || !(draft.field == field) || draft.page != f.page || draft.mode != f.mode) {
         clear();
     }
+    if (draft.state == DraftState::UseField && !editingField(f, field, value))
+        clear();
     if (draft.state != DraftState::UseField && (draft.source != value || draft.state == DraftState::Idle)) {
         std::string keep;
         if (body == draft.body && !draft.source.empty() &&
@@ -245,6 +267,7 @@ void request(const Field &field, const Frame &f, const std::string &value, bool 
         draft.started = now;
     }
     if (enter && draft.state == DraftState::Failed) {
+        draft.error = 0;
         draft.state = DraftState::Waiting;
         draft.queued = false;
         draft.started = now;
@@ -294,16 +317,21 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
         return;
     }
     cancelPendingReply();
+    if (!field.dialog && (!(draft.field == field) || field.value() != value ||
+        (draft.state == DraftState::Ready && draft.source != value)))
+        return;
     auto text = draft.state == DraftState::UseField ? value : draft.translated;
     Submit sub{field.edit};
     char rest[4096]{};
     char first[513]{};
-    const bool isCommand = draft.body != 0 && draft.state == DraftState::Ready;
+    const bool translated = draft.state == DraftState::Ready;
+    const auto prefix = translated ? draft.body : draftBody(value, field.dialog);
+    const bool isCommand = prefix != 0 && prefix != std::string::npos;
     int n;
     if (isCommand) {
-        if (field.dialog || !(draft.field == field) || draft.source != value ||
-            field.value() != value || draft.body != draftBody(value, false) ||
-            text.compare(0, draft.body, value, 0, draft.body) != 0) {
+        if (field.dialog || !(draft.field == field) || (translated && draft.source != value) ||
+            field.value() != value || prefix != draftBody(value, false) ||
+            text.compare(0, prefix, value, 0, prefix) != 0) {
             clear();
             return;
         }
@@ -314,7 +342,7 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
             return;
         // The room owns its encoding and route. Never issue a second send
         // or silently truncate text that exceeds the client's field limit.
-        const auto body = isCommand ? draft.body : 0;
+        const auto body = isCommand ? prefix : 0;
         if (text.size() > 4096 || text.size() <= body || command(text.substr(body)) ||
             text.find_first_of("\t\r\n") != std::string::npos) {
             draft.error = -1;
@@ -344,8 +372,8 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
         return;
     }
     if (isCommand) {
-        n = encode_command_draft(f.page, text.data(), unsigned(text.size()), unsigned(draft.body), sub.bytes,
-                                 f.outgoingAlternative);
+        n = encode_command_draft(f.page, text.data(), unsigned(text.size()), unsigned(prefix), sub.bytes,
+                                 translated ? f.outgoingAlternative : -1);
         if (n > 0 && text.size() < sizeof(first)) memcpy(first, text.c_str(), text.size() + 1);
         else if (n > 0) n = -3;
     } else {
@@ -356,10 +384,12 @@ void submit(const Field &field, const Frame &f, const std::string &value) {
     if (!field.dialog && n > 0) {
         // The dispatcher needs the full line. A server can echo only the
         // body, so reuse the exact prefix boundary checked above.
-        const auto body = isCommand ? draft.body : 0;
+        const auto body = isCommand ? prefix : 0;
         receipt.text = first + body;
-        if (!rest[0] && draft.state == DraftState::Ready)
+        if (!rest[0] && translated)
             receipt.original = value.substr(body);
+        else if (isCommand && draft.translated == value && draft.body == prefix && draft.source.size() > prefix)
+            receipt.original = draft.source.substr(prefix);
     }
     // Let the client's own command dispatcher choose local handling or a
     // server command. The chat RPC carries ordinary messages only.
@@ -422,8 +452,13 @@ void submitOriginal(const Field &field, const Frame &f, const std::string &value
     draft.page = f.page;
     draft.mode = f.mode;
     draft.source = value;
+    draft.body = draftBody(value, field.dialog);
     draft.state = DraftState::UseField;
     submit(field, f, value);
+    // A failed bypass belongs to this keypress only. A later plain Enter
+    // must translate the current field, even when the editor was reused.
+    if (draft.error && draft.state == DraftState::UseField)
+        draft.state = DraftState::Failed;
 }
 bool routeEnter(const Frame &f, const Field &field, bool original, bool repeat = false) {
     if (!f.mode || (f.flags & 16) || !field.edit)
@@ -433,13 +468,8 @@ bool routeEnter(const Frame &f, const Field &field, bool original, bool repeat =
         clear();
         return false;
     }
-    if (command(value) && draft.state == DraftState::UseField && draft.field == field &&
-        draft.epoch == translation_epoch() && draft.mode == f.mode && draft.page == f.page)
-        return false; // Keep the accepted pair until the actual native submit.
-    if (command(value) && original) {
-        clear();
-        return false;
-    }
+    // Explicit bypass and edits skip the model, not server encoding.
+    // Bare commands and credentials already returned above.
     if (!repeat) {
         if (original)
             submitOriginal(field, f, value);
@@ -468,8 +498,7 @@ ChatSend fieldReceipt(const Frame &frame, const Field &field, const std::string 
 }
 void dispatchRoom(const Frame *frame, const Field &field, unsigned char route, bool original) {
     if (frame && frame->mode && (frame->flags & 272) == 256 && room::ready() &&
-        field.hosted() && !original && !(draft.state == DraftState::UseField && draft.field == field &&
-        draft.epoch == translation_epoch() && draft.mode == frame->mode && draft.page == frame->page)) {
+        field.hosted() && !original && !editingField(*frame, field, field.value())) {
         room::route = route;
         if (routeEnter(*frame, field, false))
             return;
@@ -495,7 +524,8 @@ void onEnter(void *owner, bool dialog, bool original = false) {
     auto f = current();
     ChatSend receipt{translation_epoch()};
     if (f) {
-        const auto field = active(f->flags);
+        const auto field = submitField(f->flags, owner, dialog, get<void *>(inputBase, api.dialog),
+                                       get<void *>(inputBase, api.input));
         if (field.owner == owner && field.dialog == dialog && routeEnter(*f, field, original))
             return;
         if (!dialog && (!rpcOriginal || (f->flags & 256)) && f->mode && !(f->flags & 16)) {
@@ -613,6 +643,12 @@ LRESULT CALLBACK editorReturn(int code, WPARAM key, LPARAM data) {
     if (code == HC_ACTION && key == VK_RETURN && attached && GetForegroundWindow() == attached) {
         const HWND focus = GetFocus();
         const bool released = (static_cast<ULONG_PTR>(data) & 0x80000000u) != 0;
+        // This is a new physical keypress, not the converted WM_KEYDOWN
+        // forwarded to a hosted editor. A host may have eaten the last key-up.
+        if (!released && !(data & (1L << 30))) {
+            forwardedAltEnter = false;
+            enterHandled = false;
+        }
         if ((enterHandled || focus == attached || IsChild(attached, focus)) &&
             handleEnter(released ? WM_KEYUP : WM_KEYDOWN, key, data)) {
             chat_event(65536);
@@ -740,7 +776,14 @@ ULONGLONG arrowDraft = 0;
 unsigned editClicks = 0;
 extern "C" bool onlineKeyboard(UINT, WPARAM);
 bool consumeChatMessage(HWND hwnd, UINT &msg, WPARAM key, LPARAM &data) {
-    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY) {
+    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY || msg == WM_CANCELMODE ||
+        (msg == WM_ACTIVATEAPP && !key)) {
+        draft.enterUntil = 0;
+        draft.editWhenReady = false;
+        room::cancelEdit();
+        cancelPendingReply();
+        enterHandled = false;
+        arrowDown = false;
         escapeHeld = false;
         forwardedAltEnter = false;
     }
@@ -781,10 +824,6 @@ bool consumeChatMessage(HWND hwnd, UINT &msg, WPARAM key, LPARAM &data) {
     if (msg == WM_SETFOCUS || msg == WM_DISPLAYCHANGE || (msg == WM_SIZE && key != SIZE_MINIMIZED) ||
         (msg == WM_SYSKEYUP && key == VK_RETURN && !enterHandled) || (msg == WM_ACTIVATEAPP && key))
         restoreMenuCursor();
-    if (msg == WM_KILLFOCUS) {
-        enterHandled = false;
-        draft.enterUntil = 0;
-    }
     if (msg == WM_INPUT && !wheelQueue && settingsVisible.load() && GetForegroundWindow() == hwnd)
         readWheel(data);
     if (msg == WM_MOUSEWHEEL && settingsVisible.load()) {
@@ -1113,9 +1152,8 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
         return;
     }
     auto value = field.value();
-    const bool editing = draft.state == DraftState::UseField && draft.field == field &&
-                         draft.epoch == translation_epoch() && draft.mode == f.mode && draft.page == f.page;
-    if (draftBody(value, field.dialog) == std::string::npos && !(editing && value.empty())) {
+    const bool editing = editingField(f, field, value);
+    if (draftBody(value, field.dialog) == std::string::npos) {
         clear();
         return;
     }
