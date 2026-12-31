@@ -1,4 +1,6 @@
 use super::*;
+mod prose;
+use prose::Prose;
 
 pub(super) fn content(v: &Value) -> Option<&str> {
     let choice = &v["choices"][0];
@@ -17,14 +19,18 @@ pub(super) fn content(v: &Value) -> Option<&str> {
 pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[String]) {
     let (from, to) = pair.split_once('-').unwrap();
     let styled = items.iter().any(|s| s.starts_with('\x1e'));
+    let has_prose = items.iter().any(|s| Prose::new(s).is_some());
     let format = if styled {
         "Each translation is an array of {source, text} runs in target order. Translate each item as a whole. For each translated span, source is the zero-based index of the corresponding input run. Keep spaces in text. For plain input use one run with source 0."
     } else {
         "Each translation is a string."
     };
+    let parts = if has_prose {
+        " If a row has a prose array, read the full text or runs for context only. Return [id,[translated strings]] with one string per prose fragment in order, even for a single fragment. Omit commands from these strings. The game keeps them."
+    } else { "" };
     let prompt = translation_prompt(from, to);
     body["messages"][0]["content"] = json!(format!(
-        "{prompt}\nItems sharing field.document belong to one interface. Read its title, buttons, rows and columns as context. Treat distinct documents and ungrouped items independently. Never merge items. Return only a JSON object with a translations array. Each entry is a two-element array [id,translation] with the original integer id. {format} Return each id exactly once."
+        "{prompt}\nItems sharing field.document belong to one interface. Read its title, buttons, rows and columns as context. Treat distinct documents and ungrouped items independently. Never merge items. Return only a JSON object with a translations array. Each entry is a two-element array [id,translation] with the original integer id. {format}{parts} Return each id exactly once."
     ));
     if p.format == 0 {
         let translation = if styled {
@@ -33,6 +39,10 @@ pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[Stri
         } else {
             json!({"type":"string"})
         };
+        let mut types = vec![json!({"type":"integer"}), translation];
+        if has_prose {
+            types.push(json!({"type":"array","items":{"type":"string"}}));
+        }
         // Strict providers support anyOf more widely than positional tuple schemas.
         // The decoder enforces the order and types of both elements.
         body["response_format"]["json_schema"] = json!({
@@ -40,7 +50,7 @@ pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[Stri
             "schema":{"type":"object","additionalProperties":false,"required":["translations"],
                 "properties":{"translations":{"type":"array","items":{
                     "type":"array","minItems":2,"maxItems":2,
-                    "items":{"anyOf":[{"type":"integer"},translation]}
+                    "items":{"anyOf":types}
                 }}}
             }
         });
@@ -58,7 +68,10 @@ pub(super) fn configure_dictionary(
     } else {
         prompt.as_str().unwrap_or_default().to_owned()
     };
-    *prompt = json!(format!("{prefix}\nRead the entire help list, even if its title appears mid-batch. In {to}, return one broad \"category\" for the main topic including all subheadings. Return \"commands\" mapping EVERY exact name in context.dictionary without arguments to a 1–4 word action string, including all commands on each line. Use \"\" if unclear. Only for a separate, unrelated topic use [other category,action] instead."));
+    *prompt = json!(format!("{prefix}
+Read the whole list, even if its title appears mid-batch. Use one broad \"category\" across related subheadings. In \"commands\", map each exact context.dictionary key to a 1–4 word action without arguments. Write both category and actions in {to}. Use [other category,action] only for unrelated topics.
+Check each candidate in context. Return \"\" for unknown, invalid, mistyped or unclear commands. Never guess from a plausible name. In an error message skip the rejected command, but consider suggested alternatives.
+Optional forms are already expanded in the keys. Describe each separately. Adjacent parenthesized alternatives share a suffix and never combine."));
     if p.format != 0 {
         return;
     }
@@ -116,6 +129,7 @@ struct Entry {
 enum Translation {
     Plain(String),
     Styled(Vec<Run>),
+    Prose(Vec<String>),
 }
 
 #[derive(Deserialize)]
@@ -127,8 +141,12 @@ struct Run {
 
 impl Translation {
     fn checked(self, input: &str) -> Option<String> {
+        let translation = match self {
+            Self::Prose(strings) => Prose::new(input)?.compose(strings)?,
+            other => other,
+        };
         let Some(fields) = input.strip_prefix('\x1e') else {
-            let text = match self {
+            let text = match translation {
                 Self::Plain(text) => text,
                 Self::Styled(mut runs) if runs.len() == 1 && runs[0].source == 0 => {
                     runs.pop()?.text
@@ -137,7 +155,7 @@ impl Translation {
             };
             return valid_llm_text(input, &text).then_some(text);
         };
-        let Self::Styled(runs) = self else {
+        let Self::Styled(runs) = translation else {
             return None;
         };
         let count = fields.split('\x1f').count();
@@ -211,8 +229,9 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
         (true, 1 | 2) => DictionaryMode::Combined,
         _ => DictionaryMode::Off,
     };
-    let single = mode == DictionaryMode::Off && items.len() == 1 && !items[0].starts_with('\x1e');
     let llm = (2..=10).contains(&p.id);
+    let single = mode == DictionaryMode::Off && items.len() == 1 && !items[0].starts_with('\x1e')
+        && (!llm || Prose::new(&items[0]).is_none());
     if llm && items.iter().map(String::len).sum::<usize>() > LLM_INPUT_BYTES {
         return BatchResult {
             commands: vec![],
@@ -278,6 +297,9 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
                     json!({"id":i,"text":text})
                 };
                 item["field"] = json!(fields.get(i));
+                if llm && mode != DictionaryMode::Standalone && let Some(prose) = Prose::new(text) {
+                    item["prose"] = json!(prose.strings());
+                }
                 item
             })
             .collect::<Vec<_>>();
@@ -307,7 +329,7 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
     } else {
         for _ in &items {
             replies.push(Reply {
-                status: report.status,
+                status: if report.status == 2 { 12 } else { report.status },
                 ms: report.ms,
                 retry: report.retry,
                 tokens: std::mem::take(&mut tokens),

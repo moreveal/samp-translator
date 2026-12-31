@@ -115,7 +115,10 @@ pub fn valid_online_text(source: &str, text: &str) -> bool {
 }
 
 pub fn valid_llm_text(source: &str, text: &str) -> bool {
+    use samp_text::Document;
     valid_field(source, text, true)
+        && (!(source.contains('/') || text.contains('/'))
+            || Document::commands_in(source).eq(Document::commands_in(text)))
 }
 
 fn valid_field(source: &str, text: &str, llm: bool) -> bool {

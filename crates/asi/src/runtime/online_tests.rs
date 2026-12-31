@@ -140,6 +140,21 @@ fn llm_accepts_complete_command_lists_and_checks_run_structure() {
     use crate::alignment::validate_llm;
     let source = "[Vehicle] /llenar /motor 2";
     assert!(validate_llm(source, "[Транспорт] /llenar /motor 2"));
+    for bad in [
+        "[Транспорт] /заправить /мотор 2", "[Транспорт] /llenar 2",
+        "[Транспорт] /llenar /motor /motor 2", "[Транспорт] /motor /llenar 2",
+        "[Транспорт] /Llenar /motor 2", "[Транспорт] /llenar /motorчик 2",
+        "[Транспорт] /llenar /motor /новая 2", "[Транспорт] 2",
+    ] {
+        assert!(!validate_llm(source, bad), "{bad}");
+    }
+    assert!(!validate_llm("Cars/Bikes", "Машины /выход"));
+    assert!(validate_llm("Cars/Bikes 1/2", "Машины/Велосипеды 1/2"));
+    let list = "\x1e[Cars] \x1f/motor /(open)(close)door /motor";
+    assert!(validate_llm(list, "0:[Авто] \x1f1:/motor /(open)(close)door /motor"));
+    assert!(!validate_llm(list, "0:[Авто] \x1f1:/motor /opendoor /closedoor /motor"));
+    assert!(!validate_llm(list, "0:[Авто] \x1f1:/motor /(open)(close)door"));
+    assert!(!validate_llm(list, "0:[Авто] \x1f1:/мотор /(open)(close)door /motor"));
     assert!(!crate::contract::valid_online_text(source, "[Транспорт] /llenar /motor 2"));
     let styled = "\x1ePay \x1f$20\x1f now";
     assert!(validate_llm(styled, "0:Оплати \x1f1:$20\x1f2: сейчас"));
@@ -203,7 +218,7 @@ fn llm_receives_whole_numbered_lines_without_repeating_the_target() {
     let task = std::thread::spawn(move || {
         let first = respond_input(&listener, 200, json!({"translation":"{FF0000}Мне нужно 2 билета"}));
         let retry = respond_input(&listener, 200, json!({"translation":"Мне нужно 2 билета"}));
-        let next = respond_input(&listener, 200, json!({"translation":"[007] 14:30 Цена $500 /llenar /motor"}));
+        let next = respond_input(&listener, 200, json!({"translations":[[0,["[007] 14:30 Цена $500"]]]}));
         (first, retry, next)
     });
     let route = Route { profile, pair: "en-ru".into(), fallback: None, probe: false, catalog: false, cpu: false };
@@ -223,7 +238,8 @@ fn llm_receives_whole_numbered_lines_without_repeating_the_target() {
     assert_eq!(first, json!({"context":{"surface":"incoming chat","references":[{"text":"Tickets cost $50"}]},
         "target":input}));
     assert_eq!(retry, first);
-    assert_eq!(next["target"], "[007] 14:30 Price $500 /llenar /motor");
+    assert_eq!(next["target"][0]["text"], "[007] 14:30 Price $500 /llenar /motor");
+    assert_eq!(next["target"][0]["prose"], json!(["[007] 14:30 Price $500"]));
     update_chat_history(&[], Page::Utf8);
     PATH_CONTEXT.with_borrow_mut(|path| *path = None);
 }

@@ -595,6 +595,7 @@ name = "samp-worker"
 version = "0.2.0-alpha.1"
 dependencies = [
  "fxtranslate",
+ "samp-text",
  "sentencepiece-rs",
  "serde",
  "serde_json",

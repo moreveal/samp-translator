@@ -552,7 +552,7 @@ impl Service {
                     continue;
                 }
             }
-            let mut transient = Vec::new();
+            let mut grouped_retry = Vec::new();
             let mut accepted = 0;
             let mut retry_rows = 0;
             let mut failures = std::collections::BTreeMap::new();
@@ -574,9 +574,12 @@ impl Service {
                 } else {
                     let queue = self.llm.as_mut().unwrap();
                     queue.pause(report.status, report.retry);
+                    let command_row = report.status == 12 && queue.is_llm() && key.contains('/')
+                        && samp_text::Document::commands_in(&crate::online::visible_key(&key)).next().is_some();
                     let reason = match report.status {
                         9 => "rate_limit",
                         11 => "server_error",
+                        12 if command_row => "invalid_command_row",
                         12 if rejected => "local_validation",
                         12 => "invalid_response",
                         13 => "connection",
@@ -584,6 +587,9 @@ impl Service {
                     };
                     *failures.entry((reason, report.status)).or_insert(0usize) += 1;
                     match (job.attempt, report.status) {
+                        // Keep a rejected help list together on its one retry, without
+                        // asking for dictionary actions again.
+                        (Attempt::Incoming, 12) if command_row => grouped_retry.push(key),
                         // Retry malformed, missing or rejected translations in isolation.
                         (Attempt::Incoming, 12) => {
                             retry_rows += 1;
@@ -592,7 +598,7 @@ impl Service {
                             });
                         }
                         // Do not multiply request volume after a provider outage or 429.
-                        (Attempt::Incoming, 9 | 11 | 13) => transient.push(key),
+                        (Attempt::Incoming, 9 | 11 | 13) => grouped_retry.push(key),
                         _ => self.fail_llm(key),
                     }
                 }
@@ -600,16 +606,16 @@ impl Service {
                 self.report = Some(report);
             }
             let queue = self.llm.as_mut().unwrap();
-            retry_rows += transient.len();
+            retry_rows += grouped_retry.len();
             queue.record(batch.id, format_args!(
                 "done ok={accepted} retry_rows={retry_rows} elapsed_ms={}", job.started.elapsed().as_millis()
             ));
             for ((reason, status), rows) in failures {
                 queue.record(batch.id, format_args!("failure reason={reason} status={status} rows={rows}"));
             }
-            if !transient.is_empty() {
+            if !grouped_retry.is_empty() {
                 queue.retries.push_back(RetryBatch {
-                    parent: batch.id, keys: transient, dictionary: retry_dictionary, dictionary_only: false,
+                    parent: batch.id, keys: grouped_retry, dictionary: retry_dictionary, dictionary_only: false,
                 });
             }
         }
@@ -778,6 +784,9 @@ mod tests {
                 assert!(crate::dictionary::request(&rows, None).is_none());
                 let answer = |batch: &Batch, names: &[String]| {
                     let mut out: BatchResult = serde_json::from_str(&result(batch,"Translated",2)).unwrap();
+                    for (reply, source) in out.replies.iter_mut().zip(&batch.items) {
+                        reply.text = source.replace("[Cars/Bikes]", "[Vehicles]");
+                    }
                     out.commands = names.iter().map(|name|
                         [name.clone(),"Transport".into(),"Drive".into()]).collect();
                     replies.send(serde_json::to_string(&out).unwrap()).unwrap();
@@ -922,6 +931,36 @@ mod tests {
         assert!(draft.poll());
         assert!(live.try_recv().is_err());
         assert!(draft.failed.contains("rate limited"));
+    }
+
+    #[test]
+    fn invalid_command_rows_stay_together_and_fall_back_to_the_source() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let (mut chat, requests, replies) = super::super::tests::ready_service(false);
+        chat.llm = Queue::new(&route());
+        chat.remote = Some(10);
+        let next = || -> Batch { serde_json::from_str(&requests.try_recv().unwrap().0).unwrap() };
+        for key in ["a /go", "b /end", "title", "row1", "row2", "row3", "row4", "row5"] {
+            chat.request(key);
+        }
+        assert!(chat.poll());
+        let first = next();
+        let mut partial: BatchResult = serde_json::from_str(&result(&first, "text", 2)).unwrap();
+        partial.replies[0].status = 12;
+        partial.replies[1].text = "b /стоп".into();
+        replies.send(serde_json::to_string(&partial).unwrap()).unwrap();
+        assert!(chat.poll());
+        assert_eq!(chat.cache["title"], "text");
+        let retry = next();
+        assert_eq!(retry.items, ["a /go", "b /end"]);
+        assert!(retry.dictionary.is_empty());
+        replies.send(result(&retry, "Пропущено", 2)).unwrap();
+        assert!(chat.poll());
+        for key in &retry.items {
+            assert!(chat.failed.contains(key));
+            assert_eq!(chat.cache[key], *key);
+        }
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]

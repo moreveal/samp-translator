@@ -86,6 +86,18 @@ impl Document {
             .map(|s| (s.kind, &self.text[s.range.clone()]))
     }
 
+    /// Scan a visible UTF-8 field with the document parser, without copying
+    /// transport bytes or interpreting slashes inside words as commands.
+    pub fn command_ranges(text: &str) -> impl Iterator<Item = Range<usize>> {
+        parse(text, &[]).into_iter()
+            .filter(|s| s.kind == Kind::Command)
+            .map(|s| s.range)
+    }
+
+    pub fn commands_in(text: &str) -> impl Iterator<Item = &str> {
+        Self::command_ranges(text).map(|range| &text[range])
+    }
+
     /// Make a display document for one exact chat echo. The source document
     /// remains available for hover and the transport bytes never change.
     pub fn protect_echo(&self, range: Range<usize>, original: &str) -> Option<Self> {
@@ -216,9 +228,7 @@ fn word(c: char) -> bool {
 // Compact command notation is one protected token. Never consume a
 // space-separated argument or an incomplete parenthesized expression.
 fn command_len(s: &str) -> Option<usize> {
-    let identifier = |value: &str| {
-        value.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count()
-    };
+    let identifier = |value: &str| value.len() - value.trim_start_matches(word).len();
     if let Some(body) = s.strip_prefix("(/") {
         let name = identifier(body);
         let tail = body[name..].strip_prefix(')')?;
@@ -230,9 +240,6 @@ fn command_len(s: &str) -> Option<usize> {
     if let Some(group) = body[name..].strip_prefix('(') {
         let n = identifier(group);
         if n > 0 && let Some(tail) = group[n..].strip_prefix(')') {
-            if name > 0 {
-                return Some(3 + name + n);
-            }
             // Some help lists print several alternatives before a common suffix.
             // Preserve the authored notation without expanding possible commands.
             let mut rest = tail;
@@ -242,10 +249,31 @@ fn command_len(s: &str) -> Option<usize> {
                 rest = group[len..].strip_prefix(')')?;
             }
             let suffix = identifier(rest);
-            return (suffix > 0).then_some(s.len() - rest.len() + suffix);
+            return (name > 0 || suffix > 0).then_some(s.len() - rest.len() + suffix);
         }
     }
     (name > 0).then_some(1 + name)
+}
+
+/// Expand only the notation of a single complete command for dictionary
+/// lookup. A lone group is optional. Neighbouring groups are alternatives.
+/// The original document always retains one unexpanded command span.
+pub fn command_variants(token: &str) -> Vec<String> {
+    if command_len(token) != Some(token.len()) {
+        return vec![];
+    }
+    let Some((head, rest)) = token.split_once('(') else {
+        return vec![token.to_owned()];
+    };
+    let (groups, suffix) = rest.rsplit_once(')').unwrap();
+    let mut variants: Vec<_> = groups.split(")(")
+        .map(|part| format!("{head}{part}{suffix}"))
+        .collect();
+    if variants.len() == 1 {
+        let base = if head.is_empty() { "/" } else { head };
+        variants.push(format!("{base}{suffix}"));
+    }
+    variants
 }
 
 fn token(s: &str, boundary: bool, names: &[&str]) -> Option<(Kind, usize)> {
