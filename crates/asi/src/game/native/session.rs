@@ -167,6 +167,7 @@ pub(crate) fn session(
     let mut start = true;
     let mut last = None;
     let mut previous = Vec::new();
+    let mut deliveries = chat_frame::Deliveries::default();
     let mut inherited = 0;
     let mut echoes = crate::surfaces::ChatRows::default();
     let mut router = language::Router::default();
@@ -406,6 +407,11 @@ pub(crate) fn session(
             };
             fresh_from = echoes.update(old, current_chat, codec);
         }
+        if refresh {
+            deliveries.advance(previous_chat, current_chat, last.is_some_and(|s| {
+                s.replacement_history == external && s.visible == visible
+            }));
+        }
         let mut items: Vec<Prepared> = Vec::new();
         crate::scheduler::Cycle {
             page: codec,
@@ -442,13 +448,17 @@ pub(crate) fn session(
                                 None
                             };
                         if let Some(s) = &mut worker {
+                            s.history.delivery = Some(deliveries.id(i));
                             s.fresh = i >= fresh_from;
                             if s.fresh && echo.is_none() {
                                 crate::memory::renew(1, &doc);
                             }
                         }
                         let item = prepare(r.clone(), &doc, echo, worker.as_deref_mut(), demo);
-                        if let Some(s) = worker { s.fresh = false; }
+                        if let Some(s) = worker {
+                            s.history.delivery = None;
+                            s.fresh = false;
+                        }
                         item
                     })
                     .collect();

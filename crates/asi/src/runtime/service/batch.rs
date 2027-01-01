@@ -541,15 +541,6 @@ impl Service {
         }
     }
 
-    pub(crate) fn chat_streaming(&self) -> bool {
-        let path = self.paths.get(&1).map_or(self, |v| v);
-        path.llm.as_ref().is_some_and(|q| {
-            q.sent
-                .values()
-                .any(|job| !job.obsolete && !job.published.is_empty())
-        })
-    }
-
     pub(crate) fn rule_allowed(&self,surface:u16,key:&str)->bool{
         self.llm.as_ref().is_none_or(|q|q.study.allowed(surface,key))
     }
@@ -841,6 +832,10 @@ impl Service {
                     }
                     if !published || self.cache.get(&key) != Some(&text) {
                         self.store_row(key, text);
+                    } else if self.selected == 1 {
+                        // Promote an unchanged streamed chat answer before
+                        // the next arrival changes the contextual lookup.
+                        self.revision = self.revision.wrapping_add(1);
                     }
                 } else {
                     if published {
@@ -1247,6 +1242,25 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_stream_completion_refreshes_chat_before_the_next_arrival() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let (mut chat, requests, replies) = super::super::tests::ready_llm(1);
+        chat.request("Hello");
+        chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+        assert!(chat.poll());
+        let job: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+        let row = ReadyRow { id: job.id, index: 0, text: "Welcome".into() };
+        replies.send(format!("ROW {}", serde_json::to_string(&row).unwrap())).unwrap();
+        assert!(chat.poll() && chat.busy());
+        assert_eq!(chat.cache["Hello"], "Welcome");
+        let before = chat.revision;
+        replies.send(result(&job, "Welcome", 2)).unwrap();
+        assert!(chat.poll() && !chat.busy());
+        assert_ne!(before, chat.revision);
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
     fn streamed_rows_are_validated_once_and_ignore_late_frames_after_reset() {
         let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
         let (mut chat, requests, replies) = super::super::tests::ready_service(false);
@@ -1267,6 +1281,23 @@ mod tests {
         assert!(chat.poll() && chat.busy());
         assert!(!chat.cache.contains_key("row0"));
         assert_eq!(chat.cache["row1"], "First");
+        // An unrelated completed line must survive eviction even while
+        // another line is streaming. The streamed value can still change.
+        chat.memory_route = [0; 32];
+        let draw = |service: &mut Service, slot, body: &str| {
+            let row = crate::client::Row {
+                slot, stamp: 1, body: body.as_bytes().to_vec(),
+                prefix: vec![], color: 1, prefix_color: 0,
+            };
+            crate::view::line(&row, samp_text::Page::Utf8, &[], Some(service))
+        };
+        chat.cache.insert("Ready".into(), "Stable".into());
+        assert_eq!(draw(&mut chat, 1, "Ready").0[0].1, "Stable");
+        chat.cache.remove("Ready");
+        assert_eq!(draw(&mut chat, 1, "Ready").0[0].1, "Stable");
+        assert_eq!(draw(&mut chat, 2, "row1").0[0].1, "First");
+        chat.cache.insert("row1".into(), "Revised".into());
+        assert_eq!(draw(&mut chat, 2, "row1").0[0].1, "Revised");
         chat.reset_decoder();
         publish(2, "Stale");
         replies.send(result(&job, "Stale", 2)).unwrap();

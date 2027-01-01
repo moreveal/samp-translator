@@ -11,19 +11,23 @@ pub struct Line(pub Vec<(u32, String)>);
 // The current row supplies the prefix and base color on every redraw.
 #[derive(Default)]
 pub(crate) struct History {
-    bodies: std::collections::HashMap<String, Body>,
+    bodies: std::collections::HashMap<u64, Body>,
+    pub(crate) delivery: Option<u64>,
+    pub(crate) provisional: bool,
     clock: u64,
 }
 
 struct Body {
+    source: String,
     spans: Vec<(Kind, usize)>,
     parts: Vec<Part>,
     used: u64,
 }
 
 impl History {
-    fn get(&mut self, doc: &Document) -> Option<&[Part]> {
-        let body = self.bodies.get_mut(doc.text())?;
+    fn get(&mut self, id: u64, doc: &Document) -> Option<&[Part]> {
+        let body = self.bodies.get_mut(&id)?;
+        if body.source != doc.text() { return None; }
         if !doc
             .spans()
             .map(|(k, s)| (k, s.len()))
@@ -36,7 +40,7 @@ impl History {
         Some(&body.parts)
     }
 
-    fn remember(&mut self, doc: &Document, parts: Vec<Part>) {
+    fn remember(&mut self, id: u64, doc: &Document, parts: Vec<Part>) {
         let spans: Vec<_> = doc.spans().map(|(k, s)| (k, s.len())).collect();
         let bytes = doc.text().len()
             + spans.capacity() * size_of::<(Kind, usize)>()
@@ -46,19 +50,20 @@ impl History {
             return;
         }
         if self.bodies.len() >= crate::client::KEEP
-            && !self.bodies.contains_key(doc.text())
+            && !self.bodies.contains_key(&id)
             && let Some(old) = self
                 .bodies
                 .iter()
-                .min_by_key(|(_, b)| b.used)
-                .map(|(s, _)| s.clone())
+                .min_by_key(|(id, b)| if self.delivery.is_some() { **id } else { b.used })
+                .map(|(id, _)| *id)
         {
             self.bodies.remove(&old);
         }
         self.clock = self.clock.wrapping_add(1);
         self.bodies.insert(
-            doc.text().into(),
+            id,
             Body {
+                source: doc.text().into(),
                 spans,
                 parts,
                 used: self.clock,
@@ -107,18 +112,25 @@ pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line
         };
         // Preserve old deliveries on redraw. A new native delivery of the
         // same bytes must pass through the contextual lookup again.
+        let id = service.history.delivery.unwrap_or(u64::from(row.slot));
         if service.fresh {
-            service.history.bodies.remove(doc.text());
+            service.history.bodies.remove(&id);
         }
-        if let Some(parts) = service.history.get(doc) {
+        if let Some(parts) = service.history.get(id, doc) {
             display(parts);
             return line;
+        }
+        service.history.provisional = false;
+        if let Some(path) = service.paths.get_mut(&1) {
+            path.history.provisional = false;
         }
         let turn = samp_text::conversation::Turn::isolated(doc.text());
         if let Output::Final(parts) = incoming(doc, service, &turn) {
             display(&parts);
-            if !service.chat_streaming() {
-                service.history.remember(doc, parts);
+            if !service.history.provisional
+                && !service.paths.get(&1).is_some_and(|p| p.history.provisional)
+            {
+                service.history.remember(id, doc, parts);
             }
             return line;
         }

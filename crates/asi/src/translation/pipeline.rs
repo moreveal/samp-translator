@@ -150,7 +150,11 @@ impl Engine for Service {
             Some(value) if self.paths.get(&self.selected).is_some_and(|p| p.supports_runs())
                 && !crate::alignment::validate_llm(key, value) => Answer::Failed,
             Some(value) => {
-                if let Some(t)=ticket && !self.awaiting_row(key){ t.offer(key,value,self.bound_ticket(key).unwrap_or(t)); }
+                // Only a row that actually uses a streamed fragment must wait
+                // for batch validation before entering display history.
+                let pending = self.awaiting_row(key);
+                self.history.provisional |= pending;
+                if let Some(t)=ticket && !pending { t.offer(key,value,self.bound_ticket(key).unwrap_or(t)); }
                 Answer::Final(value)
             },
             None => Answer::Pending,
