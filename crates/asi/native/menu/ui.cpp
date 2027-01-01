@@ -1091,9 +1091,55 @@ struct OverlayPass {
     IDirect3DSurface9 *previewTarget = nullptr;
     bool original = false;
     bool awaitingScene = false;
+    bool atPresent = false;
 };
 thread_local OverlayPass pendingOverlay;
 thread_local bool lateFrame = false;
+thread_local IDirect3DDevice9 *presentDevice = nullptr;
+thread_local ULONGLONG lastPresent = 0;
+thread_local ULONGLONG retryPresent = 0;
+// Present can run while a peer still has a cache texture bound. Draw on the
+// primary back buffer only, restoring the peer's target and viewport afterwards.
+struct OutputTarget {
+    IDirect3DDevice9 *device;
+    IDirect3DSurface9 *previous = nullptr, *back = nullptr, *depth = nullptr;
+    D3DVIEWPORT9 viewport{};
+    RECT scissor{};
+    bool switched = false;
+    bool bind() {
+        if (FAILED(device->GetRenderTarget(0, &previous)) || !previous ||
+            FAILED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) || !back)
+            return false;
+        if (previous == back) return true;
+        if (FAILED(device->GetViewport(&viewport)) || FAILED(device->GetScissorRect(&scissor)))
+            return false;
+        const HRESULT result = device->GetDepthStencilSurface(&depth);
+        if (FAILED(result) && result != D3DERR_NOTFOUND) return false;
+        if (depth && FAILED(device->SetDepthStencilSurface(nullptr))) return false;
+        switched = true;
+        return SUCCEEDED(device->SetRenderTarget(0, back));
+    }
+    ~OutputTarget() {
+        if (switched) {
+            device->SetRenderTarget(0, previous);
+            if (depth) device->SetDepthStencilSurface(depth);
+            device->SetViewport(&viewport);
+            device->SetScissorRect(&scissor);
+        }
+        if (previous) previous->Release();
+        if (back) back->Release();
+        if (depth) depth->Release();
+    }
+};
+void submitOverlay(const OverlayPass &pass, unsigned stage) {
+    auto previous = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGui_ImplDX9_RenderDrawData(pass.draw);
+    ImGui::SetCurrentContext(previous);
+    lateFrame = true;
+    ui_overlay_event(stage);
+    if (pass.original) chat_event(2048);
+}
 void finishOverlay(IDirect3DDevice9 *d) {
     if (!onOutput(d, pendingOverlay.previewTarget)) {
         ui_overlay_event(1);
@@ -1102,16 +1148,10 @@ void finishOverlay(IDirect3DDevice9 *d) {
     const auto pass = pendingOverlay;
     pendingOverlay = {};
     if (!pass.draw) return; // The direct fallback already submitted this frame.
-    auto previous = ImGui::GetCurrentContext();
-    ImGui::SetCurrentContext(ctx);
-    ImGui_ImplDX9_RenderDrawData(pass.draw);
-    ImGui::SetCurrentContext(previous);
-    lateFrame = true;
-    ui_overlay_event(2);
-    if (pass.original) chat_event(2048);
+    submitOverlay(pass, 2);
 }
 HRESULT WINAPI finishScene(IDirect3DDevice9 *d) {
-    if (pendingOverlay.awaitingScene && d == device && ctx)
+    if (pendingOverlay.awaitingScene && !pendingOverlay.atPresent && d == device && ctx)
         finishOverlay(d);
     return reinterpret_cast<EndSceneFn>(nextScene)(d);
 }
@@ -1318,19 +1358,40 @@ extern "C" void st_publish(unsigned profile, int page, int mode, int status, uns
     std::atomic_store(&latest, Snapshot(std::move(f)));
 }
 Snapshot current() { return std::atomic_load(&latest); }
+// A chat renderer may start another full-screen scene after ours. Consume
+// the latest frame exactly once, after those scenes and before presentation.
+void drawUiBeforePresent(IDirect3DDevice9 *d) {
+    if (d != device || !ctx) return;
+    presentDevice = d;
+    lastPresent = GetTickCount64();
+    if (!pendingOverlay.atPresent) return;
+    const auto pass = pendingOverlay;
+    pendingOverlay = {};
+    if (!pass.draw) return;
+    OutputTarget output{d};
+    if (!output.bind() || FAILED(d->BeginScene())) {
+        retryPresent = lastPresent + 5000;
+        ui_overlay_event(5);
+        return;
+    }
+    submitOverlay(pass, 4);
+    d->EndScene();
+}
 // Only copy transforms while the device belongs to the current render call.
 // The label scheduler never holds a device reference or alters its state.
 extern "C" void label_view(const float *, const float *);
 void lostUi() {
     label_view(nullptr, nullptr);
     pendingOverlay = {};
+    presentDevice = nullptr;
+    retryPresent = 0;
     if (ctx && device) {
         ImGui::SetCurrentContext(ctx);
         invalidateUiObjects();
     }
 }
 bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, bool demo, int check,
-              bool failFontLock, IDirect3DSurface9 *previewTarget) {
+              bool failFontLock, IDirect3DSurface9 *previewTarget, bool previewPresent) {
     using namespace ImGui;
     if (!demo && d && f.mode && (f.flags & 8) && !(f.flags & 16)) {
         D3DMATRIX view{}, projection{};
@@ -1340,7 +1401,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         else
             label_view(nullptr, nullptr);
     }
-    const bool missedScene = pendingOverlay.awaitingScene && d == device;
+    const bool missedScene = pendingOverlay.awaitingScene && !pendingOverlay.atPresent && d == device;
     pendingOverlay = {};
     lateFrame=false;
     static unsigned menuProfile = 0;
@@ -1804,7 +1865,13 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             }
         draws->DisplaySize = {float(vp.Width), float(vp.Height)};
     }
-    if (draws->TotalVtxCount) {
+    // Observe the actual device callback before depending on it. Some
+    // wrappers present on a different device or thread.
+    const bool present = (!demo || previewPresent) && !previewTarget && watchUiPresent(d)
+        && (previewPresent || (d == presentDevice && lastPresent >= retryPresent && GetTickCount64() - lastPresent < 1000));
+    if (draws->TotalVtxCount && present) {
+        pendingOverlay = {draws, nullptr, drewOriginal, true, true};
+    } else if (draws->TotalVtxCount) {
         const bool late = lateSupported(d);
         // After a missed screen callback, draw directly on every visible frame
         // until that callback resumes. Never draw the fallback into a cache.

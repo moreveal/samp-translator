@@ -385,6 +385,7 @@ void pump() {
 
 HRESULT WINAPI present(IDirect3DDevice9 *device, const RECT *source, const RECT *dest,
                        HWND window, const RGNDATA *dirty) {
+    if (!generating) drawUiBeforePresent(device);
     const auto result = reinterpret_cast<Present>(originalPresent)(device, source, dest, window, dirty);
     if (SUCCEEDED(result) && enabled.load(std::memory_order_acquire) &&
         !generating && device == *layout.device) {
@@ -393,6 +394,18 @@ HRESULT WINAPI present(IDirect3DDevice9 *device, const RECT *source, const RECT 
         pump();
     }
     return result;
+}
+
+// Both the UI and material scheduler use the same device callback. Neither
+// feature depends on discovering the other's native game interfaces.
+bool watchPresent(IDirect3DDevice9 *device) {
+    std::lock_guard<std::recursive_mutex> lock(guard);
+    auto target = (*reinterpret_cast<void ***>(device))[17];
+    if (!presentTarget) {
+        presentTarget = target;
+        room_attach(target, reinterpret_cast<void *>(present), &originalPresent);
+    }
+    return target == presentTarget && originalPresent;
 }
 
 void __fastcall build(void *pool, void *) {
@@ -412,10 +425,7 @@ HRESULT WINAPI bind(void *proxy, DWORD stage, Background *background) {
         std::lock_guard<std::recursive_mutex> lock(guard);
         bool observed = false;
         auto replacement = store.select(*layout.object, background, epoch, &observed);
-        if (observed && !presentTarget) {
-            presentTarget = (*reinterpret_cast<void ***>(*layout.device))[17];
-            room_attach(presentTarget, reinterpret_cast<void *>(present), &originalPresent);
-        }
+        if (observed && !presentTarget) watchPresent(*layout.device);
         // Dispatch only the verified text branch; do not write through an
         // object pointer or change any other binding on this device.
         if (replacement && epoch == material_epoch()) {
@@ -439,6 +449,10 @@ void __fastcall lost(void *manager, void *) {
     originalLost(manager);
 }
 } // namespace material_text
+
+bool watchUiPresent(IDirect3DDevice9 *device) {
+    return material_text::watchPresent(device);
+}
 
 extern "C" unsigned material_text_discover(void *module, unsigned size, void **sites) {
     material_text::Layout found;

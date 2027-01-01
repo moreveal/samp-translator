@@ -67,7 +67,7 @@ static bool menuBounds(IDirect3DDevice9 *dev, RECT &bounds) {
 
 // A cached chat surface can be exactly the size of the back buffer. End its
 // scene before the game finishes the visible frame.
-static bool endCachedScene(IDirect3DDevice9 *d) {
+static bool endCachedScene(IDirect3DDevice9 *d, bool present = false) {
     IDirect3DSurface9 *screen = nullptr, *cache = nullptr;
     D3DSURFACE_DESC info{};
     RECT pixels{};
@@ -78,10 +78,20 @@ static bool endCachedScene(IDirect3DDevice9 *d) {
               SUCCEEDED(d->SetRenderTarget(0, cache)) &&
               SUCCEEDED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)) &&
               SUCCEEDED(d->EndScene()) && menuBounds(d, pixels) && IsRectEmpty(&pixels) && !previewLateFrame();
+    if (ok && present) {
+        D3DVIEWPORT9 viewport{7, 9, info.Width - 12, info.Height - 16, 0.f, 1.f}, after{};
+        if (FAILED(d->SetViewport(&viewport))) ok = false;
+        drawUiBeforePresent(d);
+        IDirect3DSurface9 *active = nullptr;
+        ok = ok && previewLateFrame() && SUCCEEDED(d->GetRenderTarget(0, &active)) && active == cache &&
+             SUCCEEDED(d->GetViewport(&after)) && !memcmp(&viewport, &after, sizeof viewport) &&
+             menuBounds(d, pixels) && IsRectEmpty(&pixels);
+        if (active) active->Release();
+    }
     if (FAILED(d->SetRenderTarget(0, screen))) ok = false;
     screen->Release();
     if (cache) cache->Release();
-    return ok && SUCCEEDED(d->BeginScene());
+    return ok && (present || SUCCEEDED(d->BeginScene()));
 }
 // CreateDevice and Reset both mutate their presentation parameters. A later
 // reset must start from the fixture's original window and back buffer format.
@@ -443,9 +453,10 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
         }
         bool pressed = GetForegroundWindow() == window && (GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
                        (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState('T') & 0x8000);
+        const bool presentProbe = check == 36 && (pass == 3 || pass == 6 || pass == 11);
         result =
             renderUi(d, *f, hovered.slot<100 ? &hovered : nullptr, (check == 2 && pass == 0) || (!check && (first || (pressed && !down))),
-                     true, check, partialUpload);
+                     true, check, partialUpload, nullptr, presentProbe);
         down = pressed;
         if(check==1){
             D3DRECT input{44,110,730,139};
@@ -470,6 +481,26 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
             }
         }
         d->EndScene();
+        if (presentProbe) {
+            // A replacement chat may draw one more full-screen scene. Neither
+            // EndScene may consume the menu or leave it at the old coordinates.
+            RECT before{};
+            if (previewLateFrame() || !menuBounds(d, before) || !IsRectEmpty(&before) ||
+                FAILED(d->BeginScene()) ||
+                FAILED(d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff293949, 1, 0)) ||
+                FAILED(d->EndScene()) || previewLateFrame()) return -__LINE__;
+            if (pass == 11) {
+                if (FAILED(d->Present(nullptr, nullptr, nullptr, nullptr)) || !previewLateFrame())
+                    return -__LINE__;
+                continue;
+            }
+            // Inspect the same callback before presentation discards the buffer.
+            if (pass == 6) {
+                if (FAILED(d->BeginScene()) || !endCachedScene(d, true)) return -__LINE__;
+            } else {
+                drawUiBeforePresent(d);
+            }
+        }
         if (check == 36 && pass >= 2) {
             RECT bounds{};
             if (previewLateFrame() == (pass == 9) || !menuBounds(d, bounds) || IsRectEmpty(&bounds))

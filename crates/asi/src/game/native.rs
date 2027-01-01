@@ -164,6 +164,8 @@ pub(crate) enum DisplayEvent {
     OverlaySkippedOffscreen,
     OverlayAtEndScene,
     OverlayDirect,
+    OverlayAtPresent,
+    OverlayPresentUnavailable,
 }
 #[unsafe(no_mangle)]
 extern "C" fn ui_overlay_event(stage: u32) {
@@ -172,6 +174,8 @@ extern "C" fn ui_overlay_event(stage: u32) {
         1 => OverlaySkippedOffscreen,
         2 => OverlayAtEndScene,
         3 => OverlayDirect,
+        4 => OverlayAtPresent,
+        5 => OverlayPresentUnavailable,
         _ => return,
     }.record();
 }
