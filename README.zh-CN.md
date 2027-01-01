@@ -8,7 +8,7 @@
 
 **无需密钥即可在本机翻译，也可接入能参考聊天记录的模型。**
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.5.0/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%202.5-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载 2.5"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/en.html#demo"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-34314B?style=for-the-badge" alt="在线体验"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E9%A1%B9%E7%9B%AE-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="支持项目"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.5.1/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%202.5-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载 2.5"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/en.html#demo"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-34314B?style=for-the-badge" alt="在线体验"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E9%A1%B9%E7%9B%AE-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="支持项目"></a>
 
 [快速开始](#快速开始) · [上下文怎样影响翻译](#上下文怎样影响翻译) · [翻译模式](#翻译模式) · [接入 API](#在线服务与-api) · [操作方式](#操作方式) · [兼容性](#兼容性)
 
@@ -20,7 +20,7 @@
 
 ## 快速开始
 
-1. 关闭 GTA San Andreas，[下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.5.0/SAMPTranslator.zip)，移除旧版翻译插件。
+1. 关闭 GTA San Andreas，[下载 SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.5.1/SAMPTranslator.zip)，移除旧版翻译插件。
 2. 将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。Windows 上需要 ASI 加载器，压缩包不含游戏和加载器。
 3. 启动 SA-MP，按 **Ctrl + Alt + T**，在菜单顶部选择 **ZH**。设置**服务器语言**和**你的语言**，然后打开顶部的总开关。插件会自动检测并记住每个服务器的编码。
 
@@ -174,7 +174,7 @@ OpenAI 可直接选择 **OpenAI** 预设。其他模型请选择 **OpenAI Compat
 
 中文菜单不代表所有服务器都能收发或显示中文。UTF-8 可以承载中文，旧编码可能无法发送中文译文。原生聊天和对话框的字形覆盖也由游戏控制，无法安全显示的内容会保留原文。
 
-CEF 翻译属于实验功能。进程内适配器已在 CEF 140 和 150 的测试环境中检查。独立浏览器进程需要兼容的适配器。[CEF 兼容性说明](docs/cef.md)
+CEF 翻译属于实验功能。进程内适配器已在 CEF 140、150 和 154 的测试环境中检查。独立浏览器进程需要兼容的适配器。[CEF 兼容性说明](docs/cef.md)
 
 [验证状态（英文）](docs/VALIDATION.md) · [反馈问题](https://github.com/moreveal/samp-translator/issues)
 

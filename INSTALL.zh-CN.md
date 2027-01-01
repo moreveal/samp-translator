@@ -11,7 +11,7 @@
 ## 安装或更新
 
 1. **关闭 GTA。** 更新前移除旧版翻译器，确保启动时只加载一份。已有的 ASI 加载器可以继续使用。
-2. 从 [2.5 发布页](https://github.com/moreveal/samp-translator/releases/tag/v2.5.0) 下载 **SAMPTranslator.zip**，解压后将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。单独下载的 **SAMPTranslator.asi** 是同一个插件，二选一即可。GitHub 的 **Source code** 压缩包是源代码，不是安装包。
+2. 从 [2.5 发布页](https://github.com/moreveal/samp-translator/releases/tag/v2.5.1) 下载 **SAMPTranslator.zip**，解压后将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。单独下载的 **SAMPTranslator.asi** 是同一个插件，二选一即可。GitHub 的 **Source code** 压缩包是源代码，不是安装包。
 3. **确认已安装能加载该目录中插件的 ASI 加载器。** 安装包不含游戏、ASI 加载器或模型权重；没有加载器时，仅放入 ASI 文件不会让插件启动。
 4. 启动 SA-MP，按 **Ctrl + Alt + T** 打开设置。在菜单顶部的语言选择器中选择 **ZH**，即可使用简体中文界面。
 5. 设置 **服务器语言** 和 **你的语言**。例如，在英语服务器上想看中文，就将两项分别设为 **英语** 和 **中文**。菜单语言只影响设置界面，不会替你选择翻译方向。

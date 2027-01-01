@@ -20,5 +20,5 @@ SAMP Translator 可以直接在游戏里翻译聊天、对话框、玩家头顶�
 
 先说明兼容范围：目标客户端是 **0.3.7 R1、R3-1、R5-1 和 0.3.DL-1**，已有测试环境检查，完整的游戏内验证仍未完成。中文显示和发送受服务器编码及游戏字体限制，中文菜单不代表所有服务器都支持中文。CEF 界面翻译是实验功能，也并非所有自定义启动器都适用。
 
-下载：[SAMP Translator 2.5](https://github.com/moreveal/samp-translator/releases/tag/v2.5.0)<br>
+下载：[SAMP Translator 2.5](https://github.com/moreveal/samp-translator/releases/tag/v2.5.1)<br>
 项目与问题反馈：[moreveal/samp-translator](https://github.com/moreveal/samp-translator)
