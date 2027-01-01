@@ -98,7 +98,7 @@ pub(crate) fn dialog<'a>(fields: impl Iterator<Item = (Option<Field>, &'a [u8])>
 pub(super) struct Scope {
     plain: Option<Key>,
     surface: u16,
-    field: Option<Field>,
+    pub(super) field: Option<Field>,
     context: Option<Key>,
     history: Option<Key>,
 }

@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn document(text: &str) -> Document {
     Document::new(text.as_bytes(), Page::Utf8, &[]).unwrap()
 }
-pub(super) fn wait_until(ready: impl Fn() -> bool) {
+pub(super) fn wait_until(mut ready: impl FnMut() -> bool) {
     let start = Instant::now();
     loop {
         tick();
@@ -715,4 +715,93 @@ fn late_completion_cannot_overwrite_a_replacement() {
     let _next = attach(&dir);
     assert!(matches!(get().lookup(),Lookup::Hit(v) if v=="Новое"));
     drop(frame);
+}
+
+#[test]
+fn recent_retry_uses_the_original_query_after_the_window_closes() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    let _session = attach(&dir);
+    let (mut llm, requests, replies) = ready_llm(8);
+    let doc = document("Puerta");
+    assert!(matches!(render(&doc, &mut llm, 8, false), Output::Pending));
+    assert!(llm.poll());
+    let first: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+    complete(&replies, &first, &["Gate"]);
+    assert!(llm.poll());
+    assert_eq!(render(&doc, &mut llm, 8, false).tagged(0).unwrap(), "Gate");
+    request_again("Puerta");
+    retry_recent(&mut llm, 0);
+    let route = llm.memory_route;
+    llm.memory_route = [55; 32];
+    retry_recent(&mut llm, 8);
+    assert!(llm.poll() && requests.try_recv().is_err());
+    llm.memory_route = route;
+    retry_recent(&mut llm, 8);
+    assert!(llm.poll());
+    let next: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+    assert_eq!(next.items, ["Puerta"]);
+    complete(&replies, &next, &["Door"]);
+    assert!(llm.poll());
+    assert!(browser::tests::displayed("Door"));
+    retry_recent(&mut llm, 8);
+    assert!(llm.poll() && requests.try_recv().is_err());
+}
+
+#[test]
+fn recent_retry_bypasses_only_the_requested_completed_chat_line() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    let _session = attach(&dir);
+    let (mut worker, requests, replies) = ready_service(false);
+    let draw = |s: &mut Service, slot, text: &str| {
+        let row = crate::client::Row {
+            slot, stamp: 1, body: text.as_bytes().to_vec(), prefix: vec![], color: 1, prefix_color: 0,
+        };
+        crate::view::decoded(&row, &document(text), Some(s)).0[0].1.clone()
+    };
+    worker.cache.insert("Puerta".into(), "Gate".into());
+    worker.cache.insert("Casa".into(), "House".into());
+    assert_eq!(draw(&mut worker, 1, "Puerta"), "Gate");
+    assert_eq!(draw(&mut worker, 2, "Casa"), "House");
+    worker.cache.clear();
+    request_again("Puerta");
+    assert_eq!(draw(&mut worker, 2, "Casa"), "House");
+    draw(&mut worker, 1, "Puerta");
+    assert_eq!(requests.try_recv().unwrap().0, "Puerta");
+    replies.send("Door".into()).unwrap();
+    assert!(worker.poll());
+    assert_eq!(draw(&mut worker, 1, "Puerta"), "Door");
+    assert!(browser::tests::displayed("Door"));
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
+fn recent_chat_retry_accepts_a_changed_history_without_reusing_the_old_answer() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    let _session = attach(&dir);
+    let (mut llm, requests, replies) = ready_llm(1);
+    let doc = document("Puerta");
+    {
+        let _frame = frame(1, &doc, None, false);
+        let mut earlier = ticket(&llm.memory_route, true, None, "Puerta").unwrap();
+        earlier.history = Some([9; 32]);
+        earlier.key = scope::bind(earlier.base, earlier.history.unwrap());
+        earlier.offer("Puerta", "Gate", earlier);
+    }
+    request_again("Puerta");
+    assert!(matches!(render(&doc, &mut llm, 1, false), Output::Pending));
+    assert!(with(|s| s.repeat.is_none()).unwrap());
+    wait_until(|| {
+        assert!(llm.poll());
+        let Ok((message, _, _)) = requests.try_recv() else { return false };
+        let batch: Batch = serde_json::from_str(&message).unwrap();
+        assert_eq!(batch.items, ["Puerta"]);
+        complete(&replies, &batch, &["Door"]);
+        true
+    });
+    assert!(llm.poll());
+    assert_eq!(render(&doc, &mut llm, 1, false).tagged(0).unwrap(), "Door");
+    assert!(browser::tests::displayed("Door"));
 }

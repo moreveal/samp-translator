@@ -31,7 +31,7 @@ Choose **On CPU** to use Firefox Translations. The Russian-to-English pack uses 
 - Enable outgoing chat translation to preview a translation below the input. **Enter** sends the translation. **Right Shift + Enter** sends exactly what you typed.
 - For slash commands, the draft and arrow include the original command word and the translated text together. The client handles bare commands and numeric-only arguments directly. A translated command must fit one message. Check server parameters before sending. The translator cannot know every server's private commands. Disable outgoing translation before entering sensitive information in chat.
 - Click the up arrow to edit a completed translation in the input. Press Enter to send your edits without translating them again.
-- Enable dialog replies separately. Password fields are excluded. Use Enter if another plugin handles the confirmation button.
+- Enable dialog replies separately. The preview sits outside the dialog so the buttons stay visible. Password fields are excluded. Use Enter if another plugin handles the confirmation button.
 - Server limits still apply. Confirm each part of a long outgoing message separately. The mod avoids replacing unsupported characters with question marks.
 
 ![Editing a translated chat message](draft.png)

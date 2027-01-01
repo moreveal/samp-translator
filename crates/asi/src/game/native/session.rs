@@ -465,6 +465,9 @@ pub(crate) fn session(
             }
         });
         if !demo {
+            if active && let Some(worker) = service.as_deref_mut() {
+                crate::memory::retry_recent(worker, selected.enabled);
+            }
             listener.tick(&root, mode, current_chat, previous_chat, codec,
                 active && visible && effective & CHAT_TRANSLATION != 0, service.as_deref_mut());
         }

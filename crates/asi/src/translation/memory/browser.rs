@@ -11,7 +11,7 @@ pub(super) struct Row {
     id: u64,
     pub(super) source: String,
     text: String,
-    recent: bool,
+    replay: Option<std::sync::Arc<super::Replay>>,
     sample: bool,
 }
 fn clean(value: &str) -> String {
@@ -38,6 +38,12 @@ impl Ticket {
             return;
         }
         let b = &mut m.browser;
+        if b.pending.is_none() && b.recent.iter().any(|r| r.key == self.key && r.bound == bound.key) {
+            return;
+        }
+        let replay = super::FRAME.with_borrow(|f| f.map(|frame| std::sync::Arc::new(super::Replay {
+            frame, ticket: self, bound: bound.key, query: source.to_owned(),
+        })));
         if b.pending.is_some_and(|(key, doc)| {
             doc == self.doc
                 && (key == self.key || self.corrected())
@@ -49,6 +55,7 @@ impl Ticket {
                 row.key = self.key;
                 row.bound = bound.key;
                 row.text = clean(text);
+                row.replay = replay.clone();
             }
         }
         if b.recent
@@ -68,7 +75,7 @@ impl Ticket {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             source: clean(&crate::online::visible_key(source)),
             text: clean(text),
-            recent: true,
+            replay,
             sample: false,
         });
     }
@@ -110,7 +117,7 @@ impl Request {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             source,
             text,
-            recent: false,
+            replay: None,
             sample,
         }
     }
@@ -217,9 +224,9 @@ unsafe extern "C" fn cache_view(
             let Some(r) = m.browser.rows.iter().find(|r| r.id == id).cloned() else {
                 return 0;
             };
-            if op == 3 && r.recent {
+            if op == 3 && let Some(replay) = r.replay {
                 m.browser.pending = Some((r.key, r.doc));
-                m.choice = Some(r.key);
+                m.choice = Some(replay);
                 m.expired = false;
             } else if op == 4 && m.browser.remove.is_none() {
                 m.browser.remove = Some((r.key, r.bound));
@@ -240,7 +247,7 @@ unsafe extern "C" fn cache_view(
     for (i, r) in m.browser.rows.iter().take(LIMIT).enumerate() {
         let dest = unsafe { &mut *items.add(i) };
         dest.id = r.id;
-        dest.flags = u32::from(r.recent) | (u32::from(r.sample) << 1);
+        dest.flags = u32::from(r.replay.is_some()) | (u32::from(r.sample) << 1);
         for (out, s) in [(&mut dest.source, &r.source), (&mut dest.text, &r.text)] {
             out[..s.len()].copy_from_slice(s.as_bytes());
             out[s.len()] = 0;

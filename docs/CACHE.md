@@ -10,7 +10,7 @@ Cache hits never trigger background API checks. **Cache entries** opens a search
 
 The trash button asks for confirmation on the selected row. Cancel appears under the original click. Deletion invalidates the corresponding memory and disk keys. A visible source may need a fresh translation on its next draw. Removing a saved example prevents the session from offering that example again. Clearing all data is a separate action.
 
-**Translate again** is available for recent items. A selection expires after three seconds if the renderer cannot reproduce its original scope. A matching selection evicts the answer, schedules deletion and requests a fresh translation. A rejected substitution suspends the associated session pattern. A generation check prevents an older completion from restoring the invalidated disk record. The control never sends player input.
+**Translate again** is available for recent items. The session retains the exact query and its scope for each recent item. A visible chat line bypasses its completed display entry on request. When the original surface has closed, the active incoming worker can process the query with available context. The request expires after three seconds if no matching enabled route accepts it. A matching selection evicts the answer, schedules deletion and requests a fresh translation. A rejected substitution suspends the associated session pattern. A generation check prevents an older completion from restoring the invalidated disk record. The control never sends player input.
 
 Four of sixteen partitions are reserved for chat and twelve for other surfaces. This trades spare capacity on quiet servers for isolation from one-off traffic. Separate 1 MiB session maps cover new chat and UI answers between checkpoints.
 

@@ -113,7 +113,7 @@ pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line
         // Preserve old deliveries on redraw. A new native delivery of the
         // same bytes must pass through the contextual lookup again.
         let id = service.history.delivery.unwrap_or(u64::from(row.slot));
-        if service.fresh {
+        if service.fresh || crate::memory::retry_chat(doc) {
             service.history.bodies.remove(&id);
         }
         if let Some(parts) = service.history.get(id, doc) {

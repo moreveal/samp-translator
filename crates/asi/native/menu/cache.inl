@@ -157,7 +157,7 @@ void entries(float x,float y,float w,float h,bool demo,bool enabled,bool error){
     const unsigned flags=demo?1:cache_view(0,0,nullptr,nullptr,0);
     const char *note=error?tr("Ошибка диска. Проверьте доступ.","Disk error. Check access.","Помилка диска. Перевірте доступ.","磁盘错误。请检查权限。"):
         p.confirm?tr("Удалить эту запись из кэша?","Delete this cache entry?","Видалити цей запис кешу?","删除此缓存条目？"):
-        flags&4?tr("Контекст уже недоступен","Context no longer available","Контекст уже недоступний","上下文已失效"):
+        flags&4?tr("Проверьте язык и подключение","Check language and connection","Перевірте мову та з’єднання","请检查语言和连接"):
         p.notice>now?tr("Повтор запрошен","Retry requested","Повтор запитано","已请求重试"):
         p.saved?tr("Оригинал и перевод","Original and translation","Оригінал і переклад","原文和译文"):
         tr("Перевести заново","Translate again","Перекласти знову","重新翻译");

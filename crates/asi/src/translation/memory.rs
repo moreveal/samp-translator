@@ -64,7 +64,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 #[derive(Default)]
 struct Menu {
     assisted: bool,
-    choice: Option<Key>,
+    choice: Option<std::sync::Arc<Replay>>,
     browser: browser::Browser,
     expired: bool,
     session: u64,
@@ -110,8 +110,18 @@ pub(crate) fn assisted() -> bool {
 impl Ticket {
     pub(crate) fn repeat(self) -> bool {
         with(|s| {
-            if s.repeat.is_some_and(|(k, _)| k == self.key) {
-                s.repeat = None;
+            if s.repeat.as_ref().is_some_and(|(r, _)| r.matches(self)) {
+                let (r, _) = s.repeat.take().unwrap();
+                if r.bound != self.key {
+                    s.revoke(r.bound);
+                }
+                if r.ticket.key != self.key {
+                    if r.ticket.key != r.bound {
+                        s.revoke(r.ticket.key);
+                    }
+                    s.revoke(self.key);
+                }
+                s.retrying = Some(r);
                 return true;
             }
             false
@@ -129,6 +139,7 @@ fn with<T>(f: impl FnOnce(&mut Session) -> T) -> Option<T> {
     SESSION.with(|s| s.borrow_mut().as_mut().map(f))
 }
 
+#[derive(Clone, Copy)]
 struct Frame {
     surface: u16,
     doc: Key,
@@ -196,7 +207,22 @@ impl Ticket {
     pub(crate) fn record(self, source: &str, value: &str, hit: bool) {
         // Online queues verify the history at dispatch. A subsequent incoming
         // line cannot change the context that the provider already received.
-        with(|s| s.record(self, source, value, hit));
+        let retry = with(|s| {
+            s.record(self, source, value, hit);
+            if s.retrying.as_ref().is_some_and(|r| r.matches(self) && r.query == source)
+                && s.revoked.get(&self.key).is_none_or(|v| *v <= self.generation)
+            {
+                return s.retrying.take();
+            }
+            None
+        }).flatten();
+        if let Some(r) = retry {
+            // A closed window will not draw again to update the menu.
+            let _guard = FrameGuard(FRAME.replace(Some(r.frame)));
+            let mut shown = self;
+            shown.key = self.history.map_or(self.base, |h| scope::bind(self.base, h));
+            shown.offer(source, value, self);
+        }
     }
     pub(crate) fn reject(self) {
         with(|s| {
@@ -251,7 +277,8 @@ struct Session {
     barrier: bool,
     credit: u64,
     assisted: bool,
-    repeat: Option<(Key, Instant)>,
+    repeat: Option<(std::sync::Arc<Replay>, Instant)>,
+    retrying: Option<std::sync::Arc<Replay>>,
     deferred: VecDeque<Command>,
     revoked: HashMap<Key, u64>,
     generation: u64,
@@ -297,6 +324,7 @@ impl Session {
             credit: 0,
             assisted: false,
             repeat: None,
+            retrying: None,
             deferred: Default::default(),
             revoked: Default::default(),
             generation: 0,
@@ -305,6 +333,8 @@ impl Session {
     }
     fn reset(&mut self) {
         self.credit = 0;
+        self.repeat = None;
+        self.retrying = None;
         self.epoch = NEXT.fetch_add(1, Ordering::Relaxed);
         self.parts = Default::default();
         self.pending.clear();
@@ -447,11 +477,13 @@ impl Session {
                 }
             }
             if let Some(k) = menu.choice.take() {
+                self.retrying = None;
                 self.repeat = Some((k, Instant::now()));
                 self.revision = self.revision.wrapping_add(1);
             }
             if self
                 .repeat
+                .as_ref()
                 .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3))
             {
                 self.repeat = None;
@@ -646,6 +678,57 @@ pub(crate) fn renew(surface: u16, doc: &Document) {
             }
         }
     });
+}
+
+// Keep the exact model input, including alignment markers, in the bounded
+// recent list. Never reconstruct a request from the menu's display string.
+struct Replay {
+    frame: Frame,
+    ticket: Ticket,
+    bound: Key,
+    query: String,
+}
+
+impl Replay {
+    fn matches(&self, t: Ticket) -> bool {
+        self.ticket.epoch == t.epoch && self.ticket.surface == t.surface
+            && self.ticket.doc == t.doc && self.ticket.base == t.base
+    }
+}
+
+pub(crate) fn retry_chat(doc: &Document) -> bool {
+    with(|s| s.repeat.as_ref().is_some_and(|(r, _)| {
+        r.ticket.surface == 1 && r.ticket.doc == Key::from(Sha256::digest(doc.raw()))
+    })).unwrap_or(false)
+}
+
+// A visible draw gets first choice, including the normal template correction
+// path. A closed surface can still use its existing incoming worker.
+pub(crate) fn retry_recent(service: &mut crate::service::Service, enabled: u32) {
+    use crate::pipeline::Engine;
+    let Some(r) = with(|s| s.repeat.as_ref().map(|(r, _)| r.clone())).flatten() else { return };
+    let surface = r.ticket.surface;
+    let bit = match surface {
+        16 => crate::compat::SCREEN_TEXT_OFF,
+        256 => crate::surfaces::OBJECT_TEXT,
+        _ => u32::from(surface),
+    };
+    if enabled & bit == 0 || r.ticket.stale() { return; }
+    let worker = match service.paths.get_mut(&surface) {
+        Some(path) => path.as_mut(),
+        None => service,
+    };
+    if !worker.available() || worker.awaiting_row(&r.query)
+        || r.frame.scope.base(&worker.memory_route, worker.memory_llm(), &r.query) != Some(r.ticket.base)
+    {
+        return;
+    }
+    let previous = (worker.selected, worker.field);
+    worker.selected = surface;
+    worker.field = r.frame.scope.field;
+    let _frame = FrameGuard(FRAME.replace(Some(r.frame)));
+    let _ = worker.query(&r.query, false);
+    (worker.selected, worker.field) = previous;
 }
 
 pub(crate) struct FrameGuard(Option<Frame>);
