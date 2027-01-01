@@ -51,32 +51,37 @@ pub(crate) fn start(root: &std::path::Path) {
     };
     let log = root.join("startup.log");
     let _ = std::thread::Builder::new().spawn(move || {
-        // Share one startup snapshot. Browser instances may appear later
-        // inside a supported host, but an absent host needs no polling.
-        std::thread::sleep(Duration::from_secs(1));
-        let mut modules = [0usize; 512];
-        let capacity = std::mem::size_of_val(&modules) as u32;
-        let mut bytes = 0;
-        let ok = unsafe {
-            K32EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr().cast(), capacity, &mut bytes)
-        };
-        let mut log = std::fs::OpenOptions::new().append(true).open(log).ok();
-        if ok == 0 || bytes > capacity {
-            if let Some(file) = log.as_mut() {
-                let _ = writeln!(file, "CEF unavailable: incomplete module list");
+        // Browser libraries can appear after the first native frame. Retry
+        // only the cheap export lookup. The external adapter attaches once.
+        let mut external = None;
+        let mut previous = "";
+        for wait in [1, 1, 2, 4, 8, 15, 30] {
+            std::thread::sleep(Duration::from_secs(wait));
+            let mut modules = [0usize; 512];
+            let capacity = std::mem::size_of_val(&modules) as u32;
+            let mut bytes = 0;
+            let ok = unsafe {
+                K32EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr().cast(), capacity, &mut bytes)
+            };
+            let result = if ok == 0 || bytes > capacity {
+                Err("incomplete module list")
+            } else {
+                let loaded = &modules[..bytes as usize / size_of::<usize>()];
+                external.get_or_insert_with(|| unsafe { transport::install(loaded) });
+                unsafe { in_process::install(loaded) }
+            };
+            let label = result.err().unwrap_or("attached, waiting for browser");
+            if label != previous {
+                if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(&log) {
+                    let host = external.map_or("pending", |outcome| outcome.err().unwrap_or("active"));
+                    let _ = writeln!(file, "CEF external: {host}. In-process: {label}.");
+                }
+                previous = label;
             }
-            return;
-        }
-        let loaded = &modules[..bytes as usize / size_of::<usize>()];
-        let external = unsafe { transport::install(loaded) };
-        let internal = unsafe { in_process::install(loaded) };
-        if let Some(mut file) = log {
-            let _ = writeln!(file, "CEF external: {}. In-process: {}.",
-                external.err().unwrap_or("active"),
-                if internal { "active" } else { "no compatible API" });
-        }
-        if internal {
-            unsafe { in_process::run() };
+            if result.is_ok() {
+                unsafe { in_process::run(&log) };
+                return;
+            }
         }
     });
 }
@@ -340,14 +345,14 @@ mod tests {
         let modules = [host as usize];
         unsafe {
             assert!(transport::install(&modules).is_err());
-            assert!(!in_process::install(&modules));
+            assert!(in_process::install(&modules).is_err());
         }
     }
 
     #[test]
     fn bootstrap_commands_stay_small_after_configuration() {
         let config=json!({"enabled":true,"collectOnly":false,"epoch":u32::MAX,"external":false,"bridge":"samp-translator-4294967295"}).to_string();
-        assert_eq!(DOM_STAGES.len(), 17);
+        assert_eq!(DOM_STAGES.len(), 18);
         for stage in DOM_STAGES.iter() {
             assert!(stage.replace("__CEF_CONFIG__", &config).len() <= 1024);
         }

@@ -361,7 +361,7 @@ pub(crate) fn session(
         }
         if !demo {
             crate::gta::configure(selected.enabled & SCREEN_TEXT_OFF != 0);
-            crate::cef::configure(selected.enabled & 2048 != 0);
+            crate::cef::configure(selected.enabled & crate::compat::CEF_OFF != 0);
         }
         let workers = translators.active_workers();
         let status = workers.status(active);

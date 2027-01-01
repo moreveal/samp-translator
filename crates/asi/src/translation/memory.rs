@@ -222,6 +222,11 @@ impl Ticket {
             let mut shown = self;
             shown.key = self.history.map_or(self.base, |h| scope::bind(self.base, h));
             shown.offer(source, value, self);
+            if self.surface == 32 {
+                // Invalidate the document's exact answers only after the
+                // requested replacement passed the worker's final checks.
+                crate::surfaces::refresh_cef();
+            }
         }
     }
     pub(crate) fn reject(self) {
@@ -710,6 +715,7 @@ pub(crate) fn retry_recent(service: &mut crate::service::Service, enabled: u32) 
     let surface = r.ticket.surface;
     let bit = match surface {
         16 => crate::compat::SCREEN_TEXT_OFF,
+        32 => crate::compat::CEF_OFF,
         256 => crate::surfaces::OBJECT_TEXT,
         _ => u32::from(surface),
     };

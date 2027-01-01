@@ -112,6 +112,7 @@ static DISPLAY_EPOCH: AtomicU32 = AtomicU32::new(1);
 static CEF_EPOCH: AtomicU32 = AtomicU32::new(1);
 pub(crate) fn display_epoch() -> u32 { DISPLAY_EPOCH.load(Ordering::Acquire) }
 pub(crate) fn cef_epoch() -> u32 { CEF_EPOCH.load(Ordering::Acquire) }
+pub(crate) fn refresh_cef() { CEF_EPOCH.fetch_add(1, Ordering::AcqRel); }
 static EPOCH: AtomicU32 = AtomicU32::new(1);
 pub(crate) fn translation_epoch() -> u32 {
     EPOCH.load(Ordering::Acquire)
@@ -440,7 +441,7 @@ pub fn configure(flags: u32, page: u32) {
         materials::invalidate(flags);
         EPOCH.fetch_add(1, Ordering::AcqRel);
         DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel);
-        CEF_EPOCH.fetch_add(1, Ordering::AcqRel);
+        refresh_cef();
         OUTGOING_EPOCH.fetch_add(1, Ordering::AcqRel);
         dynamic::clear_replay();
         *q = Queue {
@@ -630,7 +631,7 @@ pub fn invalidate_routes(routes: crate::online::Changes) {
             q.labels = Default::default();
         }
         if mask & 16 != 0 { DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel); }
-        if mask & 32 != 0 { CEF_EPOCH.fetch_add(1, Ordering::AcqRel); }
+        if mask & 32 != 0 { refresh_cef(); }
         if mask & Surface::Material.route() != 0 {
             materials::invalidate(q.flags);
         }

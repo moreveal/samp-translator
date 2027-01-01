@@ -32,28 +32,45 @@ must fit in 2048 UTF-16 code units to enter this cache. Restoring the
 same source or recreating a label can reuse its answer immediately.
 Writes are limited to 128 per 16 ms to bound feedback from page scripts.
 Disabling translation, changing the epoch or navigating the top-level
-document discards this cache. The bridge no longer writes a diagnostic log.
+document discards this cache. A successful manual retry refreshes the
+browser epoch so a previous answer cannot mask the correction.
+
+A CSS transition can reveal a label without any DOM mutation. The bridge
+briefly rechecks up to 128 nodes with known answers, at most 16 times per
+hidden interval. It retains a reply to a previously visible label if its
+source, revision and frame still match. Only a visible node can receive a
+write. Persistently hidden nodes fall back to the one-second sweep.
 
 Run `python tests/check-cef-frames.py` from the repository root with Chrome
 installed to exercise both simulated transports. The fixture checks one
 request across 14 replacements before the first reply and one request
 including the initial translation across six subsequent redraws. It counts
-bridge requests. Model execution and live client rendering require separate
-checks.
+bridge requests. A second check reveals a cached label and a label hidden
+during its reply through a stylesheet change. Both must appear within
+80 ms of visibility in the virtual clock without another request. A changed
+source and a detached frame must reject a stale reply. Model execution
+and live client rendering require separate checks.
 
-Both transports use one module list one second after the chat adapter starts.
-An absent host leaves no background search running. The external transport
-checks for a unique callback pair and a browser resolver before copying
-only the resolver owner's image. If that allocation fails, external discovery
-stops and the in-process API remains independent. See `startup.log` for both
-results. A host library loaded after this check is skipped for the session.
-Revisit the timing if a supported launcher loads its library later.
+Both transports start with the first complete module list, normally one
+second after the chat adapter starts. The external adapter checks for a
+unique callback pair and browser resolver once. Only the resolver owner's
+image is copied. A failed allocation leaves the in-process API independent.
+If the browser library loads late, the in-process adapter repeats the export
+lookup after increasing delays. It stops searching after seven attempts
+over about one minute. After attachment, a deferred UI task retries with
+a delay capped at two seconds.
 
-The in-process transport discovers CEF interfaces in loaded modules,
-verifies the selected ABI without changing it and posts work to the CEF
-UI thread. It supports the C API layouts verified with the installed
-CEF 140 and 150 libraries. The hashes describe the actual interface layout.
-Unknown ABIs leave the independent external transport available.
+The in-process adapter requires a single provider of the browser lookup
+and UI task exports. It retains the provider and revalidates both entry
+points. It never requests, selects or filters a CEF version or API hash.
+On the UI thread it checks the readable prefix and executable methods
+needed for each operation, then verifies that the browser reports the
+requested identifier. Appending methods to a table is compatible. A
+short table, missing method or mismatched identifier stops that operation.
+A future incompatible change to a method's meaning or calling convention
+still requires investigation. Look for `UI task accepted`, `browser and
+main frame verified` and `document bridge active` in `startup.log`.
+
 Late browser discovery scans IDs up to 8192 in bounded increments and
 polls known browsers directly. At most 32 browser callbacks and documents
 are retained for a process session. This is a practical limit, not a
@@ -70,7 +87,9 @@ scheduler. CEF has its own admission lane alongside chat, history, GTA text and 
 A reply is applied only to the same document generation, translation epoch,
 node and source revision. Disabling CEF restores still-owned edits.
 When the main document is replaced, older document messages are rejected.
-Source text remains session-scoped.
+Node identities and bridge messages remain session-scoped. The shared
+[translation cache](CACHE.md) can retain eligible original queries and
+translations across launches when saving is enabled for the server.
 
 ## Verification
 
@@ -79,13 +98,19 @@ Source text remains session-scoped.
   the 89,407,488-byte request observed in build E30AD00FFBC3BF4A can
   fail without terminating the process. Check the missing-host and owner
   selection tests separately. On a client without CEF, verify one startup
-  result and no repeated discovery after switching windows.
+  result for an unchanged discovery state. Changing windows must not
+  restart discovery.
 - The owner confirmed replacement in the actual external-host Arizona client
   using the earlier isolated ASI.
 - The common DOM fixture passed capture, replacement, external change,
   stale reply rejection and restoration on the installed 140 and 150 DLLs.
 - The integrated in-process adapter received a synthetic page source through
   the actual CEF UI-task and mailbox callback path on both DLLs.
+- With the capability-based adapter, isolated x86 hosts using the local
+  150 and 154 libraries received a synthetic document, applied a test
+  reply, restored the source on disable and excluded the password value
+  from requests. These tests use a private local page and a controlled
+  reply. They do not establish launcher UI coverage.
 - The initial callback-lifetime implementation crashed its isolated hosts.
   The bounded process-lifetime callback pool passed the repeated host check.
 - Rust tests cover disabled/stale admission, duplicate messages and memory
@@ -93,8 +118,11 @@ Source text remains session-scoped.
 - The owner confirmed automatic CEF translation working in the actual Arizona
   client with the integrated build AB1B9BA38021D2A0. Other launcher and
   server combinations still require independent in-game verification.
-- The final integration checks passed 88 Rust tests and the DX9 preview,
-  including settings-window dragging. Existing ignored tests were excluded.
+- The owner confirmed the translated player menu on Advance with build
+  B69FFD816FE8. The subsequent visibility fix was tested separately in
+  Chrome and isolated x86 hosts using CEF 150 and 154. In the local hosts,
+  a recreated label took 16–18 ms to update after its opacity changed.
+  The test used a prepared answer. Actual in-game latency remains unmeasured.
 
 ## Bounded bootstrap installation
 
@@ -137,9 +165,10 @@ Contextual or alignment requests retain their full input key.
 The cache uses least-recently-used eviction, at most 1024 entries and a
 1 MiB accounted budget for keys, values and entry metadata per active
 service. Container allocation overhead remains bounded by the entry limit.
-Results are kept only in RAM.
+This service cache stays in RAM. The per-server cache has separate
+retention, validation and storage limits.
 
-CEF may complete up to 16 ready cache hits per scheduler visit even while
-an unrelated model request is busy. Reopening a document creates new node
-identities, but does not require new inference for resident exact requests.
-Misses still enter the same model admission path as other surfaces.
+CEF checks every pending revision on each scheduler visit. Ready hits
+can complete while an unrelated model request is busy. Reopening a
+document creates new node identities. Resident exact requests can reuse
+their validated answers. Misses enter the normal model admission path.

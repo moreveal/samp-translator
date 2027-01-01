@@ -10,7 +10,15 @@ On a private client, open the same help window in two separate processes on the 
 
 ## Client checks
 
+Run `python tests/check-cef-frames.py` for both browser transports and
+`cef_labels_survive_reopen_and_only_retry_with_the_browser_enabled` for
+the server cache. Reopen a previously translated menu during a fade and
+check that the original does not linger. Retry one recent label and verify
+the new answer replaces the old one. See [CEF checks](cef.md).
+
 For unavailable incoming features, inspect fixture cases 51 and 52 (`disabled-label` in English and `disabled-bubble` in Russian). Hover the label and switch. Check that the tooltip identifies the unavailable feature and explains where to look for details. Save another setting while a route is missing. Restore the route and check that the previous switch choice returns.
+
+For incoming [ImGui chat](IMGUI-CHAT.md), run `room_shared_text`, `room_history_matches_complete_imgui_documents`, `room_and_world_activation` and `room_flow_activation` with both optional images. Test a cold start without timestamps or history, separate timestamps, per-row vertical clips, wraps with and without a visible space, eight outline passes, cached measurements, duplicate deliveries and unrelated UI. Run `previous_counted_scope` with the historical mapped image. Run the separate [texture-managed atlas fixture](BUILD.md) after changing font selection.
 
 For replacement chat fonts, run room_font_refresh_preserves_selected_face_and_icons, room_profile and previous_room_image with the current and historical images. Verify full and limited faces, a changed glyph index, a missing replacement, preserved color tags and non-Latin input. On a private client switch fonts while the same translated message is visible. Check row widths, tabs, settings, icons, original text on hover and unchanged outgoing Unicode.
 

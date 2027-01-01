@@ -48,6 +48,38 @@ for external in ['true','false']:
     }
    },25);
  },600);
+ // Reveal through CSSOM, like an opacity transition, without a DOM mutation.
+ // Both windows open between periodic sweeps.
+ const sheet=document.createElement("style");
+ sheet.textContent=".fade{opacity:0}";
+ document.head.append(sheet);
+ const fade=sheet.sheet.cssRules[0].style;
+ let warmMs=-1,lateMs=-1,lateRequests=0,hiddenWrites=0,late;
+ setTimeout(()=>{
+   late=document.createElement("p");late.textContent="Delayed";
+   document.body.append(late);
+ },2130);
+ setTimeout(()=>{
+   const menu=document.createElement("div");
+   menu.className="fade";menu.textContent="Nested";
+   document.body.append(menu);
+   const changed=menu.cloneNode(true);
+   document.body.append(changed);
+   setTimeout(()=>{changed.textContent="123"},20);
+   setTimeout(()=>{
+     if(menu.textContent!=="Nested"||late.textContent!=="Delayed")hiddenWrites++;
+     const opened=performance.now();
+     fade.opacity="1";
+     const probe=setInterval(()=>{
+       if(menu.textContent==="Translated"&&warmMs<0)warmMs=performance.now()-opened;
+       if(late.textContent==="Translated"&&lateMs<0)lateMs=performance.now()-opened;
+     },5);
+     setTimeout(()=>{
+       if(changed.textContent!=="123")hiddenWrites++;
+       clearInterval(probe);menu.remove();late.remove();changed.remove();
+     },700);
+   },40);
+ },2380);
  const timer=setInterval(()=>{
  if(s.mailboxBusy&&!removed&&performance.now()>1800&&s.mailbox.contentDocument.body.textContent.includes('Updated hint')){
   s.mailbox.remove();removed=true;return;
@@ -59,6 +91,7 @@ for external in ['true','false']:
  for(const n of m.nodes){
   if(n.text==='Nested')repeats++;
   seen.add(n.text);
+  if(n.text==='Delayed'){lateRequests++;late.className='fade';}
   if(n.text==='Refreshing'){
    coldRequests++;
    setTimeout(()=>s.apply({...m,...n,text:'Translated'}),420);
@@ -79,13 +112,18 @@ for external in ['true','false']:
  setTimeout(()=>{inner.body.append('Dynamic');area.placeholder='Updated hint'},1800);
  setTimeout(()=>{if(stale)s.apply(stale)},3100);
  setTimeout(()=>{
- const ok=coldRequests===1&&coldShown&&repeats===1&&painted===6&&(EXTERNAL||removed)&&inner.querySelector('p').textContent==='Translated'&&document.querySelector('p').textContent==='Translated'&&inner.body.lastChild.data==='Translated'&&loaded>0&&loaded<1500&&search.value==='Private value'&&search.placeholder==='Translated'&&
+ const ok=warmMs>=0&&warmMs<=80&&lateMs>=0&&lateMs<=80&&lateRequests===1&&hiddenWrites===0&&coldRequests===1&&coldShown&&repeats===1&&painted===6&&(EXTERNAL||removed)&&inner.querySelector('p').textContent==='Translated'&&document.querySelector('p').textContent==='Translated'&&inner.body.lastChild.data==='Translated'&&loaded>0&&loaded<1500&&search.value==='Private value'&&search.placeholder==='Translated'&&
  area.placeholder==='Translated'&&area.value==='Secret'&&secret.placeholder==='Private hint'&&
- seen.has('Updated hint')&&!seen.has('Secret')&&!seen.has('Private value')&&!seen.has('Private hint')&&seen.size===71&&s.frames.size===2;
- f.remove();s.sweep();
- const clean=s.entries.size===66;
+ seen.has('Updated hint')&&!seen.has('Secret')&&!seen.has('Private value')&&!seen.has('Private hint')&&seen.size===72&&s.frames.size===2;
+ const old=inner.querySelector("p").firstChild,oldId=s.ids.get(old),entry=s.entries.get(oldId);
+ f.remove();
+ old.data=entry.source;entry.shown=null;s.answers.delete(entry.source);
+ s.complete(oldId,entry.revision,"Stale",{doc:inner});
+ const detached=!s.answers.has(entry.source);
+ s.sweep();
+ const clean=detached&&s.entries.size===66&&!s.waiting.size;
  install(false);
- document.body.innerText=ok&&clean&&search.placeholder==='Search'&&document.querySelector('p').textContent==='Main'?'PASS '+loaded:'FAIL '+JSON.stringify([loaded,ok,clean,seen.size,repeats,painted,coldRequests,coldShown]);
+ document.body.innerText=ok&&clean&&search.placeholder==='Search'&&document.querySelector('p').textContent==='Main'?'PASS '+JSON.stringify({loaded,warmMs,lateMs}):'FAIL '+JSON.stringify([loaded,ok,clean,seen.size,repeats,painted,coldRequests,coldShown,warmMs,lateMs,lateRequests,hiddenWrites]);
  },3700);
  </script>""".replace('EXTERNAL',external).replace('SCRIPT',js.replace('__CEF_CONFIG__','cfg'))
  path=root/'index.html'

@@ -2,28 +2,31 @@
  const config=__CEF_CONFIG__,key=Symbol.for("samp.translator.dom.v1");
  if(!document.body||!document.documentElement)return;
  const old=window[key];
- if(old&&old.epoch===config.epoch&&old.enabled===config.enabled&&old.config.collectOnly===config.collectOnly)return;
- if(old)old.stop();
+ if(old?.epoch===config.epoch&&old.enabled===config.enabled&&old.config.collectOnly===config.collectOnly)return;
+ old?.stop();
  if(!config.enabled){delete window[key];return;}
- const s={config,epoch:config.epoch,enabled:true,ready:false,stopped:false,returnReady:!config.external,
+ const s={config,epoch:config.epoch,enabled:true,returnReady:!config.external,
  doc:String(performance.timeOrigin)+"-"+Math.random().toString(36).slice(2),
- entries:new Map(),ids:new WeakMap(),queued:new Map(),serial:0,scheduled:false};
+ entries:new Map(),ids:new WeakMap(),queued:new Map(),serial:0};
  s.stop=()=>{
-  s.stopped=true;if(s.observer)s.observer.disconnect();clearInterval(s.timer);
+  s.stopped=true;s.observer?.disconnect();clearInterval(s.timer);clearTimeout(s.wake);
   for(const e of s.entries.values())if(e.node.isConnected&&e.shown!==null&&s.read(e.node)===e.shown)s.write(e.node,e.source);
-  s.entries.clear();s.queued.clear();if(s.mailbox)s.mailbox.remove();
+  s.entries.clear();s.queued.clear();s.mailbox?.remove();s.waiting?.clear();
  };
  window[key]=s;
 })();
 // @stage
 (()=>{const s=window[Symbol.for('samp.translator.dom.v1')];if(!s||s.ready)return;
 s.frames=new Map();
-s.live=d=>{
+s.live=(d,visible=true)=>{
  while(d!==document){
   const f=s.frames.get(d);
-  if(!f?.isConnected||f.contentDocument!==d||!f.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
-  const r=f.getBoundingClientRect(),w=f.ownerDocument.defaultView;
-  if(!w||!r.width||!r.height||r.right<=0||r.bottom<=0||r.left>=w.innerWidth||r.top>=w.innerHeight)return false;
+  if(!f?.isConnected||f.contentDocument!==d)return false;
+  if(visible){
+   if(!f.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
+   const r=f.getBoundingClientRect(),w=f.ownerDocument.defaultView;
+   if(!w||!r.width||!r.height||r.right<=0||r.bottom<=0||r.left>=w.innerWidth||r.top>=w.innerHeight)return false;
+  }
   d=f.ownerDocument;
  }
  return true;
@@ -95,11 +98,36 @@ s.remember=(source,answer)=>{
  s.answers.set(source,answer);
 };
 s.present=e=>{
- if(e.shown===e.source||!s.visible(e.node))return;
+ if(e.shown===e.source)return;
+ if(!s.visible(e.node)){s.defer(e.node);return;}
+ s.waiting.delete(e.node);s.tried.delete(e.node);
  // Bound observer feedback if the page immediately undoes every write.
  const now=performance.now();
  if(!s.until||now>=s.until){s.until=now+16;s.writes=0;}
  if(++s.writes<=128)s.write(e.node,e.shown);
+};
+})();
+// @stage
+(()=>{const s=window[Symbol.for('samp.translator.dom.v1')];if(!s||s.ready)return;
+// CSS transitions can reveal a cached label without another mutation.
+// Retry briefly, then leave persistently hidden nodes to the normal sweep.
+s.waiting=new Map();s.tried=new WeakSet();
+s.defer=n=>{
+ if(!n.isConnected||s.tried.has(n)||s.waiting.size>=128)return;
+ s.tried.add(n);s.waiting.set(n,0);
+ if(!s.wake)s.wake=setTimeout(s.reveal,16);
+};
+s.reveal=()=>{
+ if(s.stopped)return;
+ let delay=64;
+ for(const [n,age] of s.waiting){
+  if(!n.isConnected){s.waiting.delete(n);s.tried.delete(n);}
+  else if(s.visible(n)){
+   s.waiting.delete(n);s.tried.delete(n);s.enqueue(n);
+  }else if(age>=15)s.waiting.delete(n);
+  else{if(age<7)delay=16;s.waiting.set(n,age+1);}
+ }
+ s.wake=s.waiting.size?setTimeout(s.reveal,delay):0;
 };
 })();
 // @stage
@@ -130,7 +158,7 @@ s.complete=(id,revision,answer,request)=>{
  const e=s.entries.get(id);
  if(!e||e.revision!==revision||e.shown!==null||s.read(e.node)!==e.source)return;
  if(request&&request.doc!==e.node.ownerDocument)return;
- if(!s.visible(e.node))return;
+ if(!e.node.isConnected||!s.live(e.node.ownerDocument,false))return;
  s.remember(e.source,answer);s.queued.delete(id);e.shown=answer;s.present(e);
 };
 s.finish=message=>{
@@ -181,9 +209,11 @@ s.enqueue=node=>{
  if(e&&text===e.shown)return;
  if(e&&text===e.source){
   if(e.shown!==null)s.present(e);
+  else if(s.answers.has(text))s.complete(id,e.revision,s.answers.get(text));
   return;
  }
- if(!text.trim()||text.length>2048||!/[\p{L}]/u.test(text)||!s.visible(node))return;
+ if(!text.trim()||text.length>2048||!/[\p{L}]/u.test(text))return;
+ if(!s.visible(node)){if(s.answers.has(text))s.defer(node);return;}
  if(!e){
   if(s.entries.size>=4096)return;
   id=++s.serial;s.ids.set(node,id);e={node,source:text,revision:0,shown:null};s.entries.set(id,e);
@@ -271,7 +301,7 @@ s.acknowledge=payload=>{
 })();
 // @stage
 (()=>{const s=window[Symbol.for('samp.translator.dom.v1')];if(!s||s.ready)return;
-if(!s.pending||!s.finish||!s.batch||!s.hints||!s.checkReturn||!s.schedule||!s.apply||!s.live||!s.frames||!s.present||!s.discover||!s.scan||!s.enqueue||!s.sweep||!s.emit||!s.publish||!s.visible)return;
+if(!s.defer||!s.pending||!s.finish||!s.batch||!s.hints||!s.checkReturn||!s.schedule||!s.apply||!s.live||!s.frames||!s.present||!s.discover||!s.scan||!s.enqueue||!s.sweep||!s.emit||!s.publish||!s.visible)return;
 s.observer=new MutationObserver(records=>{
  for(const record of records){
   if(record.type==="characterData")s.enqueue(record.target);

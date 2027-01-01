@@ -3,7 +3,7 @@
 use crate::surfaces::OBJECT_TEXT;
 
 pub const SCREEN_TEXT_OFF: u32 = 1024;
-const CEF_OFF: u32 = 2048;
+pub const CEF_OFF: u32 = 2048;
 const INVERTED: u32 = SCREEN_TEXT_OFF | CEF_OFF;
 const LOCALE: u32 = 3 << 6;
 pub const PAUSED: u32 = 16;

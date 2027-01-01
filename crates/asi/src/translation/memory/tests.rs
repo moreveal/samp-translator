@@ -718,6 +718,46 @@ fn late_completion_cannot_overwrite_a_replacement() {
 }
 
 #[test]
+fn cef_labels_survive_reopen_and_only_retry_with_the_browser_enabled() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    let doc = document("Puerta");
+    let epoch = crate::surfaces::cef_epoch();
+    {
+        let _session = attach(&dir);
+        let (mut cpu, requests, replies) = ready_service(false);
+        assert!(matches!(render(&doc, &mut cpu, 32, false), Output::Pending));
+        assert_eq!(requests.try_recv().unwrap().0, "Puerta");
+        replies.send("Вход".into()).unwrap();
+        assert!(cpu.poll());
+        assert_eq!(render(&doc, &mut cpu, 32, false).tagged(0).unwrap(), "Вход");
+        cpu.reset_decoder();
+        assert_eq!(render(&doc, &mut cpu, 32, false).tagged(0).unwrap(), "Вход");
+        assert!(requests.try_recv().is_err());
+    }
+    let _session = attach(&dir);
+    let (mut llm, requests, replies) = ready_llm(32);
+    assert_eq!(render(&doc, &mut llm, 32, false).tagged(0).unwrap(), "Вход");
+    assert_eq!(llm.admitted, 0);
+    request_again("Puerta");
+    // The browser route ID overlaps an unrelated client setting.
+    retry_recent(&mut llm, 32);
+    assert!(llm.poll() && requests.try_recv().is_err());
+    retry_recent(&mut llm, crate::compat::CEF_OFF);
+    assert!(llm.poll());
+    let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+    assert_eq!(batch.surface, 32);
+    assert_eq!(batch.items, ["Puerta"]);
+    assert_eq!(crate::surfaces::cef_epoch(), epoch);
+    complete(&replies, &batch, &["Дверь"]);
+    assert!(llm.poll());
+    assert_ne!(crate::surfaces::cef_epoch(), epoch);
+    assert_eq!(render(&doc, &mut llm, 32, false).tagged(0).unwrap(), "Дверь");
+    assert!(browser::tests::displayed("Дверь"));
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
 fn recent_retry_uses_the_original_query_after_the_window_closes() {
     let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
     let [dir, _] = disk::test_dirs();

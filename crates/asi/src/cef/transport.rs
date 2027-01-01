@@ -23,6 +23,14 @@ struct Region {
     protect: u32,
     kind: u32,
 }
+pub(super) unsafe fn executable(address: usize) -> bool {
+    let mut region: Region = unsafe { mem::zeroed() };
+    address != 0
+        && unsafe { VirtualQuery(address as *const _, &mut region, mem::size_of::<Region>()) } != 0
+        && region.state == 0x1000
+        && region.protect & 0x100 == 0
+        && matches!(region.protect & 0xff, 0x10 | 0x20 | 0x40 | 0x80)
+}
 pub(super) unsafe fn readable(address: usize, size: usize) -> bool {
     unsafe {
         let Some(end) = address.checked_add(size) else {
