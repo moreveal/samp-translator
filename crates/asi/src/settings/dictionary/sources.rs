@@ -120,6 +120,19 @@ mod tests {
     }
 
     #[test]
+    fn collection_only_keeps_quoted_names_and_their_context() {
+        let now = Instant::now();
+        let mut sources = Sources::default();
+        sources.push(1, 1, b"Confirm with (/accept)", Page::Utf8, now);
+        sources.push(1, 1, b"Error: ({FF0000}/typo{FFFFFF}). Try /help.", Page::Utf8, now);
+        let rows = sources.take(1, now + Duration::from_secs(1));
+        assert_eq!(rows[0].text().as_deref(), Some("Confirm with (/accept)"));
+        let original = rows[1].text().unwrap();
+        assert_eq!(original, "Error: (/typo). Try /help.");
+        assert_eq!(Document::commands_in(&original).collect::<Vec<_>>(), ["/typo", "/help"]);
+    }
+
+    #[test]
     fn collect_only_uses_visible_source_documents_and_forgets_the_old_server() {
         let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
         let root = std::path::Path::new("target");

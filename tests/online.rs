@@ -1059,7 +1059,7 @@ fn command_only_rows_need_no_translation_and_remain_dictionary_context() {
     assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     assert_eq!(result.replies[0].text, "/a /b");
     assert_eq!(result.replies[1].text, "0:/Mo\x1f1:tor /b");
-    let (addr, received) = server(200, chat(r#"{"category":"Авто","commands":{"/Motor":"Завести двигатель"}}"#).to_string());
+    let (addr, received) = server(200, chat(r#"{"category":"Авто","commands":{"/Motor":{"basis":"listed","action":"Завести двигатель"}}}"#).to_string());
     let result = batch::translate(&Client::new(addr), &route, job(vec!["/Motor".into()]));
     let (_, body) = received.join().unwrap();
     let input = model_input(&body);
@@ -1079,7 +1079,7 @@ fn all_incoming_display_routes_can_stream_their_translation_before_the_dictionar
     for surface in [1, 2, 4, 8, 16, 32, 256] {
         let response = json!({
             "translations":{"0":"Введи","1":"для получения лицензии."},
-            "vocabulary":{"category":"Документы","commands":{"/adquirirlicencia":"Получить лицензию"}}
+            "vocabulary":{"category":"Документы","commands":{"/adquirirlicencia":{"basis":"instructed","action":"Получить лицензию"}}}
         });
         let (addr, request) = server(200, chat(&response.to_string()).to_string());
         let result = batch::translate(&Client::new(addr), &route, Batch { example:None,
@@ -1100,8 +1100,8 @@ fn command_dictionary_uses_the_translation_request() {
     let response = chat(r#"{
         "translations":{"0":"Transport help","1":"Cars:"},
         "vocabulary":{"category":"Transport",
-        "commands":{"/motor":"Start engine","/llenar":"Refuel",
-                    "/luces":["Other","Overwrite"],"/fake":["Spam","Extra"]}}
+        "commands":{"/motor":{"basis":"listed","action":"Start engine"},"/llenar":{"basis":"listed","action":"Refuel"},
+                    "/luces":{"basis":"listed","action":["Other","Overwrite"]},"/fake":{"basis":"listed","action":["Spam","Extra"]}}}
     }"#);
     let (addr, received) = server(200, response.to_string());
     let route = Route { profile: fixture(2), pair: "es-en".into(), probe: false, catalog: false, fallback: None, cpu: false };
@@ -1114,6 +1114,11 @@ fn command_dictionary_uses_the_translation_request() {
     assert_eq!(result.commands[1], ["/motor", "Transport", "Start engine"]);
     let (_, body) = received.join().unwrap();
     let commands = &body["response_format"]["json_schema"]["schema"]["properties"]["vocabulary"]["properties"]["commands"];
+    let action = &body["response_format"]["json_schema"]["schema"]["$defs"]["action"];
+    assert_eq!(action["anyOf"][0]["type"], "null");
+    let supported = &action["anyOf"][1];
+    assert_eq!(supported["required"], json!(["basis","action"]));
+    assert_eq!(supported["properties"]["basis"]["enum"], json!(["listed","instructed","explained"]));
     assert_eq!(commands["type"], "object");
     assert_eq!(commands["required"], json!(["/llenar","/motor"]));
     assert_eq!(commands["properties"].as_object().unwrap().len(), 2);
@@ -1128,7 +1133,7 @@ fn command_dictionary_uses_the_translation_request() {
 #[test]
 fn rejected_chat_commands_do_not_discard_dictionary_actions() {
     let response = chat(r#"{"translations":[[0,"Авто: /заправить"],[1,"Авто: /завести"]],
-        "category":"Транспорт","commands":{"/llenar":"Заправить","/motor":"Завести двигатель"}}"#);
+        "category":"Транспорт","commands":{"/llenar":{"basis":"explained","action":"Заправить"},"/motor":{"basis":"listed","action":"Завести двигатель"}}}"#);
     let (addr, received) = server(200, response.to_string());
     let route = Route {
         profile: fixture(2), pair: "es-ru".into(), probe: false, catalog: false,
@@ -1149,7 +1154,8 @@ fn rejected_chat_commands_do_not_discard_dictionary_actions() {
 #[test]
 fn command_dictionary_only_batches_rows_without_requesting_translations() {
     let response = chat(r#"{"category":"Transport","commands":{
-        "/llenar":"Refuel","/motor":"Start engine","/pay":["Money","Give money"],"/unknown":""
+        "/llenar":{"basis":"listed","action":"Refuel"},"/motor":{"basis":"listed","action":"Start engine"},
+        "/pay":{"basis":"explained","action":["Money","Give money"]},"/unknown":{"basis":"unclear","action":"Unknown command"}
     }}"#);
     let (addr, received) = server(200, response.to_string());
     let route = Route {
@@ -1262,7 +1268,8 @@ fn rejected_name_in_a_help_message_can_be_declined_without_losing_valid_suggesti
     let response = chat(&json!({
         "translations":[[0,"Неизвестная команда ("],[1,") используй"],[2,"или"],[3,"для помощи."]],
         "category":"Помощь","commands":{
-            "/encenderapagarneon":"","/ayuda":"Вызвать помощь","/duda":"Задать вопрос"
+            "/encenderapagarneon":null,
+            "/ayuda":{"basis":"instructed","action":"Вызвать помощь"},"/duda":{"basis":"instructed","action":"Задать вопрос"}
         }
     }).to_string());
     let (addr, received) = server(200, response.to_string());
@@ -1287,6 +1294,65 @@ fn rejected_name_in_a_help_message_can_be_declined_without_losing_valid_suggesti
 }
 
 #[test]
+fn dictionary_can_decline_every_candidate_or_explain_identically_quoted_names() {
+    let route = Route { profile: fixture(2), pair: "es-ru".into(), probe: false, catalog: false,
+        fallback: None, cpu: false };
+    for (source, response, accepted) in [
+        ("No existen (/entrar) ni \"/salir\".",
+            json!({"category":"","commands":{"/entrar":null,"/salir":null}}), false),
+        ("Usa (/entrar) para entrar y \"/salir\" para salir.",
+            json!({"category":"Дом","commands":{
+                "/entrar":{"basis":"instructed","action":"войти"},
+                "/salir":{"basis":"instructed","action":"выйти"}
+            }}), true),
+    ] {
+        let (addr, received) = server(200, chat(&response.to_string()).to_string());
+        let result = batch::translate(&Client::new(addr), &route, Batch { example:None,
+            id: 51, retry: PartialRows::new(), categories: vec![], command: None, surface: 512,
+            dictionary: vec!["/entrar".into(), "/salir".into()],
+            fields: vec![], context: vec![], items: vec![source.into()],
+        });
+        let (_, body) = received.join().unwrap();
+        let input = model_input(&body);
+        assert_eq!(input["target"][0]["text"], source);
+        assert_eq!(input["context"]["dictionary"], json!(["/entrar", "/salir"]));
+        assert!(body["messages"][0]["content"].as_str().unwrap().contains("null for every key"));
+        assert_eq!(result.replies[0].status, 2);
+        if accepted {
+            assert_eq!(result.commands, [["/entrar","Дом","войти"],["/salir","Дом","выйти"]]);
+        } else {
+            assert_eq!(result.commands, [["/entrar","",""],["/salir","",""]]);
+        }
+    }
+}
+
+#[test]
+fn dictionary_does_not_treat_free_text_or_an_error_as_a_positive_decision() {
+    let response = chat(&json!({
+        "category":"Помощь","commands":{
+            "/typo":"неизвестная команда",
+            "/guess":{"basis":"maybe","action":"закрыть"},
+            "/bad":{"basis":"rejected","action":["Игровые действия","закрыть"]},
+            "/ambiguous":{"basis":"unclear","action":"команда не найдена"},
+            "/help":{"basis":"instructed","action":"открыть справку"}
+        }
+    }).to_string());
+    let (addr, received) = server(200, response.to_string());
+    let mut profile = fixture(2);
+    profile.format = 1;
+    let route = Route { profile, pair: "es-ru".into(), probe: false, catalog: false, fallback: None, cpu: false };
+    let result = batch::translate(&Client::new(addr), &route, Batch { example:None,
+        id: 47, retry: PartialRows::new(), categories: vec![], command: None, surface: 512,
+        dictionary: ["/typo","/guess","/bad","/ambiguous","/help"].map(str::to_owned).to_vec(),
+        fields: vec![], context: vec![], items: vec!["/typo /guess /bad /ambiguous. Usa /help.".into()],
+    });
+    received.join().unwrap();
+    assert_eq!(result.commands, [
+        ["/bad", "", ""], ["/ambiguous", "", ""], ["/help", "Помощь", "открыть справку"]
+    ]);
+}
+
+#[test]
 fn transport_help_shares_one_request_and_category_across_sections() {
     let items = [
         "[VEHÍCULOS] /registrar /(encender)(apagar)neon",
@@ -1302,9 +1368,9 @@ fn transport_help_shares_one_request_and_category_across_sections() {
     let names: Vec<_> = items.iter().flat_map(|s| samp_text::Document::commands_in(s))
         .flat_map(samp_text::command_variants).collect();
     assert_eq!(names.len(), 38);
-    let mut actions: Value = names.iter().map(|name| (name.clone(), json!("Drive"))).collect();
-    actions["/encenderneon"] = json!("Turn neon on");
-    actions["/apagarneon"] = json!("Turn neon off");
+    let mut actions: Value = names.iter().map(|name| (name.clone(), json!({"basis":"listed","action":"Drive"}))).collect();
+    actions["/encenderneon"]["action"] = json!("Turn neon on");
+    actions["/apagarneon"]["action"] = json!("Turn neon off");
     let response = chat(&json!({
         "translations": (0..items.len()).map(|i| if i == 4 {
             json!([i, "[________ TRANSPORT HELP ________]"])

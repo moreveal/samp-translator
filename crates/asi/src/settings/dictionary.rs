@@ -88,7 +88,7 @@ struct State {
     progress: u8,
     translating: bool,
     error: bool,
-    claimed: BTreeMap<String, Instant>,
+    claimed: BTreeMap<String, Observation>,
     sources: sources::Sources,
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
@@ -150,39 +150,73 @@ fn command(s: &str) -> bool {
         && Document::new(s.as_bytes(), Page::Utf8, &[])
             .is_ok_and(|doc| doc.spans().eq([(Kind::Command, s)]))
 }
-fn names(keys: &[String]) -> BTreeSet<String> {
-    let mut result = BTreeSet::new();
+
+// A declined mention should suppress redraws of that source, without
+// preventing a later help line from supplying new context. Limit extra
+// evaluations on rapidly changing text within the normal cooldown.
+type RowId = [u8; 32];
+const MAX_CONTEXTS: usize = 4;
+struct Observation {
+    until: Instant,
+    declined: bool,
+    rows: BTreeSet<RowId>,
+}
+
+fn occurrences(keys: &[String]) -> BTreeMap<String, BTreeSet<RowId>> {
+    use sha2::{Digest, Sha256};
+    let mut result = BTreeMap::<String, BTreeSet<RowId>>::new();
     for key in keys.iter().filter(|s| s.contains('/')) {
         let text = crate::online::visible_key(key);
+        let id = RowId::from(Sha256::digest(text.trim().as_bytes()));
         for token in Document::commands_in(&text).filter(|s| clean(s, 64)) {
-            result.extend(command_variants(token));
+            for name in command_variants(token) {
+                let rows = result.entry(name).or_default();
+                if rows.len() < MAX_CONTEXTS {
+                    rows.insert(id);
+                }
+            }
         }
     }
     result
 }
+
 impl State {
-    fn needed(&self, name: &str, now: Instant) -> bool {
+    fn needed(&self, name: &str, rows: &BTreeSet<RowId>, now: Instant) -> bool {
         self.book.enabled
             && (self.book.inherited.contains(name) || self.book.rows.len() + self.book.hidden.len() < 2048)
             && !self.book.known(name)
-            && self.claimed.get(name).is_none_or(|until| *until <= now)
+            && self.claimed.get(name).is_none_or(|old| {
+                old.until <= now || (old.declined && old.rows.len() < MAX_CONTEXTS
+                    && !rows.is_subset(&old.rows))
+            })
+    }
+
+    fn has_candidates(&self, keys: &[String], now: Instant) -> bool {
+        occurrences(keys).iter().any(|(name, rows)| self.needed(name, rows, now))
     }
 
     // Both the translation queue and collection-only requests use this snapshot.
-    // An unanswered request can be retried on a later observation.
     fn claim(&mut self, keys: &[String], now: Instant) -> Option<Claim> {
         if !self.book.enabled {
             return None;
         }
-        self.claimed.retain(|_, until| *until > now);
+        self.claimed.retain(|_, old| old.until > now);
         let mut requested = Vec::new();
-        for name in names(keys) {
-            if self.claimed.len() >= 2048 {
-                break;
+        for (name, rows) in occurrences(keys) {
+            if self.claimed.len() >= 2048 && !self.claimed.contains_key(&name) {
+                continue;
             }
-            if self.needed(&name, now) {
-                self.claimed
-                    .insert(name.clone(), now + Duration::from_secs(90));
+            if self.needed(&name, &rows, now) {
+                let old = self.claimed.entry(name.clone()).or_insert_with(|| Observation {
+                    until: now + Duration::from_secs(90),
+                    declined: false,
+                    rows: BTreeSet::new(),
+                });
+                old.declined = false;
+                for id in rows {
+                    if old.rows.len() == MAX_CONTEXTS { break; }
+                    old.rows.insert(id);
+                }
                 requested.push(name);
             }
         }
@@ -289,16 +323,19 @@ impl State {
             categories.entry(name.to_lowercase()).and_modify(|v| *v = None).or_insert(Some(name));
         }
         for [name, category, description] in entries {
+            if claim.names.binary_search(&name).is_err() { continue; }
             let description = description.trim().to_lowercase();
             if book.rows.len() + book.hidden.len() >= 2048 && !book.inherited.contains(&name) {
                 answered.insert(name);
                 continue;
             }
             if category.is_empty() && description.is_empty() {
-                // Explicitly unknown is different from a missing response.
+                // An explicit abstention completes this source without a retry.
+                if let Some(old) = self.claimed.get_mut(&name) {
+                    old.declined = true;
+                }
                 answered.insert(name);
-            } else if claim.names.binary_search(&name).is_ok()
-                && !book.hidden.contains(&name)
+            } else if !book.hidden.contains(&name)
                 && clean(&category, 96)
                 && clean(&description, 256)
             {
@@ -557,7 +594,7 @@ impl Listener {
         for source in incoming {
             let Some(text) = source.text() else { continue };
             let st = STATE.lock().unwrap();
-            if st.epoch != epoch || !names(std::slice::from_ref(&text)).iter().any(|k| st.needed(k, now)) {
+            if st.epoch != epoch || !st.has_candidates(std::slice::from_ref(&text), now) {
                 continue;
             }
             if self.surfaces.len() >= crate::client::KEEP { self.surfaces.pop_front(); }
@@ -597,9 +634,7 @@ impl Listener {
             // bypassed or previously cached translations need a separate job.
             let st = STATE.lock().unwrap();
             let missing = st.epoch == epoch
-                && names(self.pending.make_contiguous())
-                    .iter()
-                    .any(|k| st.needed(k, now));
+                && st.has_candidates(self.pending.make_contiguous(), now);
             if !missing {
                 self.pending.clear();
                 if self.surfaces.is_empty() { return; }
@@ -743,10 +778,51 @@ mod tests {
         assert!(command("/cmd(arg)"));
     }
     #[test]
+    fn dictionary_decisions_follow_context_including_quoted_names() {
+        let mut st = State::default();
+        st.book.enabled = true;
+        let now = Instant::now();
+        let rows = ["\x1eComando desconocido (\x1f/bloqueda\x1f) utiliza /ayuda o /duda.".to_owned()];
+        let mut claim = st.claim(&rows, now).unwrap();
+        assert_eq!(claim.names, ["/ayuda", "/bloqueda", "/duda"]);
+        assert!(st.claim(&["Usa (/bloqueda) para continuar".into()], now).is_none());
+        assert_eq!(st.add(&mut claim, vec![
+            ["/bloqueda", "", ""].map(String::from),
+        ]), 0);
+        assert_eq!(claim.names, ["/ayuda", "/duda"]);
+        assert!(!st.book.rows.contains_key("/bloqueda"));
+        assert!(!st.has_candidates(&rows, now));
+        assert!(st.claim(&["Comando desconocido (/bloqueda) utiliza /ayuda o /duda.".into()], now).is_none());
+        let next = ["Usa (/bloqueda) para continuar".into(), "Try \"/confirm\".".into()];
+        assert!(st.has_candidates(&next, now));
+        let mut second = st.claim(&next, now).unwrap();
+        assert_eq!(second.names, ["/bloqueda", "/confirm"]);
+        st.add(&mut second, vec![["/bloqueda", "", ""], ["/confirm", "", ""]]
+            .into_iter().map(|row| row.map(String::from)).collect());
+        assert!(second.names.is_empty());
+        assert!(st.claim(&next, now).is_none());
+        assert!(st.claim(&rows, now).is_none());
+    }
+
+    #[test]
+    fn changing_mentions_cannot_bypass_the_collection_budget() {
+        let mut st = State::default();
+        st.book.enabled = true;
+        let now = Instant::now();
+        for i in 0..MAX_CONTEXTS {
+            let mut claim = st.claim(&[format!("Mention {i}: /test")], now).unwrap();
+            st.add(&mut claim, vec![["/test", "", ""].map(String::from)]);
+        }
+        let more = ["More: /test".into()];
+        assert!(st.claim(&more, now).is_none());
+        assert!(st.claim(&more, now + Duration::from_secs(91)).is_some());
+    }
+
+    #[test]
     fn collection_distinguishes_compact_commands_from_slashes_in_headings() {
         let keys = ["\x1e[Cars/Bikes]\x1f /lights /(open)(close)door /horn".to_owned()];
         assert_eq!(
-            names(&keys),
+            occurrences(&keys).into_keys().collect::<BTreeSet<_>>(),
             BTreeSet::from(["/lights", "/opendoor", "/closedoor", "/horn"].map(String::from))
         );
         let mut st = State::default();
@@ -845,7 +921,7 @@ mod tests {
         };
         let claim = |epoch| Claim {
             epoch,
-            names: names(&keys).into_iter().collect(),
+            names: occurrences(&keys).into_keys().collect(),
             siblings: Vec::new(),
         };
         st.add(&mut claim(1), entries());

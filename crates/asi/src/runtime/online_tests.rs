@@ -324,7 +324,7 @@ fn streamed_chat_is_visible_before_the_dictionary_and_reassembles_colored_comman
         let names = input["context"]["dictionary"].as_array().unwrap();
         assert_eq!(names.len(), 5);
         assert_eq!(input["context"]["categories"], json!(["Деньги", "Работа", "Связь", "Транспорт"]));
-        let actions: serde_json::Value = names.iter().map(|name| (name.as_str().unwrap().to_owned(),json!("Действие"))).collect();
+        let actions: serde_json::Value = names.iter().map(|name| (name.as_str().unwrap().to_owned(),json!({"basis":"listed","action":"Действие"}))).collect();
         write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n").unwrap();
         let mut delta = |text: &str| {
             let frame = json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":null}]});

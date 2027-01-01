@@ -75,18 +75,26 @@ pub(super) fn configure_dictionary(
         format!("{}\nFinish all translations FIRST. Then add a vocabulary object with category and commands.", prompt.as_str().unwrap_or_default())
     };
     *prompt = json!(format!("{prefix}
-Read the whole list including context.originals, even if its title appears mid-batch. Name the shared topic in \"category\" across related subheadings. Avoid generic labels like 'actions'. In \"commands\", map each exact context.dictionary key to a concise lowercase description of the action, its object and any important condition stated in the help. Usually 3–12 words, shorter when sufficient. Write descriptions without arguments. Write both category and actions in {to}. Use [other category,action] only for unrelated topics.
+The keys in context.dictionary are unverified candidates. Read the original messages, context.originals, headings and references. In \"commands\" return each exact key. Its value may be JSON null. It is correct to return null for every key and an empty category. Prefer null over guessing.
+Use null for rejected spellings, typos, mere mentions, or when either availability or meaning is unclear. Never write an error message as a description. In an error message skip the rejected command but consider suggested alternatives separately. Distinguish an invalid name from a valid command with a failed action or missing argument. Punctuation, quotes and parentheses do not establish validity. Judge each use by what the text says.
+Only when the original context supports an action, return an object with \"basis\" and \"action\". Use \"listed\" for a command list, \"instructed\" for instructions or suggestions to use it, or \"explained\" for a description of its function. A plausible spelling alone is insufficient.
+Give a concise lowercase action, its object and any important condition stated in the help. Usually 3–12 words, shorter when sufficient. Write descriptions without arguments. Name the shared topic in \"category\" across related subheadings, even when the title appears mid-batch. Write both category and actions in {to}. Use [other category,action] as the action value only for unrelated topics.
 Reuse a matching name from context.categories exactly. Only create a new category when none fits. Capitalize the first letter of each new category.
-Check each candidate in context. Return \"\" for unknown, invalid, mistyped or unclear commands. Never guess from a plausible name. In an error message skip the rejected command, but consider suggested alternatives.
-Optional forms are already expanded in the keys. Describe each separately. Adjacent parenthesized alternatives share a suffix and never combine."));
+Optional forms are already expanded in the keys. Evaluate each separately. Adjacent parenthesized alternatives share a suffix and never combine."));
     if p.format != 0 {
         return;
     }
     let schema = &mut body["response_format"]["json_schema"]["schema"];
-    schema["$defs"]["action"] = json!({"anyOf":[
-        {"type":"string"},
-        {"type":"array","minItems":2,"maxItems":2,"items":{"type":"string"}}
-    ]});
+    schema["$defs"]["action"] = json!({"anyOf":[{"type":"null"},{
+        "type":"object","additionalProperties":false,"required":["basis","action"],
+        "properties":{
+            "basis":{"type":"string","enum":["listed","instructed","explained"]},
+            "action":{"anyOf":[
+                {"type":"string"},
+                {"type":"array","minItems":2,"maxItems":2,"items":{"type":"string"}}
+            ]}
+        }
+    }]});
     let mut properties = serde_json::Map::new();
     for name in requested {
         properties.insert(name.clone(), json!({"$ref":"#/$defs/action"}));
@@ -530,8 +538,19 @@ pub(super) fn translate_with(
         };
         let topic = book["category"].as_str();
         for name in dictionary {
-            let (category, action) = match (entries.get(&name), topic) {
-                (Some(Value::String(s)), _) if s.is_empty() => ("", ""),
+            let Some(entry) = entries.get(&name) else { continue };
+            // A negative decision is final even when the provider also
+            // wrote a description. Never retry it as an omitted name.
+            let basis = entry.get("basis").and_then(Value::as_str);
+            if entry.is_null() || matches!(basis, Some("rejected" | "unclear")) {
+                commands.push([name, String::new(), String::new()]);
+                continue;
+            }
+            if !matches!(basis, Some("listed" | "instructed" | "explained")) {
+                continue;
+            }
+            let (category, action) = match (entry.get("action"), topic) {
+                (Some(Value::String(s)), _) if s.trim().is_empty() => ("", ""),
                 (Some(Value::String(s)), Some(category)) => (category, s.as_str()),
                 (Some(Value::Array(pair)), _) => match pair.as_slice() {
                     [Value::String(c), Value::String(s)] => (c.as_str(), s.as_str()),
