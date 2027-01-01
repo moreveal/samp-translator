@@ -21,6 +21,7 @@ Keep only the latest verified player files in `dist/` under stable names `SAMPTr
 
 ## Player experience
 
+- Before changing a player-facing screen, control, overlay or interaction, read [UI.md](UI.md). Follow its design and verification checklist for the affected states.
 - Use natural, specific language. Match the player's intent, tone, form of address and negation. Prefer “Can you pick me up at the station?” over formal or theatrical dialogue. Avoid slogans, canned praise, forced drama, fragmented prose and AI marketing. Give controls clear verbs and errors a reason and recovery action.
 - Check feature coverage against docs/REGRESSION.md and the [reference menu](https://www.blast.hk/attachments/148318/). For historical menu wording and Russian labels, consult Git revision `385da1a`. Distinguish incoming text from outgoing chat and dialog replies. Use “Язык сервера”, “Ваш язык”, “Кодировка сервера” and “Ответы в диалоги”.
 - Use docs/models.png and docs/draft.png as visual references. Keep the compact dark purple layout, antialiased semibold type, master switch, side-by-side language pickers and swap arrow. Apply changes immediately. Keep progress visible. Avoid clipped labels, oversized buttons and inert controls. Only lists should scroll.
