@@ -30,6 +30,8 @@ For available but deselected features, run DX9 cases 53–55. Start with saved f
 
 Run the [one-session player checklist](R3-SESSION.md) separately on R1, R2, R3-1, R4, R5-1 and DL. Check global and player TextDraws with a bound key, timed GameText, and both columns of a classic menu with translation on and off. Record each adapter status from `startup.log` and confirm unrelated GTA text stays unchanged.
 
+For [Western screen text and color alignment](glyphs.md#western-input-and-native-colors), run `western_screen_cpu_uses_the_complete_phrase`, `gta_color_links_survive_worker_batch_and_warm_screen_replay` and `discontinuous_screen_colors_require_a_verified_return_to_base`. In a private client session, show the same phrase in a global TextDraw, a personal TextDraw and GameText with both Western GTA and CP1252 accents. Change the highlight, key binding and counter without changing the words. Check a two-line style 0 banner with translation enabled and disabled, then repeat with the font processor occupied. Verify the vertical anchor, colors, line count, timer and unrelated draws. Record the observed display stages separately from worker tests.
+
 The [author's published changelog](https://www.blast.hk/threads/132971/#post-1040673) begins at 1.1 and ends at 1.5. Later entries below combine dated author replies with matching Git changes and the [1.9 release](https://github.com/moreveal/samp-translator/releases/tag/stable). Version labels on replies are inferred from the corresponding source revision unless the author gives a version. No complete 1.0 or 1.6–1.9 change lists were found. Record fixture and live results separately.
 
 | Release | Expected behavior | Evidence or test |

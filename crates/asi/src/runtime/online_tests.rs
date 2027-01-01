@@ -459,6 +459,47 @@ fn llm_receives_whole_numbered_lines_without_repeating_the_target() {
 
 #[test]
 #[ignore = "requires the embedded worker"]
+fn gta_color_links_survive_worker_batch_and_warm_screen_replay() {
+    use samp_text::glyphs::{self, Surface, SAN_LTD};
+    use serde_json::json;
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
+        .join(format!("online-screen-{}", std::process::id()));
+    let (profile, listener) = local_profile();
+    let task = std::thread::spawn(move || {
+        respond_input(&listener, 200, json!({"translations":[
+            {"id":0,"translation":[{"source":0,"text":"Трава "},{"source":1,"text":"скошена."}]}
+        ]}))
+    });
+    let route = Route { profile, pair: "es-ru".into(), fallback: None, probe: false, catalog: false, cpu: false };
+    let mut service = Service::network(root, "es-ru", route).unwrap();
+    service.remote = Some(10);
+    service.selected = 16;
+    let start = Instant::now();
+    let tick = |s: &mut Service| {
+        assert!(s.poll() && start.elapsed() < Duration::from_secs(12));
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    while !service.ready { tick(&mut service); }
+    let read = |surface, raw: &[u8]| {
+        glyphs::decode(surface, raw, Page::Cp1252, None, |_| panic!()).unwrap().unwrap()
+    };
+    let first = read(Surface::GameText, b"C\x9Esped ~g~cortado.");
+    assert!(matches!(render(first.document(), &mut service, 16, false), Output::Pending));
+    while service.busy() { tick(&mut service); }
+    let input = task.join().unwrap();
+    assert_eq!(input["target"], json!([{"id":0,"runs":["Césped ", "cortado."]}]));
+    let next = read(Surface::TextDraw { font: 2 }, b"C\xe9sped ~b~~h~cortado.");
+    for (field, expected) in [(first, "Трава ~g~скошена."), (next, "Трава ~b~~h~скошена.")] {
+        let value = render(field.document(), &mut service, 16, false).tagged(0xffffff).unwrap();
+        assert_eq!(value, expected);
+        assert!(glyphs::encode_native(field.document(), &value, Some(SAN_LTD), 127).is_ok());
+        assert!(!service.busy());
+    }
+}
+
+#[test]
+#[ignore = "requires the embedded worker"]
 fn dialog_keeps_fields_and_color_links_in_one_request() {
     use crate::contract::{Field, Role};
     use serde_json::json;

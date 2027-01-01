@@ -4,6 +4,8 @@
 mod authoring_style;
 #[path = "pipeline/context.rs"]
 mod context;
+#[path = "pipeline/paint.rs"]
+mod paint;
 #[path = "pipeline/templates.rs"]
 pub(crate) mod templates;
 
@@ -333,10 +335,15 @@ fn render_with(
     // Keep them in the document so the same phrase can replay with new values.
     let dialog = mode == Alignment::Llm && source == 2 && !live;
     let mut spans: Vec<(Kind, &str)> = Vec::new();
+    let mut palette = paint::Palette::default();
     let mut offset = 0;
     let values = if incoming && source != 16 { numeric_fields(doc) } else { Vec::new() };
     for (i, (kind, text)) in doc.spans().enumerate() {
         offset += text.len();
+        if source == 16 && kind == Kind::Control && samp_text::glyphs::is_paint(text) {
+            spans.push((palette.register(text), text));
+            continue;
+        }
         // A model sees one phrase per style, including authored numeric tokens.
         // Keep the source document typed for local translation and validation.
         let phrase = kind == Kind::Text || (kind == Kind::Number && values.binary_search(&i).is_err())
@@ -431,6 +438,7 @@ fn render_with(
             let mut boundary = end;
             while boundary > pos {
                 match spans[boundary - 1] {
+                    (Kind::Color(c), _) if paint::native(c) => end = boundary - 1,
                     (Kind::Color(_), _) => {}
                     (Kind::Text, s) if s.trim().is_empty() => end = boundary - 1,
                     _ => break,
@@ -483,7 +491,7 @@ fn render_with(
             // A string-only backend can display a whole sentence in the native
             // base color. Outgoing text cannot silently lose authored styles.
             if fields > 1 {
-                if mixed && (live || engine.preserve_styles()) {
+                if mixed && (live || engine.preserve_styles() || last.is_some_and(paint::native)) {
                     if dialog {
                         // A rejected run map invalidates only this field. Keep its
                         // original spans and continue collecting the other rows.
@@ -609,7 +617,9 @@ fn render_with(
             text: value,
         });
     }
-    if pending { Output::Pending } else { Output::Final(parts) }
+    if pending { Output::Pending } else {
+        palette.restore(parts, doc).map_or(Output::Failed, Output::Final)
+    }
 }
 
 #[cfg(test)]

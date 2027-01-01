@@ -40,6 +40,7 @@ pub struct Document {
     page: Page,
     text: String,
     spans: Vec<Span>,
+    base_paint: Option<glyphs::BasePaint>,
 }
 
 impl Document {
@@ -62,6 +63,7 @@ impl Document {
             page,
             text,
             spans,
+            base_paint: None,
         })
     }
     /// Parse a UTF-8 renderer buffer with its own literal glyphs.
@@ -69,7 +71,7 @@ impl Document {
         let page = Page::Utf8;
         let text = page.decode(raw)?;
         let spans = parse_with_literals(&text, &[], is_glyph);
-        Ok(Self { raw: raw.to_vec(), page, text, spans })
+        Ok(Self { raw: raw.to_vec(), page, text, spans, base_paint: None })
     }
     pub fn raw(&self) -> &[u8] {
         &self.raw
@@ -186,7 +188,7 @@ impl Document {
         for s in self.overlapping(cursor..self.text.len()) {
             append(s.kind, &self.text[s.range.start.max(cursor)..s.range.end]);
         }
-        Some(Self { raw: self.raw.clone(), page: self.page, text, spans })
+        Some(Self { raw: self.raw.clone(), page: self.page, text, spans, base_paint: self.base_paint })
     }
 
     fn overlapping(&self, range: Range<usize>) -> impl Iterator<Item = &Span> {

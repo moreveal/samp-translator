@@ -123,6 +123,7 @@ fn prose<'a>(spans: impl IntoIterator<Item = (Kind, &'a str)>) -> Option<Cow<'a,
                 }
             }
             Kind::Color(_) => {}
+            Kind::Control if samp_text::glyphs::is_paint(span) => {}
             _ => return None,
         }
     }

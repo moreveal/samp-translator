@@ -52,6 +52,8 @@ impl Diagnostics {
                 use DisplayEvent::*;
                 for stage in [MenuShow, MenuHide, MenuLookup, MenuOwnedField, MenuReplacement,
                               HudShow, HudOwnedMessage, HudPrint, HudTranslated, HudFit,
+                              HudCenterShow, HudCenterOwned, HudCenterPrint,
+                              HudCenterFit, HudCenterRejected,
                               MaterialObserved, MaterialTranslated, MaterialBound,
                               MaterialDeviceLost, MaterialRejected,
                               WorldLabelDrawn, WorldBubbleDrawn,

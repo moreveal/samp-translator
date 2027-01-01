@@ -187,6 +187,12 @@ extern "C" bool st_check_gta_owner() {
     Advance metrics = [](unsigned char ch) -> float { return ch + 32 == 'W' ? 4.f : 1.f; };
     const char *narrow = "~r~i~n~i~w~";
     const char *wide = "~r~A much longer label~n~WWWWWW~w~";
+    if (!st_hud_fit(narrow, narrow, wide, metrics, nullptr, 24.f, out) ||
+        strcmp(out, wide) ||
+        st_hud_fit(narrow, narrow, wide, metrics, nullptr, 23.f, out) ||
+        st_hud_fit(narrow, narrow, "~r~i i~w~", metrics, nullptr, 24.f, out) ||
+        st_hud_fit(narrow, "~r~Other~n~i~w~", wide, metrics, nullptr, 24.f, out))
+        return false;
     if (!prepareDraw(narrow, narrow, wide, nullptr, out) || strcmp(out, wide) ||
         !prepareDraw("i", "i", "WWWWWW", nullptr, out) || strcmp(out, "WWWWWW") ||
         prepareDraw("ABC", "ABC", "W~n~W", nullptr, out) ||

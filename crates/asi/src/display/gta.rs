@@ -9,7 +9,7 @@ use crate::{
 };
 use samp_text::{
     Page,
-    glyphs::{FontSession, SAN_LTD, Surface, encode_native},
+    glyphs::{BasePaint, FontSession, SAN_LTD, Surface, encode_native, is_paint_code},
     presentation::{Display, Field, Snapshot},
 };
 use std::{
@@ -24,6 +24,31 @@ struct Source {
     surface: Surface,
     raw: Box<[u8]>,
     until: Option<Instant>,
+    base: Option<BasePaint>,
+}
+
+// Only an initially unpainted phrase can need to return to the native
+// font color after alignment. Sample it on the owning draw, never later
+// on a worker. Missing palette access does not gate ordinary translation.
+fn inherited_paint(surface: Surface, raw: &[u8]) -> Option<BasePaint> {
+    if surface == Surface::Menu || !raw.contains(&b'~') {
+        return None;
+    }
+    if raw.get(..3).is_some_and(is_paint_code) || !raw.windows(3).any(is_paint_code) {
+        return None;
+    }
+    static AVAILABLE: LazyLock<bool> = LazyLock::new(|| {
+        // CFont::SetColor writes RGB and the token parser uses the
+        // CHudColours table with a four-byte stride and inherited alpha.
+        use crate::compat::{calls, matches};
+        matches(0x719442, &[0xa2, 0x60, 0x1a, 0xc7, 0, 0x88, 0x25, 0x61, 0x1a, 0xc7, 0])
+            && matches(0x719452, &[0x88, 0x0d, 0x62, 0x1a, 0xc7, 0])
+            && matches(0x718f41, &[0xb9, 0x2c, 0xb2, 0xba, 0])
+            && calls(0x718f46, 0x58fee0)
+            && matches(0x58fee5, &[0x8d, 0x04, 0x81])
+    });
+    if !*AVAILABLE { return None; }
+    BasePaint::from_rgb(crate::client::copy(0xc71a60)?, &crate::client::copy(0xbab22c)?)
 }
 
 // Keep a verified reading per native field. A different font, word, key,
@@ -39,10 +64,11 @@ struct Replay {
 impl Replay {
     fn present(&self, source: &Source, now: Instant) -> Option<Vec<u8>> {
         let mut display = Display::default();
-        let request = display.replace(Snapshot {
+        if self.request.document().base_paint() != source.base { return None; }
+        let request = display.replace_screen(Snapshot {
             field: source.field, surface: source.surface, raw: &source.raw,
             page: self.page, profile: self.input, until: source.until,
-        }, |candidate| candidate.russian_reading()).ok()??;
+        }, None, source.base).ok()??;
         let doc = request.document();
         let shape = |(kind, value)| (kind, if kind == samp_text::Kind::Number { "" } else { value });
         if !doc.spans().map(shape).eq(self.request.document().spans().map(shape)) {
@@ -86,6 +112,7 @@ impl Draws {
         now: Instant,
         until: Option<Instant>,
     ) -> Option<&[u8]> {
+        let base = inherited_paint(surface, raw);
         let fresh = self.fields.get(&field).is_some_and(|v| {
             (frame == v.frame
                 || (matches!(surface, Surface::TextDraw { .. })
@@ -93,6 +120,7 @@ impl Draws {
                 && now.saturating_duration_since(v.seen) < FRESH
                 && v.source.until.is_none_or(|end| now < end)
                 && v.source.surface == surface
+                && v.source.base == base
                 && v.source.raw.as_ref() == raw
         });
         if fresh {
@@ -129,6 +157,7 @@ impl Draws {
             surface,
             raw: raw.into(),
             until,
+            base,
         });
         if let Some(replay) = previous.filter(|live| live.source.surface == surface)
             .and_then(|live| live.replay)
@@ -415,11 +444,9 @@ impl Worker {
                 until: source.until,
             };
             let before = self.fonts.state();
-            let request = if russian && !label {
-                self.display.replace_russian(input, &mut self.fonts)
-            } else {
-                self.display.replace(input, |c| c.russian_reading())
-            };
+            let request = self.display.replace_screen(
+                input, (russian && !label).then_some(&mut self.fonts), source.base,
+            );
             if before != self.fonts.state() {
                 // Retry from original bytes, including previously skipped fields.
                 if let Ok(mut draws) = DRAWS.lock() {
@@ -751,8 +778,13 @@ pub fn check_layout(base: usize, p: crate::profiles::Screen) {
 }
 
 #[cfg(test)]
+#[path = "screen_tests.rs"]
+mod screen_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn room_control_labels_share_the_menu_queue_and_keep_unicode() {
         let field = Field::MenuLabel(38);
@@ -818,7 +850,7 @@ mod tests {
         let replay = Replay {
             request, page: Page::Cp1252, input: None, output: Some(SAN_LTD), answers: capture.freeze(),
         };
-        let next = Source { field, surface, raw: b"~w~Hospital ~y~111/300".as_slice().into(), until };
+        let next = Source { field, surface, raw: b"~w~Hospital ~y~111/300".as_slice().into(), until, base: None };
         let updated = replay.present(&next, now).unwrap();
         assert_eq!(&bytes[..bytes.len()-7], &updated[..updated.len()-7]);
         assert!(updated.ends_with(b"111/300"));

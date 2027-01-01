@@ -2,8 +2,12 @@
 //! Profile data adapted from ziggi/rustext (MIT, Sergei Marochkin, 2016).
 //! See docs/glyphs.md for the pinned source, attribution and license.
 
+mod paint;
 mod recognition;
 mod rustext;
+mod western;
+pub(crate) use paint::same_layout;
+pub use paint::{BasePaint, is_paint, is_paint_code};
 pub use recognition::FontSession;
 
 use crate::{Document, Error, Kind, Page, Span, parse};
@@ -138,7 +142,7 @@ pub struct Run {
 pub struct Decoded {
     pub profile: Option<Profile>,
     pub runs: Vec<Run>,
-    document: Document,
+    pub(crate) document: Document,
 }
 
 impl Decoded {
@@ -190,11 +194,7 @@ pub fn encode_native(
     )?
     .ok_or(Error::Unrepresentable)?;
     let protected = |(kind, _): &(Kind, &str)| *kind != Kind::Text;
-    if !source
-        .spans()
-        .filter(protected)
-        .eq(output.document().spans().filter(protected))
-    {
+    if !same_layout(source, output.document(), protected) {
         return Err(Error::Control);
     }
     let confirmed = confirmed.filter(|p| *p == SAN_LTD || *p == ONE_C);
@@ -346,7 +346,14 @@ pub(crate) fn decode_with_fonts(
             let plain = page.decode(bytes)?;
             let mut reading = Reading::Plain;
             let mut mapped = None;
-            if let Some(table) = profile.map(|p| fonts.as_ref().map_or(p, |f| f.fallback()))
+            if profile.is_none()
+                && page == Page::Cp1252
+                && matches!(surface, Surface::GameText | Surface::TextDraw { .. })
+                && let Some(value) = western::read(bytes, &plain, &raw[cursor + n..])
+            {
+                mapped = Some(value);
+                reading = Reading::Glyphs;
+            } else if let Some(table) = profile.map(|p| fonts.as_ref().map_or(p, |f| f.fallback()))
                 && word(rest[0])
                 && bytes.iter().all(|b| table.codes.contains(b))
             {
@@ -374,7 +381,7 @@ pub(crate) fn decode_with_fonts(
         });
         cursor += size;
     }
-    let mut spans = Vec::new();
+    let mut spans: Vec<Span> = Vec::new();
     let mut plain_start = 0;
     let append = |spans: &mut Vec<Span>, start: usize, end: usize| {
         spans.extend(parse(&text[start..end], &[]).into_iter().map(|span| Span {
@@ -388,6 +395,15 @@ pub(crate) fn decode_with_fonts(
             Representation::Text(Reading::Uncertain) => Kind::Literal,
             _ => continue,
         };
+        if kind == Kind::Control && plain_start == run.utf8.start
+            && let Some(previous) = spans.last_mut()
+            && previous.kind == Kind::Control
+            && is_paint(&text[previous.range.clone()]) && is_paint(&text[run.utf8.clone()])
+        {
+            previous.range.end = run.utf8.end;
+            plain_start = run.utf8.end;
+            continue;
+        }
         append(&mut spans, plain_start, run.utf8.start);
         spans.push(Span {
             kind,
@@ -404,6 +420,7 @@ pub(crate) fn decode_with_fonts(
             page,
             text,
             spans,
+            base_paint: None,
         },
     }))
 }
@@ -486,6 +503,29 @@ mod tests {
                 );
             }
             assert_eq!(doc.raw(), raw);
+        }
+    }
+
+    #[test]
+    fn native_paint_permutations_cannot_cross_fields_or_authorize_new_tokens() {
+        let src = decode(
+            Surface::GameText, b"~w~Door ~b~~h~blue~n~~r~Press ~k~~KEY~ 2",
+            Page::Cp1252, None, |_| panic!(),
+        ).unwrap().unwrap();
+        let reordered = "~b~~h~Blue ~w~door~n~~r~Press ~k~~KEY~ 2";
+        assert_eq!(encode_native(src.document(), reordered, None, 127).unwrap(), reordered.as_bytes());
+        for invalid in [
+            "~b~Blue ~w~~h~door~n~~r~Press ~k~~KEY~ 2",
+            "~g~Blue ~w~door~n~~r~Press ~k~~KEY~ 2",
+            "~b~~h~Blue ~r~door~n~~w~Press ~k~~KEY~ 2",
+            "~b~~h~Blue ~w~door~n~~r~Press ~k~~OTHER~ 2",
+            "~b~~h~Blue ~w~door~n~~r~Press ~k~~KEY~ 3",
+            "~b~~h~Blue ~w~door~n~~r~Press ~k~~KEY~ 2~u~",
+        ] {
+            assert_eq!(encode_native(src.document(), invalid, None, 127), Err(Error::Control));
+        }
+        for key in ["~n~", "~N~", "~u~", "~d~", "~L~", "~<~", "~k~~KEY~", "~", "foo"] {
+            assert!(!is_paint(key));
         }
     }
 

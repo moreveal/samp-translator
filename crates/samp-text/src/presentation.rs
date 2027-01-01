@@ -1,7 +1,7 @@
 //! Presentation state for GTA display fields. The caller owns native drawing,
 //! selection, timing and geometry. Workers receive only immutable snapshots.
 use crate::glyphs::{
-    Candidate, Decoded, FontSession, Profile, Reading, Surface, decode, decode_with_fonts,
+    BasePaint, Candidate, Decoded, FontSession, Profile, Reading, Surface, decode, decode_with_fonts,
 };
 use crate::{Document, Error, Kind, Page};
 use std::{collections::HashMap, sync::Arc, time::Instant};
@@ -81,16 +81,27 @@ impl Display {
         snapshot: Snapshot<'_>,
         decide: impl FnMut(Candidate<'_>) -> Reading,
     ) -> Result<Option<Request>, Error> {
-        self.replace_inner(snapshot, decide, None)
+        self.replace_inner(snapshot, decide, None, None)
     }
 
     pub fn replace_russian(
         &mut self,
-        mut snapshot: Snapshot<'_>,
+        snapshot: Snapshot<'_>,
         fonts: &mut FontSession,
     ) -> Result<Option<Request>, Error> {
-        snapshot.profile = Some(fonts.fallback());
-        self.replace_inner(snapshot, |c| c.russian_reading(), Some(fonts))
+        self.replace_screen(snapshot, Some(fonts), None)
+    }
+
+    pub fn replace_screen(
+        &mut self,
+        mut snapshot: Snapshot<'_>,
+        fonts: Option<&mut FontSession>,
+        base: Option<BasePaint>,
+    ) -> Result<Option<Request>, Error> {
+        if let Some(session) = &fonts {
+            snapshot.profile = Some(session.fallback());
+        }
+        self.replace_inner(snapshot, |c| c.russian_reading(), fonts, base)
     }
 
     fn replace_inner(
@@ -98,6 +109,7 @@ impl Display {
         snapshot: Snapshot<'_>,
         decide: impl FnMut(Candidate<'_>) -> Reading,
         fonts: Option<&mut FontSession>,
+        base: Option<BasePaint>,
     ) -> Result<Option<Request>, Error> {
         let Snapshot {
             field,
@@ -130,7 +142,7 @@ impl Display {
             ) => {}
             _ => return Ok(None),
         }
-        let decoded = if matches!(field, Field::MenuLabel(_)) {
+        let mut decoded = if matches!(field, Field::MenuLabel(_)) {
             Decoded::menu_label(raw)?
         } else {
             let Some(decoded) = decode_with_fonts(surface, raw, page, profile, decide, fonts)? else {
@@ -138,6 +150,9 @@ impl Display {
             };
             decoded
         };
+        if surface != Surface::Menu {
+            decoded.document.base_paint = base;
+        }
         let source = Arc::new(decoded);
         self.active.insert(
             field,
@@ -187,12 +202,7 @@ impl Display {
                 Kind::Control | Kind::Color(_) | Kind::Tab | Kind::Newline | Kind::Command
             ) || (label && *kind == Kind::Literal)
         };
-        if !request
-            .document()
-            .spans()
-            .filter(controls)
-            .eq(translated.document().spans().filter(controls))
-        {
+        if !crate::glyphs::same_layout(request.document(), translated.document(), controls) {
             return false;
         }
         self.active.get_mut(&request.field).unwrap().result = Some(value);

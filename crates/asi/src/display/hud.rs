@@ -33,6 +33,7 @@ static mut ORIGINAL_BOTTOM: *mut c_void = null_mut();
 static mut SOURCE: usize = 0;
 static mut ADVANCE: usize = 0;
 static mut EXPAND: usize = 0;
+static mut CENTER_SIZE: usize = 0;
 
 unsafe extern "C" {
     fn st_hud_fit(
@@ -127,6 +128,12 @@ unsafe extern "thiscall" fn show(game: *mut c_void, text: *const u8, duration: i
     }
     let ticket = before.and_then(|clock| capture(id, duration, unsafe { SOURCE }, clock));
     HudShow.record();
+    if id == 0 {
+        HudCenterShow.record();
+        if ticket.is_some() {
+            HudCenterOwned.record();
+        }
+    }
     if ticket.is_some() {
         HudOwnedMessage.record();
     }
@@ -144,18 +151,32 @@ fn style_for(address: usize) -> Option<usize> {
     (offset < LINE * STYLES && offset.is_multiple_of(LINE)).then_some(offset / LINE)
 }
 
-// DrawOddJobMessage centers styles 3, 4 and 6. Their native center widths
-// exceed half the viewport. Keep that narrower budget for expanded captions.
-fn centered_width(style: usize, x: f32) -> f32 {
-    if matches!(style, 3 | 4 | 6) && x.is_finite() && x > 0.0 {
-        x
-    } else {
-        0.0
+// Use the wrap limit the font processor itself reads. It is optional. Only
+// centered draws have a known symmetric budget when that read is unavailable.
+fn centered_width(style: usize, x: f32, limit: Option<f32>) -> f32 {
+    if !matches!(style, 0 | 3 | 4 | 5 | 6) || !x.is_finite() || x <= 0.0 {
+        return 0.0;
     }
+    limit.filter(|v| v.is_finite() && *v > 0.0 && *v <= x * 2.0).unwrap_or(x)
+}
+
+fn center_size() -> Option<usize> {
+    // The setter and the centered line-break calculation must share a float.
+    let write = copy::<9>(0x7194e0)?;
+    let read = copy::<6>(0x71a2f8)?;
+    if write[..5] != [0x8b, 0x44, 0x24, 4, 0xa3] || read[..2] != [0xd9, 0x05]
+        || write[5..] != read[2..]
+    {
+        return None;
+    }
+    Some(usize::from_le_bytes(read[2..].try_into().ok()?))
 }
 
 fn draw(style: usize, x: f32, out: &mut [u8; LINE]) -> Option<()> {
     HudPrint.record();
+    if style == 0 {
+        HudCenterPrint.record();
+    }
     SLOTS.with(|slots| {
         let mut slots = slots.try_borrow_mut().ok()?;
         let slot = &mut slots[style];
@@ -187,25 +208,29 @@ fn draw(style: usize, x: f32, out: &mut [u8; LINE]) -> Option<()> {
             return None;
         }
         HudTranslated.record();
-        unsafe {
+        let fit = unsafe {
             st_hud_fit(
                 ticket.bytes.as_ptr(),
                 current.as_ptr(),
                 translated.as_ptr(),
                 ADVANCE,
                 EXPAND,
-                centered_width(style, x),
+                centered_width(style, x, copy(CENTER_SIZE).map(f32::from_le_bytes)),
                 out.as_mut_ptr(),
             )
-            .then_some(())
-            .inspect(|_| HudFit.record())
+        };
+        if style == 0 {
+            if fit { HudCenterFit } else { HudCenterRejected }.record();
         }
+        fit.then_some(()).inspect(|_| HudFit.record())
     })
 }
 
 unsafe extern "C" fn process(print: bool, x: f32, y: f32, text: *const u8) -> i16 {
     let original = unsafe { std::mem::transmute::<*mut c_void, Process>(ORIGINAL_PROCESS) };
-    if let Some(style) = style_for(text as usize) {
+    if let Some(style) = style_for(text as usize)
+        && (print || style != 0)
+    {
         let mut out = [0; LINE];
         if draw(style, x, &mut out).is_some() {
             return unsafe { original(print, x, y, out.as_ptr()) };
@@ -216,10 +241,12 @@ unsafe extern "C" fn process(print: bool, x: f32, y: f32, text: *const u8) -> i1
 
 // CFont::PrintStringFromBottom measures before it calls PrintString.
 // Route each verified style through just one of these public font methods.
-// In particular, never change a bottom-aligned caption after measurement.
+// The success banner (0) sets its vertical anchor once, before selecting
+// its font. Leave that count native. Its later PrintString uses the owned
+// buffer directly. The shared fit check retains explicit line breaks.
 fn print_style(bottom: bool, address: usize) -> Option<usize> {
     let style = style_for(address)?;
-    matches!((bottom, style), (true, 1 | 2 | 4) | (false, 3 | 5 | 6)).then_some(style)
+    matches!((bottom, style), (true, 1 | 2 | 4) | (false, 0 | 3 | 5 | 6)).then_some(style)
 }
 
 unsafe extern "C" fn print<const FROM_BOTTOM: bool>(x: f32, y: f32, text: *const u8) {
@@ -325,6 +352,7 @@ pub unsafe fn install(base: usize, p: crate::profiles::Screen) -> &'static str {
         SOURCE = slot;
         ORIGINAL_SHOW = a;
         ADVANCE = advance;
+        CENTER_SIZE = center_size().unwrap_or(0);
         EXPAND = if calls(0x69f018, 0x69e160) && copy::<4>(0x69e160) == Some([0x8b, 0x54, 0x24, 4])
         {
             0x69e160
@@ -448,7 +476,7 @@ mod tests {
             let direct = print_style(false, slot);
             assert_ne!((direct.is_some(), from_bottom.is_some()), (true, true));
             assert_eq!(from_bottom, matches!(style, 1 | 2 | 4).then_some(style));
-            assert_eq!(direct, matches!(style, 3 | 5 | 6).then_some(style));
+            assert_eq!(direct, matches!(style, 0 | 3 | 5 | 6).then_some(style));
             assert_eq!(print_style(true, slot + 1), None);
             assert_eq!(print_style(false, slot + 1), None);
         }
@@ -468,13 +496,16 @@ mod tests {
         assert!(!current.belongs_to(123, -1, 17, 17));
         assert!(!current.belongs_to(123, 7000, 17, 7017));
         assert!(current.belongs_to(123, 7000, u32::MAX - 2, 18));
-        for style in [3, 4, 6] {
-            assert_eq!(centered_width(style, 800.0), 800.0);
-            assert_eq!(centered_width(style, f32::NAN), 0.0);
-            assert_eq!(centered_width(style, -1.0), 0.0);
+        for style in [0, 3, 4, 5, 6] {
+            assert_eq!(centered_width(style, 800.0, None), 800.0);
+            assert_eq!(centered_width(style, 800.0, Some(1220.0)), 1220.0);
+            assert_eq!(centered_width(style, 800.0, Some(540.0)), 540.0);
+            assert_eq!(centered_width(style, 800.0, Some(1900.0)), 800.0);
+            assert_eq!(centered_width(style, f32::NAN, None), 0.0);
+            assert_eq!(centered_width(style, -1.0, None), 0.0);
         }
-        for style in [0, 1, 2, 5] {
-            assert_eq!(centered_width(style, 800.0), 0.0);
+        for style in [1, 2] {
+            assert_eq!(centered_width(style, 800.0, Some(1200.0)), 0.0);
         }
     }
 
