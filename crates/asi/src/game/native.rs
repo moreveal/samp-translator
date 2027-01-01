@@ -69,6 +69,8 @@ struct Message {
     raw: *const u8,
     len: u32,
     original: *const i8,
+    tagged: *const i8,
+    joined: *const i8,
     display: *const i8,
     spans: *const u32,
     runs: *const Run,
@@ -130,7 +132,7 @@ pub(crate) fn screen_text_available() {
     AVAILABLE.fetch_or(SCREEN_TEXT_OFF, Ordering::Release);
 }
 static CHAT_EVENTS: AtomicU32 = AtomicU32::new(0);
-static DISPLAY_EVENTS: AtomicU32 = AtomicU32::new(0);
+static DISPLAY_EVENTS: AtomicU64 = AtomicU64::new(0);
 // Record the first observation of each stage without file I/O in a draw call.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DisplayEvent {
@@ -166,6 +168,25 @@ pub(crate) enum DisplayEvent {
     OverlayDirect,
     OverlayAtPresent,
     OverlayPresentUnavailable,
+    RoomCompositeCreated,
+    RoomGlyphMissing,
+    RoomFlowObserved,
+    RoomFlowTranslated,
+    RoomFlowNoHistory,
+    RoomFlowHasHistory,
+    RoomFlowCandidate,
+    RoomFlowComplete,
+    RoomFlowMultipleRuns,
+    RoomFlowWrapped,
+    RoomFlowAmbiguous,
+    RoomFlowUnsupportedMesh,
+    RoomFlowRejectedMesh,
+    RoomFlowRejectedLayout,
+    RoomFlowOverflow,
+    RoomEmitterReady,
+    RoomCountedDraw,
+    RoomDeliveryRequested,
+    RoomDeliveryDrawn,
 }
 #[unsafe(no_mangle)]
 extern "C" fn ui_overlay_event(stage: u32) {
@@ -197,7 +218,33 @@ extern "C" fn room_font_event(stage: u32) {
         5 => RoomFontSupplementUnavailable,
         6 => RoomFontNativeCoverage,
         7 => RoomFontHookUnavailable,
+        8 => RoomCompositeCreated,
+        9 => RoomGlyphMissing,
         _ => RoomFontRefreshRejected,
+    }.record();
+}
+#[unsafe(no_mangle)]
+extern "C" fn room_flow_event(stage: u32) {
+    use DisplayEvent::*;
+    match stage {
+        0 => RoomFlowObserved,
+        1 => RoomFlowTranslated,
+        2 => RoomFlowNoHistory,
+        3 => RoomFlowHasHistory,
+        4 => RoomFlowCandidate,
+        5 => RoomFlowComplete,
+        6 => RoomFlowMultipleRuns,
+        7 => RoomFlowWrapped,
+        8 => RoomFlowAmbiguous,
+        9 => RoomFlowUnsupportedMesh,
+        10 => RoomFlowRejectedMesh,
+        11 => RoomFlowRejectedLayout,
+        12 => RoomFlowOverflow,
+        13 => RoomEmitterReady,
+        14 => RoomCountedDraw,
+        15 => RoomDeliveryRequested,
+        16 => RoomDeliveryDrawn,
+        _ => return,
     }.record();
 }
 #[unsafe(no_mangle)]
@@ -330,7 +377,7 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
             let (mut world, mut reason) = (0, 0);
             let room = unsafe { renderer_start(&mut world, &mut reason) };
             log += &format!("Chat room capabilities: {room:#x}\n");
-            if room & 1 != 0 {
+            if room & 1 != 0 || unsafe { room_controls_status() } != 0 {
                 log += match unsafe { room_controls_status() } {
                     3 => {
                         screen_text_available();
@@ -345,6 +392,8 @@ pub unsafe fn install(module: HMODULE, root: &std::path::Path, profile: &Profile
                         extra & 1 != 0, extra & 2 != 0, extra & 4 != 0, extra & 8 != 0);
                 }
                 log += match unsafe { room_font_status() } {
+                    5 => "Room font selection attached. Check missing glyphs on demand.\n",
+                    2 => "Room font selection unavailable: callback busy\n",
                     4 => "Room font loader verified. Extend ranges only when needed.\n",
                     _ => "Room font ranges, registration or deferred refresh not verified\n",
                 };
@@ -501,6 +550,8 @@ struct Prepared {
     slot: u32,
     raw: Vec<u8>,
     original: CString,
+    tagged: CString,
+    joined: Option<CString>,
     display: CString,
     _text: Vec<Vec<u16>>,
     spans: Vec<u32>,
@@ -513,6 +564,8 @@ impl Prepared {
             raw: self.raw.as_ptr(),
             len: self.raw.len() as u32,
             original: self.original.as_ptr(),
+            tagged: self.tagged.as_ptr(),
+            joined: self.joined.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             display: self.display.as_ptr(),
             spans: self.spans.as_ptr(),
             runs: self.runs.as_ptr(),
@@ -570,6 +623,10 @@ fn prepare(
     svc: Option<&mut Service>,
     demo: bool,
 ) -> Option<Prepared> {
+    // A renderer can combine the SDK prefix and body in one span.
+    // Keep that exact presentation separate from the model input.
+    let prefix = (!demo && !row.prefix.is_empty())
+        .then(|| plain(&decoded_prefix(&row, doc)));
     if !demo {
         row.prefix.clear();
     }
@@ -600,7 +657,9 @@ fn prepare(
     Some(Prepared {
         slot: row.slot,
         raw: row.body,
+        joined: prefix.and_then(|p| CString::new(p + &original).ok()),
         original: CString::new(original).ok()?,
+        tagged: CString::new(doc.text()).ok()?,
         display: CString::new(display).ok()?,
         _text: text,
         spans,

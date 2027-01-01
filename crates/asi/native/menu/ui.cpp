@@ -1559,6 +1559,8 @@ extern "C" void st_publish(unsigned profile, int page, int mode, int status, uns
         auto &e = f->entries[m.slot];
         e.raw.assign(m.raw, m.len);
         e.original = m.original;
+        e.tagged = m.tagged;
+        if (m.joined) e.joined = m.joined;
         size_t start = 0;
         for (auto span = m.spans; span[1] && start + span[1] <= e.original.size(); span += 2) {
             e.source.emplace_back(span[0], e.original.substr(start, span[1]));
@@ -1575,6 +1577,9 @@ extern "C" void st_publish(unsigned profile, int page, int mode, int status, uns
     }
     f->version = chatVersion(current().get(), *f);
     std::atomic_store(&latest, Snapshot(std::move(f)));
+    // A replacement may stop scheduling the stock chat draw entirely.
+    // Announce new documents even when there is no native frame signal.
+    room::engine::advance();
 }
 Snapshot current() { return std::atomic_load(&latest); }
 // A chat renderer may start another full-screen scene after ours. Consume

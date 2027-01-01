@@ -24,22 +24,8 @@ void __fastcall captureSubmit(void *owner, void *) {
 }
 } // namespace
 namespace {
-std::string roomPainted, roomSent, roomValue;
+std::string roomSent, roomValue;
 unsigned roomSends = 0;
-void __fastcall mockRoomMeasure(room::Plain *row, void *) { row->width = 210; }
-float __fastcall mockInlineMeasure(room::InlineText *item, void *) { return item->width = 211; }
-float __fastcall mockInlineDraw(room::InlineText *item, void *, float *) {
-    roomPainted.assign(item->text.data(), item->text.length);
-    return item->width;
-}
-float nextChildX;
-void __fastcall mockComposite(room::Plain *row, void *, float *pos) {
-    auto children = static_cast<void **>(row->begin);
-    nextChildX = pos[0] + room::presentInline(static_cast<room::InlineText *>(children[0]), nullptr, pos);
-}
-void __fastcall mockRoomDraw(room::Plain *row, void *, float *) {
-    roomPainted.assign(row->text.data(), row->text.length);
-}
 room::Text *__fastcall mockRoomAssign(room::Text *value, void *, const char *s, unsigned len) {
     roomValue.assign(s, len);
     *value = room::Text::view(roomValue.c_str(), len);
@@ -90,49 +76,8 @@ bool checkRoomEdit(room::Text &editor, const Field &field, const std::string &so
 }
 int checkRoom(const Frame &frame) {
     const std::string source = "Where is the airport?";
-    room::Plain row{};
-    row.text = room::Text::view(source.c_str(), unsigned(source.size()));
-    row.color = 0xffffffff;
-    row.width = 19;
-    void *table[] = {nullptr, nullptr, nullptr};
-    row.type = table;
-    room::draw = reinterpret_cast<room::Draw>(mockRoomDraw);
-    room::measure = reinterpret_cast<room::Measure>(mockRoomMeasure);
-    float pos[] = {-1, -1};
-    room::present(&row, nullptr, pos);
-    if (roomPainted == source)
-        return 0;
-    if (roomPainted.find("аэропорт") == std::string::npos || row.width != 19 ||
-        row.text.data() != source.c_str())
-        return -__LINE__;
-    row.end = &row;
-    room::present(&row, nullptr, pos);
-    if (roomPainted != source)
-        return -__LINE__;
-    room::inlineDraw = reinterpret_cast<room::InlineDraw>(mockInlineDraw);
-    room::inlineMeasure = reinterpret_cast<room::InlineMeasure>(mockInlineMeasure);
-    void *childTable[] = {nullptr, room::inlineEntry, reinterpret_cast<void *>(room::inlineMeasure)};
-    room::InlineText item{childTable, row.color, row.text, 19};
-    int control = 42;
-    void *children[] = {&item, &control};
-    row.begin = children;
-    row.end = row.limit = children + 2;
-    room::draw = reinterpret_cast<room::Draw>(mockComposite);
-    room::present(&row, nullptr, pos);
-    if (roomPainted.find("аэропорт") == std::string::npos || nextChildX != pos[0] + 211 ||
-        item.width != 19 || item.text.data() != source.c_str() || children[1] != &control || control != 42)
-        return -__LINE__;
-    if (room::presentInline(&item, nullptr, pos) != 19 || roomPainted != source)
-        return -__LINE__;
-    childTable[2] = nullptr;
-    room::present(&row, nullptr, pos);
-    if (roomPainted != source || nextChildX != pos[0] + 19)
-        return -__LINE__;
-    room::inlineDraw = nullptr;
-    room::inlineMeasure = nullptr;
-    room::draw = nullptr;
-    room::measure = nullptr;
-    room::Text editor = row.text;
+    int row = 0;
+    room::Text editor = room::Text::view(source.c_str(), unsigned(source.size()));
     room::editor = &editor;
     room::updated = GetTickCount64();
     room::assign = reinterpret_cast<room::Assign>(mockRoomAssign);

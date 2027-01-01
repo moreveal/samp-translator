@@ -88,6 +88,14 @@ fn simulated_r3_reconnect() {
     }
     chat[0] = 0;
     assert!(source.rows(0).is_none());
+    let (rows, hidden) = source.presentation_rows(0).unwrap();
+    assert!(hidden);
+    assert_eq!(rows[0].body, market);
+    chat[last + 240] = 99;
+    assert!(source.presentation_rows(0).is_none());
+    chat[last + 240] = 4;
+    chat[last + 32..last + 176].fill(b'x');
+    assert!(source.presentation_rows(0).is_none());
 }
 
 #[cfg(test)]

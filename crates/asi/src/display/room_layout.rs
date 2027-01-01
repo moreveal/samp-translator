@@ -1,4 +1,4 @@
-//! Optional rendering capabilities of an already identified room owner.
+//! Text metrics, drawing and optional capabilities of a room owner.
 //! Only index direct calls here. A candidate must decode from an entry,
 //! satisfy its argument contract and converge with the other callers.
 //! The compiler can inline the label splitter, clipping or atlas reset.
@@ -9,6 +9,11 @@ use iced_x86::{
     Register::{self, EAX, EBP, ESP},
 };
 use std::collections::BTreeMap;
+
+#[path = "room_dynamic.rs"]
+mod dynamic;
+#[path = "room_flow.rs"]
+mod flow;
 
 struct Code<'a> {
     bytes: &'a [u8],
@@ -71,6 +76,16 @@ fn argument(f: &[Ins], index: usize) -> Option<u32> {
         && f[..index]
             .iter()
             .any(|j| j.mnemonic() == Mov && j.op0_register() == EBP && j.op1_register() == ESP)
+    {
+        return disp.checked_sub(4);
+    }
+    // An aligned stack may retain the argument pointer in a different
+    // saved register across the function's local frame.
+    if let [save, frame, ..] = &f[..index]
+        && save.mnemonic() == Push && save.op0_kind() == OpKind::Register
+        && frame.mnemonic() == Mov && frame.op0_register() == save.op0_register()
+        && frame.op1_register() == ESP && i.memory_base() == frame.op0_register()
+        && f[2..index].iter().take(6).any(|j| j.mnemonic() == And && j.op0_register() == ESP)
     {
         return disp.checked_sub(4);
     }
@@ -206,6 +221,21 @@ fn unbounded(f: &[Ins]) -> bool {
         .any(|i| i.mnemonic() == Mov && immediate(i, f32::MAX.to_bits()))
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct TextPath {
+    measure: u32,
+    add: u32,
+    metrics: u32,
+    render: u32,
+    extended: bool,
+}
+
+fn utf8_decoder(f: &[Ins]) -> bool {
+    [6, 12, 18].iter().all(|&bits| {
+        f.iter().any(|i| i.mnemonic() == Shl && immediate(i, bits))
+    }) && f.iter().filter(|i| i.mnemonic() == And && immediate(i, 63)).count() >= 2
+}
+
 impl Code<'_> {
     fn visible(&self, f: &[Ins]) -> bool {
         splitter(f)
@@ -214,7 +244,10 @@ impl Code<'_> {
                 .any(|(_, dest)| splitter(&self.body(dest, 128)))
     }
 
-    fn controls(&self) -> Option<[u32; 14]> {
+    // CalcTextSize and AddText must use the same UTF-8 implementation.
+    // A draw list alone cannot distinguish a line from its outline,
+    // a widget caption or an input field.
+    fn text_path(&self) -> Option<TextPath> {
         let mut measures = vec![];
         let mut draws = vec![];
         for (&entry, sites) in &self.incoming {
@@ -229,21 +262,54 @@ impl Code<'_> {
                 && reads(&f, 4, Mov)
                 && self.visible(&f)
             {
-                measures.push(entry);
+                for (n, core) in calls(&f) {
+                    if unbounded(&f[..n]) && f[n..].iter().any(|i| i.mnemonic() == Cvttss2si) {
+                        measures.push((entry, core));
+                    }
+                }
             }
-            // ImDrawList::AddText has two extra trailing parameters here.
-            if returns(&f, 40)
-                && reads(&f, 24, Mov)
+            if (returns(&f, 40) || returns(&f, 32))
+                && (reads(&f, 24, Mov) || reads(&f, 24, Cmp))
                 && reads(&f, 8, Movss)
                 && f.iter().enumerate().any(|(n, i)| {
                     i.mnemonic() == Test && immediate(i, 0xff000000) && argument(&f, n) == Some(16)
                 })
             {
-                draws.push(entry);
+                draws.push((entry, returns(&f, 40), f));
             }
         }
-        let measure = unique(measures.into_iter())?;
-        let add = unique(draws.into_iter())?;
+        let mut paths = Vec::new();
+        for (measure, metrics) in measures {
+            let m = self.body(metrics, 4096);
+            if !(returns(&m, 28) || returns(&m, 32)) {
+                continue;
+            }
+            let Some(decode) = unique(calls(&m).map(|(_, d)| d).filter(|&d| {
+                utf8_decoder(&self.body(d, 640))
+            })) else {
+                continue;
+            };
+            for &(add, extended, ref f) in &draws {
+                for (_, render) in calls(f) {
+                    let r = self.body(render, 6144);
+                    if (returns(&r, 36) || returns(&r, 48))
+                        && calls(&r).any(|(_, d)| d == decode)
+                    {
+                        paths.push(TextPath { measure, add, metrics, render, extended });
+                    }
+                }
+            }
+        }
+        unique(paths.into_iter())
+    }
+
+    #[cfg(test)]
+    fn controls(&self) -> Option<[u32; 14]> {
+        self.labels(self.text_path()?)
+    }
+
+    fn labels(&self, path: TextPath) -> Option<[u32; 14]> {
+        let TextPath { measure, add, .. } = path;
         let mut direct = vec![];
         let mut clipped = vec![];
         for (entry, f) in self.parents(add, 1024) {
@@ -269,12 +335,19 @@ impl Code<'_> {
         }
         let (plain_entry, plain) = unique(direct.into_iter())?;
         let (clip_entry, clip) = unique(clipped.into_iter())?;
-        let (combo, preview) = self
-            .combo(measure, plain_entry, clip_entry)
-            .unwrap_or_default();
-        let (size, draw, short) = self.panel(measure, add).unwrap_or_default();
         let (field_size, wrapped) = self.fields(measure, plain_entry, add).unwrap_or_default();
-        let (font, tab_size, tab_draw) = self.tabs(measure, add).unwrap_or_default();
+        // These optional callers use the extended draw ABI. Never install
+        // them on a plain ImDrawList that lacks the trailing arguments.
+        let ((combo, preview), (size, draw, short), (font, tab_size, tab_draw)) =
+            if path.extended {
+                (
+                    self.combo(measure, plain_entry, clip_entry).unwrap_or_default(),
+                    self.panel(measure, add).unwrap_or_default(),
+                    self.tabs(measure, add).unwrap_or_default(),
+                )
+            } else {
+                Default::default()
+            };
         Some([
             measure, add, plain, clip, combo, preview, size, draw, short, field_size, wrapped,
             font, tab_size, tab_draw,
@@ -504,19 +577,27 @@ fn current_font(f: &[Ins]) -> Option<(u32, u32)> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn room_find_controls(start: *const u8, len: usize, out: *mut [u32; 16]) -> bool {
+unsafe extern "C" fn room_find_controls(start: *const u8, len: usize, out: *mut [u32; 17]) -> bool {
     let code = Code::new(
         unsafe { std::slice::from_raw_parts(start, len) },
         start as u32,
     );
-    let Some(sites) = code.controls() else {
+    let Some(path) = code.text_path() else {
         return false;
     };
-    let (slot, offset) = current_font(&code.body(sites[0], 512)).unwrap_or_default();
+    let Some(sites) = code.labels(path) else {
+        return false;
+    };
+    let (slot, offset) = if path.extended {
+        current_font(&code.body(sites[0], 512)).unwrap_or_default()
+    } else {
+        (0, 0)
+    };
     unsafe {
         (&mut *out)[..14].copy_from_slice(&sites);
         (*out)[14] = slot;
         (*out)[15] = offset;
+        (*out)[16] = path.extended as u32;
     }
     true
 }

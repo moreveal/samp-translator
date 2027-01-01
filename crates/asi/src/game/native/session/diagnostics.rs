@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct Diagnostics {
     last_size: u32,
     recorded: u32,
-    recorded_display: u32,
+    recorded_display: u64,
     selection: Option<(bool, u32)>,
     decoding: Option<(Page, &'static str)>,
 }
@@ -60,7 +60,13 @@ impl Diagnostics {
                               RoomFontSupplementUnavailable, RoomFontNativeCoverage, RoomFontHookUnavailable,
                               RoomControlObserved, RoomControlDrawn, UiFontUploadFailed,
                               OverlaySkippedOffscreen, OverlayAtEndScene, OverlayDirect,
-                              OverlayAtPresent, OverlayPresentUnavailable] {
+                              OverlayAtPresent, OverlayPresentUnavailable, RoomCompositeCreated,
+                              RoomGlyphMissing, RoomFlowObserved, RoomFlowTranslated,
+                              RoomFlowNoHistory, RoomFlowHasHistory, RoomFlowCandidate, RoomFlowComplete,
+                              RoomFlowMultipleRuns, RoomFlowWrapped, RoomFlowAmbiguous,
+                              RoomFlowUnsupportedMesh, RoomFlowRejectedMesh, RoomFlowRejectedLayout,
+                              RoomFlowOverflow, RoomEmitterReady, RoomCountedDraw,
+                              RoomDeliveryRequested, RoomDeliveryDrawn] {
                     if (display & !self.recorded_display) & (1 << stage as u32) != 0 {
                         let _ = writeln!(log, "display: {stage:?}");
                     }

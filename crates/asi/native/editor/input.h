@@ -24,6 +24,7 @@ void *inputCallback(unsigned);
 void afterChat();
 void room_refresh_fonts();
 void room_frame();
+namespace room::engine { void advance(); }
 bool testDraft();
 
 inline std::string testedTranslation;

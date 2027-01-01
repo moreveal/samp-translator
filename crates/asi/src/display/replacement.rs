@@ -60,15 +60,19 @@ pub fn reset() {
 }
 
 pub fn snapshot(source: &impl ChatSource, mode: usize, demo: bool) -> (Vec<Row>, bool) {
-    // An unreadable snapshot is not proof that the history has been replaced.
-    match source.rows(mode) {
-        Some(rows) if !demo && rows.is_empty() => {
-            let incoming = HISTORY.rows(mode).unwrap_or_default();
-            let replaced = !incoming.is_empty();
-            (incoming, replaced)
-        }
-        rows => (rows.unwrap_or_default(), false),
+    if demo {
+        return (source.rows(mode).unwrap_or_default(), false);
     }
+    if let Some((rows, hidden)) = source.presentation_rows(mode)
+        && !rows.is_empty()
+    {
+        return (rows, hidden);
+    }
+    // A publisher is independent of the window. An unreadable window
+    // alone is insufficient: require an actual SDK delivery, then a draw.
+    let delivered = HISTORY.rows(mode).unwrap_or_default();
+    let pending = !delivered.is_empty();
+    (delivered, pending)
 }
 
 pub fn bind(player: *mut c_void, message: *mut c_void) {
@@ -179,6 +183,12 @@ pub fn verify_delivery() {
     assert_eq!(rows[0].body, b"Example");
     assert_eq!(rows[1].body, b"Message");
     assert_eq!(snapshot(&native, 2, false).0, rows);
+    struct NoWindow;
+    impl ChatSource for NoWindow {
+        fn rows(&self, _: usize) -> Option<Vec<Row>> { None }
+    }
+    assert_eq!(snapshot(&NoWindow, 1, false), (rows.clone(), true));
+    assert_eq!(snapshot(&NoWindow, 1, true), (Vec::new(), false));
     native.append(b"Native", &[], 0, 0);
     assert_eq!(
         snapshot(&native, 1, false),

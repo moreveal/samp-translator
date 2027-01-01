@@ -10,6 +10,7 @@ using namespace discovery;
 struct Layout {
     Code measure = nullptr, add = nullptr, plain = nullptr, clipped = nullptr;
     Code base = nullptr;
+    bool extended = false;
     Code combo = nullptr, preview = nullptr, panelSize = nullptr, panelDraw = nullptr, shortAdd = nullptr;
     Code fieldSize = nullptr, wrapped = nullptr;
     const void *const *context = nullptr;
@@ -28,9 +29,10 @@ bool identify(HMODULE module, Layout &out) {
         if (used < out.literals.size()) out.literals[used++] = {p, p+n};
     }) || !used) return false;
     if (!compat::forEachCode(module, [&](Code start, unsigned length) {
-        Code sites[16]{};
+        Code sites[17]{};
         if (!room_find_controls(start, length, sites)) return;
         if (out.measure) { conflict = true; return; }
+        out.extended = sites[16] != nullptr;
         out.measure = sites[0];
         out.add = sites[1];
         out.plain = sites[2];
@@ -109,6 +111,33 @@ struct Measurements {
     void clear() { for (auto &item : items) item.begin = nullptr; }
 };
 thread_local Measurements labels;
+thread_local bool inSettings = false;
+Layout host;
+using Settings = void (__cdecl *)(const float *);
+using BeginCombo = bool (__cdecl *)(const char *, const char *, unsigned);
+Settings settings = nullptr;
+BeginCombo beginCombo = nullptr;
+
+void __cdecl onSettings(const float *position) {
+    auto before = inSettings;
+    labels.clear();
+    inSettings = true;
+    settings(position);
+    inSettings = before;
+    labels.clear();
+}
+
+// Translate a literal preview only. A selected system font name and
+// user-supplied values live outside the read-only caption table.
+bool __cdecl onPreview(const char *id, const char *preview, unsigned flags) {
+    char value[801]{};
+    auto n = inSettings ? literal(host, preview, nullptr) : 0;
+    if (n && !preview[n] && room_control_label(uintptr_t(preview) - uintptr_t(host.base),
+                                               preview, n, value) && fallback::apply(value)) {
+        preview = value;
+    }
+    return beginCombo(id, preview, flags);
+}
 
 // Room tabs pass a NUL-terminated dynamic title to both calls. The badge
 // uses the same font between them. Only pair the two verified title sites.
@@ -143,12 +172,6 @@ struct Tab {
 thread_local Tab tab;
 using FontMeasure = float *(__thiscall *)(void *, float *, const char *, const char *, unsigned, float);
 FontMeasure fontMeasure = nullptr;
-using Measure = float *(__cdecl *)(float *, const char *, const char *, bool, float);
-using Add = void (__thiscall *)(void *, void *, float, const float *, unsigned, const char *,
-                                const char *, float, const void *, unsigned, unsigned);
-Layout host;
-Measure measure = nullptr;
-Add draw = nullptr;
 using Short = void (__thiscall *)(void *, const float *, unsigned, const char *, const char *, unsigned, unsigned);
 Short panelDraw = nullptr;
 std::atomic<unsigned> status{};
@@ -186,13 +209,12 @@ bool __cdecl onCombo(const char *label, int *index, Getter get, void *data, int 
     return changed;
 }
 
-float *__cdecl size(float *out, const char *text, const char *end, bool hide, float wrap) {
-    if (status == 3 && text && wrap <= 0) {
-        auto caller = static_cast<Code>(_ReturnAddress());
+const char *measurement(Code caller, const char *text, const char *end, bool hide, float wrap) {
+    if (status == 3 && (host.extended || inSettings) && text && wrap <= 0) {
         bool panel = panelDraw && caller == host.panelSize;
         bool choice = options && options->value == text && hide;
-        bool field = end && caller == host.fieldSize;
-        unsigned n = (hide || field) ? literal(host, text, end) : 0;
+        bool field = (end || inSettings) && caller == host.fieldSize;
+        unsigned n = (hide || field || inSettings) ? literal(host, text, end) : 0;
         unsigned key = uintptr_t(text) - uintptr_t(host.base);
         if (panel || choice) {
             // The synchronous host call owns the NUL-terminated string.
@@ -206,13 +228,12 @@ float *__cdecl size(float *out, const char *text, const char *end, bool hide, fl
         if (n) {
             auto &item = labels.start(text, n, panel, field);
             item.epoch = room_control_label(key, text, n, item.value);
-            if (item.epoch) {
-                fallback::apply(item.value);
-                return measure(out, item.value, nullptr, false, wrap);
-            }
+            if (item.epoch && fallback::apply(item.value))
+                return item.value;
+            item.epoch = 0;
         }
     }
-    return measure(out, text, end, hide, wrap);
+    return nullptr;
 }
 
 float *__fastcall sizeTab(void *font, void *, float *out, const char *text, const char *end,
@@ -230,20 +251,13 @@ float *__fastcall sizeTab(void *font, void *, float *out, const char *text, cons
     return fontMeasure(font, out, text, end, flags, wrap);
 }
 
-void __fastcall paint(void *list, void *, void *font, float px, const float *pos, unsigned color,
-                      const char *text, const char *end, float wrap, const void *clip,
-                      unsigned first, unsigned second) {
-    if (status == 3) {
-        auto caller = static_cast<Code>(_ReturnAddress());
-        auto item = caller == host.tabDraw ? tab.take(host, caller, font, text, end)
-                                           : labels.take(host, caller, text, end);
-        if (item && room_control_current(item->epoch)) {
-            text = item->value;
-            end = text + strlen(text);
-            room_control_drawn();
-        }
-    }
-    draw(list, font, px, pos, color, text, end, wrap, clip, first, second);
+const char *paint(Code caller, void *font, const char *text, const char *end) {
+    if (status != 3 || (!host.extended && !inSettings)) return nullptr;
+    auto item = caller == host.tabDraw ? tab.take(host, caller, font, text, end)
+                                       : labels.take(host, caller, text, end);
+    if (!item || !room_control_current(item->epoch)) return nullptr;
+    room_control_drawn();
+    return item->value;
 }
 
 void __fastcall paintPanel(void *list, void *, const float *pos, unsigned color,
@@ -260,15 +274,20 @@ void __fastcall paintPanel(void *list, void *, const float *pos, unsigned color,
     panelDraw(list, pos, color, text, end, first, second);
 }
 
-void attach(HMODULE module) {
-    if (!identify(module, host)) { status = 1; return; }
+void attach(const Layout &layout, const engine::Layout &spans) {
+    host = layout;
     fallback::fontOffset = host.fontOffset;
     fallback::context = host.context;
-    // A partially attached pair remains a pass-through.
-    status = room_attach(const_cast<unsigned char *>(host.add), reinterpret_cast<void *>(paint),
-                         reinterpret_cast<void **>(&draw)) &&
-             room_attach(const_cast<unsigned char *>(host.measure), reinterpret_cast<void *>(size),
-                         reinterpret_cast<void **>(&measure)) ? 3 : 2;
+    status = 3;
+    if (!host.extended) {
+        if (status == 3 && (!spans.settings ||
+            !room_attach(spans.settings, reinterpret_cast<void *>(onSettings), reinterpret_cast<void **>(&settings)))) {
+            status = spans.settings ? 2 : 1;
+        }
+        if (status == 3 && spans.preview)
+            room_attach(spans.preview, reinterpret_cast<void *>(onPreview), reinterpret_cast<void **>(&beginCombo));
+        return;
+    }
     if (status == 3 && host.fontMeasure)
         room_attach(const_cast<unsigned char *>(host.fontMeasure), reinterpret_cast<void *>(sizeTab),
                     reinterpret_cast<void **>(&fontMeasure));
@@ -281,6 +300,7 @@ void attach(HMODULE module) {
 }
 }
 void room_frame() {
+    room::engine::advance();
     room_refresh_fonts();
     if (room::controls::status == 3) {
         room::controls::labels.clear();
@@ -288,7 +308,7 @@ void room_frame() {
     }
 }
 extern "C" unsigned room_controls_extra() {
-    return (room::controls::combo ? 1u : 0u) | (room::controls::panelDraw ? 2u : 0u) |
+    return ((room::controls::combo || room::controls::beginCombo) ? 1u : 0u) | (room::controls::panelDraw ? 2u : 0u) |
            (room::controls::host.wrapped ? 4u : 0u) | (room::controls::fontMeasure ? 8u : 0u);
 }
 extern "C" unsigned room_controls_status() { return room::controls::status.load(); }

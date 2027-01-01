@@ -22,6 +22,8 @@ struct Message {
     const char *raw;
     unsigned len;
     const char *original;
+    const char *tagged;
+    const char *joined;
     const char *display;
     const unsigned *spans;
     const Run *runs;
@@ -32,7 +34,7 @@ struct Part {
     std::wstring text;
 };
 struct Item {
-    std::string raw, original, display, native;
+    std::string raw, original, display, native, tagged, joined;
     std::vector<Part> parts;
     std::vector<std::pair<unsigned,std::string>> source;
 };

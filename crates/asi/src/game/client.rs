@@ -41,6 +41,9 @@ pub trait ChatSource {
         None
     }
     fn rows(&self, _mode: usize) -> Option<Vec<Row>>;
+    fn presentation_rows(&self, mode: usize) -> Option<(Vec<Row>, bool)> {
+        self.rows(mode).map(|rows| (rows, false))
+    }
 }
 
 // Common chat layout. Version-specific methods and globals are isolated in profiles.
@@ -203,12 +206,23 @@ impl ChatSource for Client {
         Server::new(ptr, &host, u16::try_from(number(&port)).ok()?)
     }
     fn rows(&self, _mode: usize) -> Option<Vec<Row>> {
+        self.read_history(false).map(|(rows, _)| rows)
+    }
+
+    fn presentation_rows(&self, _mode: usize) -> Option<(Vec<Row>, bool)> {
+        self.read_history(true)
+    }
+}
+
+impl Client {
+    fn read_history(&self, allow_hidden: bool) -> Option<(Vec<Row>, bool)> {
         let ptr = number(&copy::<4>(self.chat_slot)?) as usize;
         if ptr < 0x10000 {
             return None;
         }
         let header = copy::<12>(ptr)?;
-        if !(1..=100).contains(&number(&header)) || number(&header[8..]) > 2 {
+        let hidden = number(&header) == 0;
+        if (hidden && !allow_hidden) || number(&header) > 100 || number(&header[8..]) > 2 {
             return None;
         }
         let start = ptr.checked_add(START)?;
@@ -218,7 +232,18 @@ impl ChatSource for Client {
         {
             return None;
         }
-        Some(parse(&bytes))
+        // A disabled stock viewport is not a statement about delivery.
+        // On this path require a stable, typed history and wait for an
+        // actual draw match before requesting translations.
+        if hidden && (header != copy::<12>(ptr)? || bytes.chunks_exact(SIZE).any(|line| {
+            let kind = number(&line[240..]);
+            !matches!(kind, 0 | 2 | 4 | 8)
+                || (kind != 0 && !line[32..176].contains(&0))
+                || (kind == 2 && !line[4..32].contains(&0))
+        })) {
+            return None;
+        }
+        Some((parse(&bytes), hidden))
     }
 }
 #[cfg(test)]

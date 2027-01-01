@@ -15,6 +15,14 @@ fn echo_keeps_the_native_hover_and_raw_bytes() {
         prefix_color: 0,
     };
     let normal = prepare(row.clone(), &doc, None, None, false).unwrap();
+    assert!(normal.joined.is_none());
+    let mut prefixed = row.clone();
+    prefixed.prefix = page.encode_chat("Гость", 24).unwrap();
+    let with_prefix = prepare(prefixed, &doc, Some(&echo), None, false).unwrap();
+    assert_eq!(with_prefix.tagged.to_str().unwrap(), text);
+    assert_eq!(with_prefix.joined.unwrap().to_str().unwrap(), "Гость: Мне нужна машина");
+    assert_eq!(with_prefix.original, normal.original);
+    assert_eq!(with_prefix.display.to_str().unwrap(), "I need a car");
     let restored = prepare(row, &doc, Some(&echo), None, false).unwrap();
     assert_eq!(normal.original, normal.display);
     assert_eq!(restored.original, normal.original);
@@ -93,6 +101,20 @@ fn unavailable_world_switches_do_not_erase_player_choices() {
     }
 }
 
+// Optional controls for the shared path. Another copy of ImGui should
+// neither supply an unrelated panel nor suppress a verified renderer.
+fn map_imgui_peers() {
+    let Some(paths) = std::env::var_os("SAMP_TEST_IMGUI_PEERS") else { return };
+    for path in std::env::split_paths(&paths) {
+        assert!(path.is_absolute());
+        let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let image = unsafe {
+            LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES)
+        };
+        assert!(!image.is_null(), "cannot map optional UI image");
+    }
+}
+
 #[test]
 fn room_and_world_activation() {
     let Some(path) = std::env::var_os("SAMP_TEST_ROOM") else { return };
@@ -112,6 +134,7 @@ fn room_and_world_activation() {
         println!("{}", log.lines().find(|line| line.contains("room=0x1f world=0xc")).unwrap());
         return;
     }
+    map_imgui_peers();
     let name: Vec<_> = path.encode_wide().chain([0]).collect();
     unsafe {
         let image = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
@@ -121,6 +144,8 @@ fn room_and_world_activation() {
         let room = renderer_start(&mut world, &mut reason);
         println!("room={room:#x} world={world:#x} reason={reason} time={:?}", start.elapsed());
         assert_eq!((room,world,reason), (31,12,0));
+        assert_ne!(DISPLAY_EVENTS.load(Ordering::Relaxed) &
+            (1u64 << DisplayEvent::RoomEmitterReady as u32), 0, "missing counted span scope");
         assert_eq!(room_controls_status(), 3, "label measurement and drawing");
         assert_eq!(room_controls_extra(), 15, "list values, status rows, field captions and tabs");
         unsafe extern "C" {
@@ -130,6 +155,60 @@ fn room_and_world_activation() {
         assert!(room_font_pair_available(), "optional default face supplement");
         assert_eq!(room_font_status(), 3, "font registration and deferred refresh");
     }
+}
+
+#[test]
+fn room_flow_activation() {
+    let Some(path) = std::env::var_os("SAMP_TEST_FLOW") else { return };
+    const CHILD: &str = "SAMP_TEST_FLOW_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::tests::room_flow_activation", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("flow=0x11 "),
+            "{log}\n{}", String::from_utf8_lossy(&output.stderr));
+        println!("{}", log.lines().find(|line| line.contains("flow=0x11 ")).unwrap());
+        return;
+    }
+    map_imgui_peers();
+    let name: Vec<_> = path.encode_wide().chain([0]).collect();
+    unsafe {
+        let image = LoadLibraryExW(name.as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES);
+        assert!(!image.is_null());
+        let start = std::time::Instant::now();
+        let (mut world, mut reason) = (0, 0);
+        let room = renderer_start(&mut world, &mut reason);
+        println!("flow={room:#x} controls={} extra={} time={:?}",
+            room_controls_status(), room_controls_extra(), start.elapsed());
+        assert_eq!(room, 17);
+        assert_eq!(room_controls_status(), 3);
+        assert_eq!(room_controls_extra(), 5);
+        assert_eq!(room_font_status(), 5);
+    }
+}
+
+#[test]
+fn room_history_matches_complete_imgui_documents() {
+    // The test owns a real ImGui context. Keep it away from other UI tests.
+    const CHILD: &str = "SAMP_TEST_IMGUI_HISTORY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::tests::room_history_matches_complete_imgui_documents"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"),
+            "{log}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    unsafe extern "C" {
+        fn room_history_fixture() -> i32;
+    }
+    assert_eq!(unsafe { room_history_fixture() }, 0, "ImGui chat fixture line");
 }
 
 #[test]
@@ -169,15 +248,15 @@ fn room_profile() {
             MinHook::create_hook(site as *mut c_void, st_callback(0)).unwrap();
             MinHook::remove_hook(site as *mut c_void).unwrap();
         }
-        let mut sites = [null_mut(); 9];
-        assert_eq!(room_layout(image, sites.as_mut_ptr()), 511);
-        for index in [0, 2, 3, 5, 7] {
+        let mut sites = [null_mut(); 5];
+        assert_eq!(room_layout(image, sites.as_mut_ptr()), 31);
+        for index in [0, 1, 3] {
             // Inert image only. No plugin entry point or callback is executed.
             MinHook::create_hook(sites[index], st_callback(0)).unwrap();
             MinHook::remove_hook(sites[index]).unwrap();
         }
-        let mut second = [null_mut(); 9];
-        assert_eq!(room_layout(image, second.as_mut_ptr()), 511);
+        let mut second = [null_mut(); 5];
+        assert_eq!(room_layout(image, second.as_mut_ptr()), 31);
         assert_eq!(sites, second);
         // A private, non-executable copy with no export directory should
         // resolve the same UI operations. Never change the loaded image.
@@ -200,7 +279,7 @@ fn room_profile() {
         }
         assert_eq!(
             room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()),
-            511
+            31
         );
         crate::world::tests::check_copy(&mut copy);
         for (index, &site) in sites.iter().enumerate() {
@@ -208,27 +287,9 @@ fn room_profile() {
             copy[pos] ^= 1;
             assert_eq!(
                 room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()),
-                511 ^ (1 << index)
+                31 ^ (1 << index)
             );
             copy[pos] ^= 1;
-        }
-        // A different register for the vector begin can defeat the direct
-        // row check. The verified virtual pair and the matching inline font
-        // still identify the row. The same change without a vtable fails.
-        let draw = sites[0] as usize - image as usize;
-        if copy[draw + 10..draw + 13] == [0x8b, 0x46, 0x48] {
-            copy[draw + 11] ^= 8;
-            assert_eq!(room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()), 510);
-            for i in 0..(u32_at(pe + 4) >> 16) {
-                let header = section_table + i * 40;
-                if u32_at(header + 36) & 0xe0000000 != 0x40000000 { continue; }
-                let start = u32_at(header + 12);
-                let len = u32_at(header + 8).min(u32_at(header + 16));
-                let offset = u32_at(header + 20);
-                copy[start..start + len].copy_from_slice(&file[offset..offset + len]);
-            }
-            assert_eq!(room_layout(copy.as_mut_ptr().cast(), second.as_mut_ptr()), 511);
-            assert_eq!(second[0] as usize - copy.as_ptr() as usize, draw);
         }
         for i in 0..(u32_at(pe + 4) >> 16) {
             let header = section_table + i * 40;
@@ -268,7 +329,7 @@ fn room_profile() {
                 }
             }
             assert!(room_font_layout(base, found.as_mut_ptr()));
-            assert_eq!(room_layout(base, second.as_mut_ptr()), 511);
+            assert_eq!(room_layout(base, second.as_mut_ptr()), 31);
             copy[pos] = original;
         }
         let pair = offsets[3] as usize;
@@ -278,7 +339,7 @@ fn room_profile() {
         copy[ownership] = 1;
         assert!(room_font_layout(base, found.as_mut_ptr()));
         assert_eq!(found[3], 0);
-        assert_eq!(room_layout(base, second.as_mut_ptr()), 511);
+        assert_eq!(room_layout(base, second.as_mut_ptr()), 31);
         copy[ownership] = 2;
         let reset = (u32_at(pe + 52) + offsets[2] as usize) as u32;
         let clear = copy.windows(31).position(|w| {
@@ -289,7 +350,7 @@ fn room_profile() {
             copy[pos] ^= 1;
             assert!(!room_font_layout(base, found.as_mut_ptr()));
             assert!(room_controls_layout(base, controls.as_mut_ptr()));
-            assert_eq!(room_layout(base, second.as_mut_ptr()), 511);
+            assert_eq!(room_layout(base, second.as_mut_ptr()), 31);
             copy[pos] ^= 1;
         }
         FreeLibrary(image);
@@ -307,8 +368,8 @@ fn previous_room_image() {
     unsafe extern "C" {
         fn room_layout(module: HMODULE, sites: *mut *mut c_void) -> u32;
     }
-    let mut sites = [null_mut(); 9];
-    assert_eq!(unsafe { room_layout(image.as_mut_ptr().cast(), sites.as_mut_ptr()) }, 511);
+    let mut sites = [null_mut(); 5];
+    assert_eq!(unsafe { room_layout(image.as_mut_ptr().cast(), sites.as_mut_ptr()) }, 31);
     unsafe extern "C" {
         fn room_controls_layout(module: HMODULE, offsets: *mut u32) -> bool;
         fn room_font_layout(module: HMODULE, offsets: *mut u32) -> bool;

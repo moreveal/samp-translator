@@ -14,11 +14,15 @@ extern "C" int outgoing_result(char *, unsigned);
 extern "C" int encode_draft(unsigned, const char *, unsigned, char *, char *, bool, char * = nullptr, int = -1);
 extern "C" int encode_command_draft(unsigned, const char *, unsigned, unsigned, char *, int);
 #include <intrin.h>
+#include <cfloat>
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "room.inl"
+#include "../display/room_flow.inl"
 #include "../display/room_controls.inl"
 #include "../display/room_fonts.inl"
+#include "../display/imgui_hooks.inl"
+#include "../fixture/imgui_history.inl"
 #include "../fixture/room_fonts.inl"
 #include "../fixture/room_controls.inl"
 #include "../display/world_text.inl"
@@ -1329,47 +1333,28 @@ bool testDraft() {
 
 #include "fixture.inl"
 
-static unsigned attachRoom(const compat::Candidate<room::Layout> &candidate) {
+// Outgoing editor discovery is independent of every incoming draw.
+static unsigned attachEditor(const compat::Candidate<room::Layout> &candidate) {
     auto owner = candidate.module;
     if (!owner) return 0;
-    const auto &found = candidate.layout;
-    auto m = found.entry;
+    auto m = candidate.layout.entry;
     auto mask = candidate.mask;
     unsigned active = 0;
-    if (mask & 1) {
-        room::drawEntry = m[0];
-        room::measureEntry = m[1];
-        room::measure = reinterpret_cast<room::Measure>(m[1]);
-        if (room_attach(m[0], reinterpret_cast<void *>(room::present), reinterpret_cast<void **>(&room::draw)))
-            active |= 1;
-        if ((active & 1) && (found.bits() & 0x180) == 0x180) {
-            room::inlineEntry = m[7];
-            room::inlineMeasure = reinterpret_cast<room::InlineMeasure>(m[8]);
-            if (room_attach(m[7], reinterpret_cast<void *>(room::presentInline),
-                            reinterpret_cast<void **>(&room::inlineDraw)))
-                active |= 16;
-        }
-    }
     if (mask & 2) {
-        room::chatCallback = m[3];
-        if (room_attach(m[2], reinterpret_cast<void *>(room::onWidget), reinterpret_cast<void **>(&room::widget))) {
+        room::chatCallback = m[1];
+        if (room_attach(m[0], reinterpret_cast<void *>(room::onWidget), reinterpret_cast<void **>(&room::widget))) {
             active |= 2;
             if (mask & 8) {
-                room::assign = reinterpret_cast<room::Assign>(m[6]);
-                if (room_attach(m[5], reinterpret_cast<void *>(submitRoom), reinterpret_cast<void **>(&room::submit)))
+                room::assign = reinterpret_cast<room::Assign>(m[4]);
+                if (room_attach(m[3], reinterpret_cast<void *>(submitRoom), reinterpret_cast<void **>(&room::submit)))
                     active |= 8;
             }
             if (mask & 4) {
-                room::set = reinterpret_cast<room::Set>(m[4]);
-                if (room_attach(m[3], reinterpret_cast<void *>(room::onEvent), reinterpret_cast<void **>(&room::event)))
+                room::set = reinterpret_cast<room::Set>(m[2]);
+                if (room_attach(m[1], reinterpret_cast<void *>(room::onEvent), reinterpret_cast<void **>(&room::event)))
                     active |= 4;
             }
         }
-    }
-    // Retain a reference while any callbacks can execute.
-    if (active & 1) {
-        room::atlas::attach(owner);
-        room::controls::attach(owner);
     }
     if (!active && !room::widget)
         FreeLibrary(owner);
@@ -1379,13 +1364,27 @@ static unsigned attachRoom(const compat::Candidate<room::Layout> &candidate) {
 // Discover both adapters against the same snapshot before installing either.
 // A changed or missing editor must not prevent world text discovery.
 extern "C" unsigned renderer_start(unsigned *world, unsigned *failure) {
-    compat::Candidate<room::Layout> chat;
+    compat::Candidate<room::Layout> editor;
+    compat::Candidate<room::engine::Layout> engines[room::engine::capacity]{};
+    unsigned count = 0;
+    MEMORY_BASIC_INFORMATION self{};
+    VirtualQuery(reinterpret_cast<const void *>(&renderer_start), &self, sizeof self);
     compat::Candidate<world_text::Path> text;
     *failure = *world = 0;
     if (!compat::modules([&](HMODULE image) {
-        room::Layout layout{};
-        if (!chat.ambiguous && room::identify(image, layout))
-            chat.offer(image, layout, roomCapabilities(layout.bits()));
+        if (image == self.AllocationBase) return;
+        if (!editor.ambiguous) {
+            room::Layout layout{};
+            if (room::identify(image, layout))
+                editor.offer(image, layout, editorCapabilities(layout.bits()));
+        }
+        if (count < std::size(engines)) {
+            room::engine::Layout layout{};
+            if (room::engine::identify(image, layout)) {
+                engines[count].offer(image, layout, 1);
+                if (engines[count].module) ++count;
+            }
+        }
         if (!text.ambiguous) {
             world_text::Path path{};
             auto mask = world_text::resolve(image, path, *failure);
@@ -1395,7 +1394,24 @@ extern "C" unsigned renderer_start(unsigned *world, unsigned *failure) {
         *failure = 32;
         return 0;
     }
-    auto active = attachRoom(chat);
+    // Ambiguous optional adapters stay inactive. All independently
+    // verified engines can still match their own history and paint it.
+    auto unique = [&](unsigned bit) {
+        unsigned found = count;
+        for (unsigned i = 0; i < count; ++i) {
+            if (!(engines[i].layout.optional & bit)) continue;
+            if (found != count) return count;
+            found = i;
+        }
+        return found;
+    };
+    auto menu = unique(1), fonts = unique(2);
+    unsigned active = 0;
+    for (unsigned i = 0; i < count; ++i)
+        if (room::engine::install(engines[i], i, i == menu, i == fonts) &&
+            (engines[i].layout.shape.valid() || room::engine::hosts[i].emit))
+            active |= 1 | 16;
+    active |= attachEditor(editor);
     *world = attachWorld(text, failure);
     return active;
 }

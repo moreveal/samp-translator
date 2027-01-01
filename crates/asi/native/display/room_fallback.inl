@@ -135,10 +135,18 @@ void adapt(char *text, int capacity, Query query) {
         WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, output.c_str(), -1, text, capacity, nullptr, nullptr);
 }
 
+using Dynamic = bool (*)(char *, int);
+std::atomic<Dynamic> dynamic{};
+
 template<size_t N>
-void apply(char (&text)[N], const void *font = current()) {
+bool apply(char (&text)[N], const void *font = current()) {
+    if (!font) {
+        auto prepare = dynamic.load(std::memory_order_acquire);
+        return !prepare || prepare(text, int(N));
+    }
     auto face = static_cast<const Face *>(font);
-    if (check(face, 'A') != Coverage::Present || check(face, 'a') != Coverage::Present) return;
+    if (check(face, 'A') != Coverage::Present || check(face, 'a') != Coverage::Present) return true;
     adapt(text, int(N), [face](unsigned c) { return check(face, c); });
+    return true;
 }
 }

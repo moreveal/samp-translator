@@ -84,7 +84,7 @@ pub fn line(row: &Row, page: Page, names: &[&str], service: Option<&mut Service>
     let doc = Document::new(&row.body, page, names).unwrap();
     decoded(row, &doc, service)
 }
-pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line {
+pub(crate) fn decoded_prefix(row: &Row, doc: &Document) -> Line {
     let mut line = Line::default();
     if !row.prefix.is_empty() {
         line.add(
@@ -95,6 +95,10 @@ pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line
         );
         line.add(0x9caec2, ": ");
     }
+    line
+}
+pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line {
+    let mut line = decoded_prefix(row, doc);
     use crate::pipeline::{Output, incoming};
     let mut add = |color, kind, part: &str| match kind {
         Kind::Color(_) => {}

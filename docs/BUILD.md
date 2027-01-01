@@ -46,6 +46,8 @@ For additional adapter checks, set absolute paths before running the build. Each
 | Variable | Local file |
 | --- | --- |
 | SAMP_TEST_ROOM | An x86 room plugin with chat, editor, bubbles and labels. A disposable process attaches callbacks without initializing the plugin. |
+| SAMP_TEST_FLOW | An x86 plugin with a standard ImGui draw list, settings panel and texture-managed font atlas. This uses the same isolated attachment check. |
+| SAMP_TEST_IMGUI_PEERS | Optional semicolon-separated absolute paths to unrelated UI images. The disposable attachment tests map them before either main image. |
 | SAMP_TEST_ROOM_MAPPED | A previous room image in virtual address order with PE headers and sections at their RVAs. Used only for layout checks. |
 | SAMP_TEST_MATERIAL_CLIENT | An additional supported client DLL for object material discovery. |
 
@@ -56,6 +58,15 @@ If the hidden DX9 device cannot start, check `target/preview/SAMPTranslator/stat
 The hidden DX9 check times 100 chat and menu frames after the screenshot checks. `frame-times-us.txt` lists elapsed microseconds in submission order. `frame-times.txt` reports median, p95 and maximum. The interval includes Present and excludes screenshot readback, file writes and font preflight. Compare runs at the same resolution on the same adapter. Game frame times require a separate client run.
 
 The DX9 fixture selects ZH while using an English-to-Russian translation route. It saves the choice to `test-zh-settings.txt` and starts a fresh process to check that the menu restores it. The menu loads only the Chinese characters used by the interface. A Chinese translation route still loads the full atlas. The fixture also simulates unavailable Chinese fonts and checks that the English interface remains readable with the ZH preference selected. Use Windows with the standard Simplified Chinese fonts installed to run all three checks. Inspect the `menu-zh-*.bmp` captures for each state.
+
+For the optional texture-managed [chat check](IMGUI-CHAT.md), run
+`./tests/check-imgui-dynamic.ps1 -ImGui <checkout>` in an x86 Visual Studio developer PowerShell.
+Supply a separate Dear ImGui checkout containing `imgui.cpp` and its siblings.
+The fixture was checked against upstream v1.92.3 with Arial Bold, Segoe UI Symbol,
+Malgun Gothic Bold and Microsoft YaHei Bold installed. It exercises the same
+history fixture as the bundled renderer, followed by selected font, icon and
+language changes on an actual texture-managed atlas. Output stays under
+`target/imgui-dynamic/`. No game or network access is required.
 
 ## Release gate
 

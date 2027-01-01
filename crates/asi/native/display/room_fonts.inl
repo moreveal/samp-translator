@@ -33,15 +33,18 @@ Pair pair = nullptr;
 thread_local const Plan *merging = nullptr;
 
 const Blob *systemFace(Script kind) {
-    static File latin, backup, korean, chinese, japanese;
+    static File latin, backup, korean, chinese, japanese, gothic;
     const Blob *face = nullptr;
     if (kind == Script::Korean) face = korean.open(L"malgunbd.ttf");
     if (kind == Script::Chinese) face = chinese.open(L"msyhbd.ttc");
     if (kind == Script::Japanese) face = japanese.open(L"meiryob.ttc");
+    if (!face && kind == Script::Japanese) face = gothic.open(L"msgothic.ttc");
     if (!face) face = latin.open(L"arialbd.ttf");
     return face ? face : backup.open(L"seguisb.ttf");
 }
 std::atomic<unsigned> installed{};
+
+#include "room_dynamic.inl"
 
 Ranges ranges(Script kind) {
     switch (kind) {
@@ -191,6 +194,12 @@ extern "C" unsigned room_font_status() { return room::atlas::installed.load(); }
 // Called on the session thread after a settings change, never while drawing.
 extern "C" void room_font_language(const char *code) {
     using namespace room::atlas;
+    if (installed == 5) {
+        auto face = *code ? systemFace(script(code)) : nullptr;
+        dynamic::supplement.store(face, std::memory_order_release);
+        if (!face && *code) room_font_event(5);
+        return;
+    }
     if (installed != 4 && installed != 3) return;
     auto kind = script(code);
     auto &plan = plans[unsigned(kind)];
