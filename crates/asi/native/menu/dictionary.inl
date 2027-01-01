@@ -54,7 +54,7 @@ void refresh() {
     if ((!s.editing && !s.bulk && !*s.search) || !s.listHeight)
         s.listHeight = std::clamp(154.f + 35*s.rows.size() + 43*s.groups.size(), 318.f, 606.f);
 }
-enum class Change : unsigned { Toggle, Save, Remove, Translate, Cancel, Engine, Apply, Clear, Restore, Rename };
+enum class Change : unsigned { Toggle, Save, Remove, Translate, Cancel, Engine, Apply, Clear, Restore, Rename, Refresh };
 bool change(Change op, unsigned mode = 0, unsigned engine = 0) {
     auto &s = state;
     const auto key = op == Change::Remove ? s.deleting.c_str() :
@@ -641,6 +641,11 @@ void editor(float x,float y,float w,float bottom) {
                            "Перевірте з’єднання та доступ до файлу.","请检查连接和文件权限。") : nullptr;
     if (error) label(x,bottom-h-14,red,error);
     const float button = 139;
+    if (s.existing && w >= 2*button+172 &&
+        action("##refresh-entry",{x,bottom-h},152,h,Icon::None,
+               tr("Обновить из помощи","Refresh from help","Оновити з довідки","从帮助更新"),Tone::Soft)
+        && change(Change::Refresh))
+        backToList();
     if (action("##cancel-edit",{x+w-2*button-10,bottom-h},button,h,Icon::None,cancelLabel(),Tone::Soft))
         backToList();
     BeginDisabled(duplicate || invalidName || !*s.name || !*s.category || !*s.description);

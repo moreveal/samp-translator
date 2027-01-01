@@ -32,7 +32,7 @@ You stay connected to the game server as usual. With **On CPU** selected, the pl
 
 ## How context works
 
-**“I'm down” can mean two very different things in multiplayer.** A model connected through Chat Completions can see up to six recent lines of the original chat when translating a message or your reply.
+**“I'm down” can mean two very different things in multiplayer.** A model connected through Chat Completions can see the original chat history that fits in the request when translating a message or your reply.
 
 | Previous message | Your reply | What you mean in Russian |
 | --- | --- | --- |
@@ -114,7 +114,7 @@ Chat Completions services receive the dialog title, buttons, body and list rows 
 
 For language models, the plugin groups incoming chat lines for 50 to 300 ms depending on chat activity. A full batch leaves immediately. Pressing Enter skips this wait. The plugin requests up to 16,384 output tokens automatically. If a translated command exceeds the client’s 128-byte input buffer, the plugin can request a shorter translation once. This extra request may incur a charge.
 
-For incoming chat, outgoing chat and dialog replies, Chat Completions models can receive up to six recent original chat lines with any separate prefixes. The line being translated is excluded from that history. The outgoing model can receive history even if you translate incoming chat locally, use a different service or leave it untranslated. Dialog translations can include titles and column headings. This context can increase input costs.
+For incoming chat, outgoing chat and dialog replies, Chat Completions models can receive the available original chat history with any separate prefixes. The plugin reserves space for the reply. If space runs out, it keeps recent messages and relevant older passages with neighboring lines. For dialog replies the window prompt takes priority. The line being translated is excluded from that history. The outgoing model can receive history even if you translate incoming chat locally, use a different service or leave it untranslated. Dialog translations can include titles and column headings. This context can increase input costs.
 
 When Chat Completions supports streaming, each complete incoming line can appear while the service is still translating other lines or filling the dictionary. The plugin keeps successful translations and retries only missing or invalid fragments. If the service limits requests, queued messages wait until the pause ends. Retries may count toward your API usage.
 
@@ -156,13 +156,15 @@ For four seconds after you send a message, the plugin shows your original wordin
 <details>
 <summary>When translations are saved and what stays on disk</summary>
 
-The plugin can reuse an answer from memory immediately. It saves the answer to disk after three appearances at least 10 seconds apart, or when the text returns in a later game launch. Redrawing the same line doesn't count. If a line appears once per launch, the third launch can reuse the saved translation. Language model results also require matching context, such as recent chat or dialog headings.
+The plugin reuses a final answer immediately and queues it for saving. After a successful write, the next launch can reuse the translation. A new entry lasts seven days. A matching model response can extend that to thirty days. Reads alone do not renew it. Compatible models share saved answers. The cache never schedules separate API checks. Open **Cache entries** to search recent and saved translations. Use the curved arrow to **Translate again** while the original context is available. The trash icon removes one entry after confirmation. A visible message can be translated again on its next draw. The **Saved** tab shows the original above the translation and searches both. Older entries without an original are marked until a matching cache hit supplies it. A crash can lose recent changes. Language model results also require matching context, such as recent chat or dialog headings.
 
-The files in `%LOCALAPPDATA%/SAMPTranslator/v1/servers/<ip_port>/cache` are compressed and encrypted. The plugin keeps no separate log of source messages. Saved translations can still contain personal information.
+**Model assistance** is off by default. When enabled for a server, it can send one similar example, including chat, to the same model with a translation you already need. Examples can be saved with the encrypted cache. The plugin budgets up to 40% extra tokens by estimate. This is a safeguard, not a spending target or billing guarantee. Clearing the cache also removes saved examples.
+
+The files in `%LOCALAPPDATA%/SAMPTranslator/v1/servers/<ip_port>/cache` are compressed and encrypted. When saving is on, the cache stores original incoming text alongside each translation, including chat, even with model assistance off. Both may contain personal information. The plugin keeps no separate message log.
 
 </details>
 
-**Command dictionary** · Hover over **Dictionary** to see how many commands are saved for this server. Search by command, category or description. Click a row to open chat and fill the empty input. Add any arguments and press Enter to send. The pencil edits an entry and the bin asks before deleting it. Use **Add** to create an entry. Pick a category or type a new one and click its icon to change it. The pencil in a category header changes its name and icon for every command in that category, including entries outside the search results.
+**Command dictionary** · Hover over **Dictionary** to see how many commands are saved for this server. Search by command, category or description. Click a row to open chat and fill the empty input. Add any arguments and press Enter to send. The pencil edits an entry and the bin asks before deleting it. To revisit an old description, click **Refresh from help** and reopen the server help for that command with auto-collect enabled. The old description stays visible until the model supplies a new one. Use **Add** to create an entry. Pick a category or type a new one and click its icon to change it. The pencil in a category header changes its name and icon for every command in that category, including entries outside the search results.
 
 **Auto-collect** is off by default for each server. It looks for new commands in chat, dialogs, speech bubbles, 3D labels, screen text, browser interfaces and object text. The LLM can describe commands in the same request as the translation. A separate dictionary model can collect them even when translation is local or off. The provider can receive the full batch with headings, nearby text and the server's category names. Drafts and password fields are excluded. The model is asked to reuse matching categories. New categories start with a capital letter. Renaming a category preserves your spelling. Services without streaming may receive a separate dictionary request. Charges may apply. Saved entries take priority over suggestions. Chat keeps the original command spelling. The dictionary lists compact alternatives separately. For example, `/(open)(close)door` gives `/opendoor` and `/closedoor`. The model is asked to skip commands the server rejects and meanings it cannot establish.
 

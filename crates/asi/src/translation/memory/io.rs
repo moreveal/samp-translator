@@ -31,6 +31,7 @@ fn part(key: &Key) -> u8 {
 struct Change {
     key: Key,
     value: Option<Box<str>>,
+    source: Box<str>,
     time: u64,
 }
 
@@ -54,6 +55,20 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(dir: PathBuf, tx: SyncSender<Update>) -> Self {
+        let enabled = disk::enabled(&dir);
+        Self {
+            dir,
+            tx,
+            error: enabled.is_err(),
+            damaged: 0,
+            enabled: enabled.unwrap_or(false),
+            delay: FIRST,
+            pending: Journal::default(),
+            recent: None,
+        }
+    }
+
     fn open(&mut self, id: u8) -> Option<Book> {
         if self.recent.as_ref().is_some_and(|(part, _)| *part == id) {
             return self.recent.take().map(|(_, book)| book);
@@ -80,7 +95,9 @@ impl Worker {
 
     fn apply(book: &mut Book, change: &Change) {
         if let Some(value) = &change.value {
-            book.record(change.key, value, change.time);
+            book.record_pair(change.key, &change.source, value, change.time);
+        } else if !change.source.is_empty() {
+            book.attach(change.key, &change.source);
         } else {
             book.remove(&change.key);
         }
@@ -90,6 +107,10 @@ impl Worker {
         let _ = self.tx.send(Update::Index {
             part: id,
             keys: book.index().collect(),
+            missing: book
+                .entries()
+                .filter_map(|(k, src, _)| src.is_empty().then_some(k))
+                .collect(),
             hot: book.hot(HOT),
         });
     }
@@ -101,6 +122,7 @@ impl Worker {
         });
         let _ = self.tx.send(Update::Stats {
             enabled: self.enabled,
+            assisted: disk::assisted(&self.dir).unwrap_or(false),
             here,
             total,
             error: self.error || self.damaged != 0,
@@ -123,6 +145,10 @@ impl Worker {
         self.recent = None;
         self.damaged = 0;
         match action {
+            5 | 6 => {
+                self.error = disk::set_assisted(&self.dir, action == 5).is_err();
+                self.initialize();
+            }
             1 | 2 => {
                 let enable = action == 1;
                 self.error = disk::set_enabled(&self.dir, enable).is_err();
@@ -146,20 +172,28 @@ impl Worker {
         }
     }
 
-    fn record(&mut self, key: Key, value: Option<String>) {
+    fn record(&mut self, key: Key, source: String, value: Option<String>) {
         if !self.enabled {
             return;
         }
-        let bytes = value.as_ref().map_or(0, String::len).saturating_add(128);
+        let bytes = value
+            .as_ref()
+            .map_or(0, String::len)
+            .saturating_add(128 + source.len());
         if bytes > PENDING {
             return;
         }
         if self.pending.bytes + bytes > PENDING {
             self.flush();
+            if self.pending.bytes + bytes > PENDING {
+                self.error = true;
+                return;
+            }
         }
         let change = Change {
             key,
             value: value.map(String::into_boxed_str),
+            source: source.into_boxed_str(),
             time: now(),
         };
         let id = part(&key);
@@ -167,6 +201,9 @@ impl Worker {
             && *loaded == id
         {
             Self::apply(book, &change);
+        }
+        if change.value.is_none() && change.source.is_empty() {
+            self.pending.deadline = Some(Instant::now());
         }
         self.pending.changes[id as usize].push(change);
         self.pending.bytes += bytes;
@@ -204,8 +241,13 @@ impl Worker {
             }
             self.damaged &= !(1 << id);
             self.index(id, &book);
+            for change in self.pending.changes[id as usize].drain(..) {
+                self.pending.bytes -=
+                    change.value.as_ref().map_or(0, |v| v.len()) + change.source.len() + 128;
+            }
         }
-        self.pending = Journal::default();
+        // Keep only failed partitions for retry. Never spin on a locked file.
+        self.pending.deadline = (self.pending.bytes != 0).then(|| Instant::now() + PERIOD);
         self.delay = PERIOD;
         self.error |= disk::prune(&self.dir).is_err();
         self.stats();
@@ -213,17 +255,7 @@ impl Worker {
 }
 
 pub(super) fn run(dir: PathBuf, rx: Receiver<Command>, tx: SyncSender<Update>) {
-    let enabled = disk::enabled(&dir);
-    let mut worker = Worker {
-        dir,
-        tx,
-        error: enabled.is_err(),
-        damaged: 0,
-        enabled: enabled.unwrap_or(false),
-        delay: FIRST,
-        pending: Journal::default(),
-        recent: None,
-    };
+    let mut worker = Worker::new(dir, tx);
     worker.initialize();
     loop {
         let msg = if let Some(deadline) = worker.pending.deadline {
@@ -238,9 +270,40 @@ pub(super) fn run(dir: PathBuf, rx: Receiver<Command>, tx: SyncSender<Update>) {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         match msg {
+            Ok(Command::Browse(request)) => {
+                let mut result = Vec::new();
+                let mut offset = request.offset;
+                if worker.enabled {
+                    for id in 0..disk::PARTS {
+                        if let Some(book) = worker.open(id) {
+                            for (key, source, value) in book.entries() {
+                                if request.accepts(&key, source, value) {
+                                    if offset > 0 {
+                                        offset -= 1;
+                                        continue;
+                                    }
+                                    result.push(request.row(key, source, value));
+                                    if result.len() > super::browser::LIMIT {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if result.len() > super::browser::LIMIT {
+                            break;
+                        }
+                    }
+                }
+                request.finish(result);
+            }
             Ok(Command::Read(key)) => worker.read(key),
-            Ok(Command::Record(key, text)) => worker.record(key, Some(text)),
-            Ok(Command::Remove(key)) => worker.record(key, None),
+            Ok(Command::Record(key, source, text)) => worker.record(key, source, Some(text)),
+            Ok(Command::Attach(key, source)) => {
+                if !source.is_empty() {
+                    worker.record(key, source, None)
+                }
+            }
+            Ok(Command::Remove(key)) => worker.record(key, String::new(), None),
             Ok(Command::Control(action)) => worker.control(action),
             Err(RecvTimeoutError::Timeout) => worker.flush(),
             Err(RecvTimeoutError::Disconnected) => {
@@ -289,7 +352,7 @@ mod tests {
         let updates = process(
             &a,
             [
-                Command::Record([2; 32], "pending".into()),
+                Command::Record([2; 32], String::new(), "pending".into()),
                 Command::Control(2),
                 Command::Read(key),
             ],
@@ -329,12 +392,41 @@ mod tests {
             &a,
             [
                 Command::Control(1),
-                Command::Record(key, "pending".into()),
+                Command::Record(key, String::new(), "pending".into()),
                 Command::Control(4),
             ],
         );
         assert!(disk::enabled(&a).unwrap());
         assert_eq!(disk::usage(&a).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn failed_checkpoint_retries_in_the_same_session() {
+        let [dir, _] = disk::test_dirs();
+        let (tx, _rx) = sync_channel(16);
+        let mut worker = Worker::new(dir.clone(), tx);
+        let key = [49; 32];
+        seed(&dir, key);
+        let path = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        use std::os::windows::fs::OpenOptionsExt;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap();
+        worker.record(key, String::new(), Some("corrected".into()));
+        worker.flush();
+        assert!(worker.pending.bytes > 0);
+        drop(lock);
+        worker.flush();
+        assert_eq!(worker.pending.bytes, 0);
+        let mut restored = Book::restore(&disk::load(&dir, part(&key)).unwrap(), now()).unwrap();
+        assert_eq!(restored.get(&key, now()), Some("corrected"));
     }
 
     #[test]
@@ -349,12 +441,12 @@ mod tests {
                 Command::Read(key),
                 Command::Remove(key),
                 Command::Read(key),
-                Command::Record([2; 32], "new".into()),
+                Command::Record([2; 32], String::new(), "new".into()),
             ],
         );
         assert_eq!(part(&key), 1);
         assert!(
-            matches!(&updates[1],Update::Index{part:1,keys,hot} if keys==&[key] && hot.len()==1)
+            matches!(&updates[1],Update::Index{part:1,keys,hot,..} if keys==&[key] && hot.len()==1)
         );
         assert!(matches!(
             updates[16],
@@ -365,7 +457,11 @@ mod tests {
             }
         ));
         assert!(matches!(&updates[17],Update::Read(k,Some(text)) if k==&key && text=="stored"));
-        assert!(matches!(updates[18], Update::Read(_, None)));
+        assert!(
+            updates[18..]
+                .iter()
+                .any(|u| matches!(u, Update::Read(k,None) if *k==key))
+        );
         assert!(matches!(
             updates.last(),
             Some(Update::Stats {

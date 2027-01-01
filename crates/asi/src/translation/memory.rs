@@ -32,9 +32,11 @@ use std::{
 
 enum Command {
     Read(Key),
-    Record(Key, String),
+    Record(Key, String, String),
+    Attach(Key, String),
     Remove(Key),
     Control(u32),
+    Browse(browser::Request),
 }
 
 enum Update {
@@ -42,10 +44,12 @@ enum Update {
     Index {
         part: u8,
         keys: Vec<Key>,
+        missing: Vec<Key>,
         hot: Vec<(Key, String)>,
     },
     Read(Key, Option<String>),
     Stats {
+        assisted: bool,
         enabled: bool,
         here: u32,
         total: u32,
@@ -55,17 +59,24 @@ enum Update {
 
 const PARTS: usize = disk::PARTS as usize;
 const READ_TIMEOUT: Duration = Duration::from_millis(40);
-const RECENT_BYTES: usize = 256 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 struct Menu {
+    assisted: bool,
+    choice: Option<Key>,
+    browser: browser::Browser,
+    expired: bool,
     session: u64,
     action: u32,
     stats: [u32; 6],
 }
 static MENU: Mutex<Menu> = Mutex::new(Menu {
     session: 0,
+    assisted: false,
+    choice: None,
+    browser: browser::Browser::new(),
+    expired: false,
     action: 0,
     stats: [0; 6],
 });
@@ -80,7 +91,7 @@ unsafe extern "C" fn translation_cache(action: u32, out: *mut u32) -> u32 {
     let Ok(mut menu) = MENU.try_lock() else {
         return 0;
     };
-    if (1..=4).contains(&action) && menu.session != 0 && menu.stats[5] >= 2 && menu.action == 0 {
+    if (1..=6).contains(&action) && menu.session != 0 && menu.stats[5] >= 2 && menu.action == 0 {
         menu.action = action;
         menu.stats[5] = 1;
     }
@@ -90,7 +101,27 @@ unsafe extern "C" fn translation_cache(action: u32, out: *mut u32) -> u32 {
     (menu.session != 0).into()
 }
 
+#[path = "memory/browser.rs"]
+mod browser;
+
+pub(crate) fn assisted() -> bool {
+    with(|s| s.assisted && !s.barrier).unwrap_or(false)
+}
+impl Ticket {
+    pub(crate) fn repeat(self) -> bool {
+        with(|s| {
+            if s.repeat.is_some_and(|(k, _)| k == self.key) {
+                s.repeat = None;
+                return true;
+            }
+            false
+        })
+        .unwrap_or(false)
+    }
+}
+
 thread_local! {
+    static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
     static SESSION: RefCell<Option<Session>> = const {RefCell::new(None)};
 }
 
@@ -111,11 +142,47 @@ pub(crate) struct Ticket {
     doc: Key,
     key: Key,
     history: Option<Key>,
+    base: Key,
+    generation: u64,
 }
 
 impl Ticket {
+    pub(crate) fn at_dispatch(mut self) -> Self {
+        if self.history.is_some() {
+            let history = scope::history();
+            self.history = Some(history);
+            self.key = self.base;
+            self = self.bind(history);
+        }
+        self
+    }
+
+    pub(crate) fn bind(mut self, context: Key) -> Self {
+        self.key = scope::bind(self.key, context);
+        self
+    }
+    pub(crate) fn stale(self) -> bool {
+        with(|s| {
+            s.epoch != self.epoch
+                || s.revoked
+                    .get(&self.key)
+                    .is_some_and(|r| *r > self.generation)
+        })
+        .unwrap_or(self.epoch != 0)
+    }
+    pub(crate) fn corrected(self) -> bool {
+        with(|s| s.revoked.contains_key(&self.key)).unwrap_or(false)
+    }
     pub(crate) fn matches(&self, other: &Self) -> bool {
-        self.epoch == other.epoch && self.key == other.key
+        self.epoch == other.epoch
+            && self.key == other.key
+            && (self.generation == other.generation
+                || with(|s| {
+                    s.revoked
+                        .get(&self.key)
+                        .is_none_or(|rev| *rev <= self.generation.min(other.generation))
+                })
+                .unwrap_or(true))
     }
     pub(crate) fn current(&self) -> bool {
         self.history.is_none_or(|h| h == scope::history())
@@ -126,18 +193,17 @@ impl Ticket {
         h.update(self.key);
         h.finalize().into()
     }
-    pub(crate) fn record(self, value: &str, hit: bool) {
+    pub(crate) fn record(self, source: &str, value: &str, hit: bool) {
         // Online queues verify the history at dispatch. A subsequent incoming
         // line cannot change the context that the provider already received.
-        with(|s| s.record(self, value, hit));
+        with(|s| s.record(self, source, value, hit));
     }
     pub(crate) fn reject(self) {
         with(|s| {
             if s.epoch != self.epoch {
                 return;
             }
-            s.remove(self.key);
-            let _ = s.tx.try_send(Command::Remove(self.key));
+            s.revoke(self.key);
         });
     }
     pub(crate) fn lookup(self) -> Lookup {
@@ -165,6 +231,7 @@ struct Part {
     // using the current typed query before any answer reaches presentation.
     keys: Vec<Key>,
     hot: HashMap<Key, String>,
+    missing: std::collections::HashSet<Key>,
 }
 
 struct Session {
@@ -175,15 +242,19 @@ struct Session {
     task: thread::JoinHandle<()>,
     parts: [Part; PARTS],
     pending: HashMap<Key, Instant>,
-    credited: HashMap<Key, Instant>,
     cold: crate::service::cache::Answers,
     events: events::Events,
-    recent: VecDeque<(Ticket, String)>,
-    recent_bytes: usize,
-    frame: Option<Frame>,
+    recent: VecDeque<Ticket>,
+    warm: [crate::service::cache::Answers; 2],
     revision: u64,
     stats: [u32; 6],
     barrier: bool,
+    credit: u64,
+    assisted: bool,
+    repeat: Option<(Key, Instant)>,
+    deferred: VecDeque<Command>,
+    revoked: HashMap<Key, u64>,
+    generation: u64,
     started: Instant,
 }
 
@@ -216,77 +287,76 @@ impl Session {
             task,
             parts: Default::default(),
             pending: Default::default(),
-            credited: Default::default(),
             cold: Default::default(),
             events: Default::default(),
             recent: VecDeque::new(),
-            recent_bytes: 0,
-            frame: None,
+            warm: Default::default(),
             revision: 0,
             stats: [0, 0, 0, 0, 0, 1],
             barrier: false,
+            credit: 0,
+            assisted: false,
+            repeat: None,
+            deferred: Default::default(),
+            revoked: Default::default(),
+            generation: 0,
             started: Instant::now(),
         })
     }
     fn reset(&mut self) {
+        self.credit = 0;
         self.epoch = NEXT.fetch_add(1, Ordering::Relaxed);
         self.parts = Default::default();
         self.pending.clear();
-        self.credited.clear();
         self.recent.clear();
-        self.recent_bytes = 0;
-        self.frame = None;
+        self.warm = Default::default();
         self.events = Default::default();
         self.cold.clear();
         self.stats = [0, 0, 0, 0, 0, 1];
         self.revision = self.revision.wrapping_add(1);
     }
-    fn record(&mut self, t: Ticket, value: &str, hit: bool) {
+    fn record(&mut self, t: Ticket, source: &str, value: &str, hit: bool) {
+        if self.revoked.get(&t.key).is_some_and(|g| *g > t.generation) {
+            return;
+        }
         if self.epoch != t.epoch || self.stats[0] == 0 || value.len() > 32768 || self.barrier {
             return;
         }
-        let now = Instant::now();
-        if !self.events.observe(t.surface, t.event(), now) {
-            return;
-        }
+        let fresh = self.events.observe(t.surface, t.event(), Instant::now());
+        let missing = self.parts[part(&t.key)].missing.remove(&t.key);
         if hit {
-            self.stats[3] = self.stats[3].saturating_add(1);
-        }
-        // A fast HUD counter can generate thousands of distinct documents
-        // backed by one answer. Avoid copying it into every disk checkpoint.
-        if self
-            .credited
-            .get(&t.key)
-            .is_some_and(|time| now.duration_since(*time) < book::DEBOUNCE_TIME)
-        {
-            return;
-        }
-        if self.credited.len() >= 2048 {
-            self.credited.clear(); // Book also enforces the debounce across checkpoints.
-        }
-        if self
-            .tx
-            .try_send(Command::Record(t.key, value.to_owned()))
-            .is_ok()
-            && self.credited.len() < 2048
-        {
-            self.credited.insert(t.key, now);
-        }
-        // The chat display history bypasses the pipeline on repeated deliveries.
-        // Keep only recent validated answers to credit a new native event.
-        if t.surface == 1 {
-            if let Some(i) = self
-                .recent
-                .iter()
-                .position(|(r, _)| r.matches(&t) && r.doc == t.doc)
-            {
-                self.recent_bytes -= self.recent.remove(i).unwrap().1.len();
+            if missing {
+                self.write(Command::Attach(
+                    t.key,
+                    crate::online::visible_key(source).into_owned(),
+                ));
             }
-            self.recent_bytes += value.len();
-            self.recent.push_back((t, value.to_owned()));
-            while self.recent.len() > crate::client::KEEP || self.recent_bytes > RECENT_BYTES {
-                self.recent_bytes -= self.recent.pop_front().unwrap().1.len();
+            if fresh {
+                self.stats[3] = self.stats[3].saturating_add(1);
             }
+        } else {
+            // Only independent model completions can extend the lifetime.
+            self.warm[usize::from(t.surface == 1)].insert(key_string(&t.key), value.to_owned());
+            self.write(Command::Record(
+                t.key,
+                crate::online::visible_key(source).into_owned(),
+                value.to_owned(),
+            ));
+        }
+        if fresh && t.surface == 1 {
+            if self.recent.len() == crate::client::KEEP {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(t);
+        }
+    }
+    fn revoke(&mut self, key: Key) {
+        self.generation += 1;
+        self.revoked.insert(key, self.generation);
+        self.revision = self.revision.wrapping_add(1);
+        self.remove(key);
+        if self.stats[0] != 0 {
+            self.write(Command::Remove(key));
         }
     }
     fn remove(&mut self, key: Key) {
@@ -296,6 +366,11 @@ impl Session {
         }
         p.hot.remove(&key);
         self.cold.remove(&key_string(&key));
+        for cache in &mut self.warm {
+            cache.remove(&key_string(&key));
+        }
+        self.pending.remove(&key);
+        self.recent.retain(|t| t.key != key);
     }
     fn lookup(&mut self, key: Key) -> Lookup {
         let p = &self.parts[part(&key)];
@@ -304,6 +379,12 @@ impl Session {
             return Lookup::Pending;
         }
         if self.stats[0] == 0 || self.barrier {
+            return Lookup::Miss;
+        }
+        if let Some(value) = self.warm[usize::from(part(&key) < 4)].get(&key_string(&key)) {
+            return Lookup::Hit(value.clone());
+        }
+        if self.revoked.contains_key(&key) {
             return Lookup::Miss;
         }
         if let Some(value) = p.hot.get(&key) {
@@ -324,14 +405,71 @@ impl Session {
         self.pending.insert(key, Instant::now());
         Lookup::Pending
     }
+    fn write(&mut self, command: Command) {
+        if self.deferred.is_empty() {
+            if let Err(e) = self.tx.try_send(command) {
+                match e {
+                    mpsc::TrySendError::Full(c) => self.deferred.push_back(c),
+                    _ => self.stats[5] = 3,
+                }
+            }
+        } else if self.deferred.len() < 256 || matches!(command, Command::Remove(_)) {
+            self.deferred.push_back(command);
+        } else {
+            self.stats[5] = 3;
+        }
+    }
     fn poll(&mut self) {
+        while let Some(c) = self.deferred.pop_front() {
+            if let Err(mpsc::TrySendError::Full(c)) = self.tx.try_send(c) {
+                self.deferred.push_front(c);
+                break;
+            }
+        }
         if let Ok(mut menu) = MENU.try_lock()
             && menu.session == self.id
+        {
+            menu.assisted = self.assisted;
+            if let Some((key, bound)) = menu.browser.remove.take() {
+                self.revoke(key);
+                if key != bound {
+                    self.revoke(bound);
+                }
+                menu.browser.forget(key, bound);
+            }
+            if self.deferred.is_empty()
+                && let Some(request) = menu.browser.request.take()
+            {
+                if let Err(mpsc::TrySendError::Full(Command::Browse(req))) =
+                    self.tx.try_send(Command::Browse(request))
+                {
+                    menu.browser.request = Some(req);
+                }
+            }
+            if let Some(k) = menu.choice.take() {
+                self.repeat = Some((k, Instant::now()));
+                self.revision = self.revision.wrapping_add(1);
+            }
+            if self
+                .repeat
+                .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3))
+            {
+                self.repeat = None;
+                menu.browser.cancel_retry();
+                menu.expired = true;
+            }
+        }
+        if let Ok(mut menu) = MENU.try_lock()
+            && menu.session == self.id
+            && self.deferred.is_empty()
             && menu.action != 0
         {
             match self.tx.try_send(Command::Control(menu.action)) {
                 Ok(()) => {
                     menu.action = 0;
+                    menu.browser = browser::Browser::new();
+                    self.repeat = None;
+                    self.revoked.clear();
                     self.reset();
                     self.barrier = true;
                 }
@@ -365,6 +503,7 @@ impl Session {
                 Update::Index {
                     part,
                     mut keys,
+                    missing,
                     hot,
                 } => {
                     // Only enabled servers send indexes. Early partitions
@@ -374,6 +513,7 @@ impl Session {
                     self.parts[usize::from(part)] = Part {
                         loaded: true,
                         keys,
+                        missing: missing.into_iter().collect(),
                         hot: hot.into_iter().collect(),
                     };
                 }
@@ -389,11 +529,13 @@ impl Session {
                     self.revision = self.revision.wrapping_add(1);
                 }
                 Update::Stats {
+                    assisted,
                     enabled,
                     here,
                     total,
                     error,
                 } => {
+                    self.assisted = assisted;
                     let n = self.parts.iter().map(|p| p.keys.len()).sum::<usize>();
                     if self.stats[5] == 1 {
                         self.revision = self.revision.wrapping_add(1);
@@ -444,9 +586,19 @@ impl Drop for Connection {
                 *menu = Menu::default();
             }
             let session = SESSION.with(|cell| cell.borrow_mut().take());
-            if let Some(Session { tx, rx, task, .. }) = session {
-                drop(tx);
+            if let Some(Session {
+                tx,
+                rx,
+                task,
+                deferred,
+                ..
+            }) = session
+            {
                 drop(rx);
+                for command in deferred {
+                    let _ = tx.send(command);
+                }
+                drop(tx);
                 let _ = task.join();
             }
         }
@@ -465,6 +617,7 @@ pub(crate) fn connect(dir: Option<&Path>, addr: Option<SocketAddr>) -> Connectio
             session: id,
             stats: s.stats,
             action: 0,
+            ..Default::default()
         };
     }
     SESSION.with(|v| *v.borrow_mut() = Some(s));
@@ -487,12 +640,9 @@ pub(crate) fn renew(surface: u16, doc: &Document) {
             return;
         }
         let id: Key = Sha256::digest(doc.raw()).into();
-        for (t, text) in &s.recent {
+        for t in &s.recent {
             if t.doc == id && t.current() {
                 s.events.renew(surface, t.event());
-                if s.events.observe(surface, t.event(), Instant::now()) {
-                    let _ = s.tx.try_send(Command::Record(t.key, text.clone()));
-                }
             }
         }
     });
@@ -501,48 +651,102 @@ pub(crate) fn renew(surface: u16, doc: &Document) {
 pub(crate) struct FrameGuard(Option<Frame>);
 impl Drop for FrameGuard {
     fn drop(&mut self) {
-        with(|s| s.frame = self.0.take());
+        FRAME.replace(self.0.take());
     }
 }
 
-pub(crate) fn frame(
-    surface: u16,
-    doc: &Document,
-    field: Option<Field>,
-    live: bool,
-) -> Option<FrameGuard> {
-    with(|s| {
-        let old = s.frame.take();
-        if !live
-            && !s.barrier
-            && (s.stats[0] != 0 || s.stats[5] == 1)
-            && let Some(scope) = scope::Scope::new(surface, field, doc)
-        {
-            s.frame = Some(Frame {
-                scope,
-                surface,
-                doc: Sha256::digest(doc.raw()).into(),
-            });
-        }
-        FrameGuard(old)
-    })
+pub(crate) fn frame(surface: u16, doc: &Document, field: Option<Field>, live: bool) -> FrameGuard {
+    let next = if live {
+        None
+    } else {
+        scope::Scope::new(surface, field, doc).map(|scope| Frame {
+            scope,
+            surface,
+            doc: Sha256::digest(doc.raw()).into(),
+        })
+    };
+    FrameGuard(FRAME.replace(next))
 }
 
 pub(crate) fn ticket(route: &Key, llm: bool, field: Option<Field>, key: &str) -> Option<Ticket> {
-    with(|s| {
-        let f = s.frame.as_mut()?;
+    let epoch = with(|s| s.epoch).unwrap_or_default();
+    if epoch == 0 && !llm {
+        return None;
+    }
+    FRAME.with_borrow_mut(|frame| {
+        let f = frame.as_mut()?;
         f.scope.set_field(field);
-        Some(Ticket {
-            epoch: s.epoch,
-            surface: f.surface,
-            doc: f.doc,
-            key: f.scope.key(route, llm, key)?,
-            history: if llm { f.scope.history() } else { None },
-        })
+        let base = f.scope.base(route, llm, key)?;
+        Some(
+            Ticket {
+                base,
+                generation: with(|s| s.generation).unwrap_or_default(),
+                epoch,
+                surface: f.surface,
+                doc: f.doc,
+                key: base,
+                history: if llm { f.scope.history() } else { None },
+            }
+            .at_dispatch(),
+        )
     })
-    .flatten()
 }
 
 #[cfg(test)]
 #[path = "memory/tests.rs"]
 mod tests;
+
+// One reservation covers the schema, example, prompt and short verdict.
+// Only provider-reported usage of unassisted jobs earns credit.
+pub(crate) fn earn(tokens: u64) {
+    with(|s| {
+        if s.assisted && !s.barrier {
+            s.credit = s.credit.saturating_add(tokens.min(65536) * 2).min(5 * 8192);
+        }
+    });
+}
+pub(crate) fn reserve() -> bool {
+    with(|s| {
+        if s.assisted && !s.barrier && s.credit >= 5 * 1536 {
+            s.credit -= 5 * 1536;
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false)
+}
+pub(crate) fn sample_removed(key: Key) -> bool {
+    with(|s| s.revoked.contains_key(&key)).unwrap_or(false)
+}
+pub(crate) fn sample(key: Key) -> Option<[String; 2]> {
+    with(|s| match s.lookup(key) {
+        Lookup::Hit(text) => serde_json::from_str(&text).ok(),
+        _ => None,
+    })
+    .flatten()
+}
+pub(crate) fn save_sample(key: Key, value: &[String; 2]) {
+    with(|s| {
+        if s.stats[0] != 0 && s.assisted && !s.barrier {
+            if let Ok(text) = serde_json::to_string(value) {
+                s.warm[usize::from(part(&key) < 4)].insert(key_string(&key), text.clone());
+                s.write(Command::Record(key, String::new(), text));
+            }
+        }
+    });
+}
+pub(crate) fn epoch() -> u64 {
+    with(|s| s.epoch).unwrap_or_default()
+}
+
+pub(crate) fn drop_sample(key: Key) {
+    with(|s| {
+        if s.assisted && !s.barrier {
+            s.remove(key);
+            if s.stats[0] != 0 {
+                s.write(Command::Remove(key));
+            }
+        }
+    });
+}

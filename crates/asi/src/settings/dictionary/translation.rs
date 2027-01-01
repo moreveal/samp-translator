@@ -12,14 +12,14 @@ impl Review {
         let mut translated = Book::default();
         for (name, [category, description]) in &original.rows {
             let c = answers.get(category)?;
-            let d = answers.get(description)?;
-            if !clean(c, 96) || !clean(d, 256) {
+            let d = answers.get(description)?.trim().to_lowercase();
+            if !clean(c, 96) || !clean(&d, 256) {
                 return None;
             }
             if let Some(icon) = original.icons.get(category) {
                 translated.icons.entry(c.clone()).or_insert(*icon);
             }
-            translated.rows.insert(name.clone(), [c.clone(), d.clone()]);
+            translated.rows.insert(name.clone(), [c.clone(), d]);
         }
         Some(Self {
             original,
@@ -236,7 +236,7 @@ mod tests {
         book.rows
             .insert("/new".into(), ["Other".into(), "New".into()]);
         let result = review.merge(&book);
-        assert_eq!(result.rows["/pay"], ["Деньги", "Передать деньги"]);
+        assert_eq!(result.rows["/pay"], ["Деньги", "передать деньги"]);
         assert_eq!(result.icons["Деньги"], 1);
         assert_eq!(result.rows["/give"][1], "Edited");
         assert_eq!(result.rows["/new"][0], "Other");

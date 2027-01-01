@@ -762,8 +762,10 @@ static void observeList(void *owner, unsigned page) {
     __try {
         int style = field<int>(owner, 44);
         if (style == 0 || style == 1 || style == 3) {
-            // Only observe the window identity. The editor is never inspected.
-            dialog_list(page, field<int>(owner, 48), style, nullptr, 0);
+            // Only the static server prompt of a normal input dialog.
+            auto body = style == 1 ? field<const char *>(owner, 52) : nullptr;
+            size_t length = body ? strnlen_s(body, 4097) : 0;
+            dialog_list(page, field<int>(owner, 48), style, body, length <= 4096 ? unsigned(length) : 0);
             return;
         }
         if (style != 2 && style != 4 && style != 5)

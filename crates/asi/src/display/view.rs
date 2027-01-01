@@ -105,6 +105,11 @@ pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line
                 add(p.color.unwrap_or(row.color), p.kind, &p.text);
             }
         };
+        // Preserve old deliveries on redraw. A new native delivery of the
+        // same bytes must pass through the contextual lookup again.
+        if service.fresh {
+            service.history.bodies.remove(doc.text());
+        }
         if let Some(parts) = service.history.get(doc) {
             display(parts);
             return line;
@@ -112,7 +117,9 @@ pub fn decoded(row: &Row, doc: &Document, service: Option<&mut Service>) -> Line
         let turn = samp_text::conversation::Turn::isolated(doc.text());
         if let Output::Final(parts) = incoming(doc, service, &turn) {
             display(&parts);
-            service.history.remember(doc, parts);
+            if !service.chat_streaming() {
+                service.history.remember(doc, parts);
+            }
             return line;
         }
     }

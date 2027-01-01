@@ -4,6 +4,8 @@
 mod authoring_style;
 #[path = "pipeline/context.rs"]
 mod context;
+#[path = "pipeline/templates.rs"]
+pub(crate) mod templates;
 
 use crate::{service::Service, structure::Observer};
 use samp_text::{Document, Kind, conversation::Turn};
@@ -31,6 +33,7 @@ pub trait Engine {
     fn surface(&mut self, _source: u16) {}
     fn field(&self) -> Option<crate::contract::Field> { None }
     fn set_field(&mut self, _field: Option<crate::contract::Field>) {}
+    fn template(&mut self,_doc:&Document,_surface:u16)->Option<Output>{None}
     fn query(&mut self, text: &str, live: bool) -> Answer<'_>;
     /// Only engines with a validated single-reply context input may opt in.
     /// A contextual cache includes the scope and the current source text.
@@ -72,6 +75,16 @@ impl Engine for Service {
     fn preserve_styles(&self) -> bool {
         self.paths.contains_key(&self.selected) || self.remote.is_some()
     }
+    fn template(&mut self, doc: &Document, surface: u16) -> Option<Output> {
+        if let Some(worker) = self.paths.get_mut(&self.selected) {
+            worker.selected = self.selected;
+            worker.field = self.field;
+            worker.fresh = self.fresh;
+            return templates::render(doc, worker, surface);
+        }
+        templates::render(doc, self, surface)
+    }
+
     fn query(&mut self, key: &str, live: bool) -> Answer<'_> {
         if self.path_errors.contains_key(&self.selected) && !self.local_fallback {
             // A worker startup failure is temporary. Keep the current draw
@@ -95,18 +108,25 @@ impl Engine for Service {
         if self.local_unavailable {
             return Answer::Failed;
         }
-        if self.failed.contains(key) {
-            return Answer::Failed;
-        }
-        let ticket = if !live && self.memory_route != [0; 32] {
+        if live { self.begin_draft(); }
+        let mut ticket = if !live && self.memory_route != [0; 32] {
             crate::memory::ticket(&self.memory_route, self.memory_llm(), self.field, key)
         } else { None };
+        if let Some(t) = ticket {
+            self.check_scope(key, &t);
+            if !self.awaiting_row(key) && t.repeat() {
+                self.invalidate_row(key);
+                ticket=crate::memory::ticket(&self.memory_route,self.memory_llm(),self.field,key);
+            }
+        }
+        if self.failed.contains(key) { return Answer::Failed; }
         if let Some(t) = ticket && !self.cache.contains_key(key) {
             match t.lookup() {
                 crate::memory::Lookup::Pending => return Answer::Pending,
                 crate::memory::Lookup::Hit(value) if self.accept(key, &value) => {
                     self.cached_heading(key);
-                    t.record(&value, true);
+                    t.record(key,&value, true);
+                    t.offer(key,&value,t);
                     // This answer is scoped to the current document. Do not
                     // insert it into the shared, text-only session map.
                     self.memory_answer = value;
@@ -121,11 +141,7 @@ impl Engine for Service {
                 return Answer::Preview(value);
             }
         } else {
-            let before = self.admitted;
-            self.request(key);
-            if self.admitted != before && let Some(t) = ticket {
-                self.bind_memory(key, t);
-            }
+            self.request_scoped(key,ticket);
             if ticket.is_some() && self.selected == 2 && self.cache.contains_key(key) {
                 self.cached_heading(key);
             }
@@ -134,11 +150,9 @@ impl Engine for Service {
             Some(value) if self.paths.get(&self.selected).is_some_and(|p| p.supports_runs())
                 && !crate::alignment::validate_llm(key, value) => Answer::Failed,
             Some(value) => {
-                if let Some(t) = ticket && self.confirmed_memory(key, &t) {
-                    t.record(value, false);
-                }
+                if let Some(t)=ticket && !self.awaiting_row(key){ t.offer(key,value,self.bound_ticket(key).unwrap_or(t)); }
                 Answer::Final(value)
-            }
+            },
             None => Answer::Pending,
         }
     }
@@ -252,7 +266,8 @@ pub fn render(doc: &Document, engine: &mut impl Engine, source: u16, live: bool)
         }));
     }
     let _frame = crate::memory::frame(source, doc, engine.field(), live);
-    let result = render_with(doc, engine, source, live, None).finish(doc, engine);
+    let template = if !live {engine.template(doc,source)} else {None};
+    let result = template.unwrap_or_else(||render_with(doc, engine, source, live, None)).finish(doc, engine);
     engine.set_field(saved);
     result
 }

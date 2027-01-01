@@ -385,8 +385,9 @@ bool navigationButton(const char *id, const char *title, book::Icon icon,
     book::symbol(book::Icon::Right,end.x-16,mid,lit ? book::lilac : book::quiet);
     return clicked;
 }
+namespace diskCache { bool browsing(); }
 extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
-    if (!ctx || !menu || (!panel && !book::state.open) || ImGui::GetCurrentContext() != ctx)
+    if (!ctx || !menu || (!panel && !book::state.open && !diskCache::browsing()) || ImGui::GetCurrentContext() != ctx)
         return false;
     auto &io = ImGui::GetIO();
     if (msg == WM_KILLFOCUS) {
@@ -397,7 +398,7 @@ extern "C" bool onlineKeyboard(UINT msg, WPARAM key) {
     const bool typing=io.WantTextInput;
     if(!typing && msg!=WM_KEYUP)return false;
     if (msg == WM_CHAR) {
-        if (book::state.open && key >= 32 && key <= 65535)
+        if ((book::state.open || diskCache::browsing()) && key >= 32 && key <= 65535)
             io.AddInputCharacterUTF16(ImWchar16(key));
         else if (key >= 32 && key < 127)
             io.AddInputCharacter(unsigned(key));
@@ -515,15 +516,24 @@ void featureTip(unsigned bit, bool available, bool toggle, const char *help) {
 }
 
 extern "C" unsigned translation_cache(unsigned action, unsigned *out);
+struct CacheItem { unsigned long long id; unsigned flags; char source[2048], text[2048]; };
+extern "C" unsigned cache_view(unsigned,unsigned,const char*,CacheItem*,unsigned long long);
 namespace diskCache {
-enum Action : unsigned { Query, Enable, Disable, ClearServer, ClearAll };
+enum Action : unsigned { Query, Enable, Disable, ClearServer, ClearAll, Assist, Unassist };
 enum Status : unsigned { Unavailable, Loading, Ready, Error };
 struct Page {
     bool open = false;
     Action pending = Query;
+    bool assisted=false, browse=false, saved=false, refresh=true, reset=true;
+    unsigned number=0, count=0;
+    unsigned long long confirm=0;
+    char search[128]{};
+    double after=0, notice=0;
     unsigned sample[6] = {1, 847120, 3870208, 126, 918, Ready};
 };
 Page page;
+bool browsing(){ return page.open && page.browse; }
+#include "cache.inl"
 const char *title() {
     return tr("Кэш переводов","Translation cache","Кеш перекладів","翻译缓存");
 }
@@ -548,7 +558,9 @@ void link(float width) {
                  "Збережені переклади та місце на диску","已保存的翻译和磁盘用量"));
 }
 void back() {
-    if (page.pending != Query) page.pending = Query;
+    if(page.confirm) page.confirm=0;
+    else if(page.browse) page.browse=false;
+    else if (page.pending != Query) page.pending = Query;
     else page = {};
 }
 void sizeLabel(char (&out)[32], unsigned bytes) {
@@ -566,6 +578,7 @@ void draw(bool demo) {
     auto apply = [&](Action action) {
         if (!demo) return translation_cache(action,stats) != 0;
         auto &data = page.sample;
+        if(action==Assist || action==Unassist) page.assisted=action==Assist;
         if (action == Enable || action == Disable) data[0] = action == Enable;
         if (action == ClearServer || action == ClearAll) {
             data[2] = action == ClearAll ? 0 : data[2] - data[1];
@@ -579,8 +592,8 @@ void draw(bool demo) {
     const bool ready = error || (attached && stats[5] == Ready);
     if (!ready) page.pending = Query;
     const auto size = GetIO().DisplaySize;
-    constexpr float width = 448;
-    const float height = error ? 356.f : 328.f;
+    const float width=std::min(page.browse?528.f:448.f,size.x-10);
+    const float height=page.browse ? std::min(486.f,size.y-12) : error ? 372.f : 344.f;
     SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Always,{.5f,.5f});
     SetNextWindowSize({width,height});
     PushStyleVar(ImGuiStyleVar_WindowRounding,16);
@@ -597,7 +610,7 @@ void draw(bool demo) {
                    15,ImDrawFlags_RoundCornersTop);
     d->AddLine({top.x+1,y+56},{top.x+width-1,y+56},book::line);
     const bool leave = book::action("##back",{x-5,y+13},30,30,Icon::Back,nullptr,Tone::Plain,book::backLabel());
-    book::label(x+34,y+28,book::white,title());
+    book::label(x+34,y+28,book::white,page.browse ? entriesTitle() : title());
     if (!ready) {
         const bool loading = attached && stats[5] == Loading;
         book::emptyState(x,y+56,w,height-56,
@@ -605,6 +618,8 @@ void draw(bool demo) {
                       tr("Кэш недоступен","Cache unavailable","Кеш недоступний","缓存不可用"),
             loading ? "" : tr("Подключитесь к серверу.","Connect to a server.","Підключіться до сервера.","请连接服务器。"),
             Icon::Folder);
+    } else if(page.browse){
+        entries(x,y,w,height,demo,stats[0]!=0,error);
     } else {
         if (error) {
             book::label(x,y+79,book::red,tr("Ошибка диска. Проверьте доступ или очистите кэш.",
@@ -613,39 +628,56 @@ void draw(bool demo) {
             y += 28;
         }
         unsigned on = stats[0];
-        SetCursorScreenPos({x,y+69});
+        SetCursorScreenPos({x,y+68});
+        BeginDisabled(page.pending != Query);
+        if(navigationButton("##browse",entriesTitle(),Icon::Book,w,35)){
+            page.browse=true;
+            page.refresh=page.reset=true;
+            page.after=0;
+        }
+        EndDisabled();
+        SetCursorScreenPos({x,y+112});
         BeginDisabled(page.pending != Query);
         toggleRow(tr("Сохранять переводы этого сервера","Save translations for this server",
                      "Зберігати переклади цього сервера","保存此服务器的翻译"),256,w,&on);
         EndDisabled();
         if (on != stats[0]) apply(on ? Enable : Disable);
+        const unsigned flags=demo ? unsigned(page.assisted)*2 : cache_view(0,0,nullptr,nullptr,0);
+        unsigned assist=(flags>>1)&1;
+        SetCursorScreenPos({x,y+147});
+        BeginDisabled(page.pending != Query);
+        toggleRow(tr("Помощь модели (+токены)","Model assistance (extra tokens)",
+                     "Допомога моделі (+токени)","模型辅助（额外令牌）"),512,w,&assist);
+        book::tip(tr("До 40% сверху. Примеры могут включать чат.","Up to 40% extra. Examples may include chat.",
+                     "До 40% додатково. Приклади можуть містити чат.","最多额外 40%。示例可能包含聊天。"));
+        if (assist!=((flags>>1)&1)) apply(assist ? Assist : Unassist);
+        EndDisabled();
+        y+=16;
         char local[32],total[32],hits[32],stored[32];
         sizeLabel(local,stats[1]);
         sizeLabel(total,stats[2]);
         snprintf(hits,sizeof hits,"%u",stats[3]);
         snprintf(stored,sizeof stored,"%u",stats[4]);
-        d->AddRectFilled({x,y+106},{x+w,y+237},book::paper,10);
-        auto row = [&](int i, const char *name, const char *value) {
-            const float mid = y+124+32*i;
-            if (i) d->AddLine({x+13,mid-16},{x+w-13,mid-16},book::line);
-            book::label(x+13,mid,book::soft,name);
-            book::label(x+w-13-book::textWidth(value),mid,i == 1 ? book::palette[1] : book::white,value);
-        };
-        row(0,tr("Сохранено переводов","Saved translations","Збережено перекладів","已保存的翻译"),stats[0] ? stored : "—");
-        row(1,tr("Из кэша за сеанс","Cache hits this session","З кешу за сеанс","本次连接命中次数"),hits);
-        row(2,tr("Этот сервер","This server","Цей сервер","此服务器"),local);
-        row(3,tr("Все серверы","All servers","Усі сервери","所有服务器"),total);
+        d->AddRectFilled({x,y+168},{x+w,y+228},book::paper,9);
+        d->AddLine({x+w*.5f,y+178},{x+w*.5f,y+218},book::line);
+        book::label(x+13,y+186,book::soft,tr("Сохранено","Saved entries","Збережено","已保存"));
+        book::label(x+13,y+209,book::white,stats[0]?stored:"—");
+        book::label(x+w*.5f+13,y+186,book::soft,tr("Из кэша за сеанс","Hits this session","З кешу за сеанс","本次连接命中次数"));
+        book::label(x+w*.5f+13,y+209,book::palette[1],hits);
+        char hereLabel[128], allLabel[128];
+        snprintf(hereLabel,sizeof hereLabel,"%s · %s",tr("Этот сервер","This server","Цей сервер","此服务器"),local);
+        snprintf(allLabel,sizeof allLabel,"%s · %s",tr("Все серверы","All servers","Усі сервери","所有服务器"),total);
         const float half = (w-10)*.5f;
         if (page.pending == Query) {
             book::label(x,y+257,book::soft,tr("Очистить кэш","Clear cache","Очистити кеш","清除缓存"));
             BeginDisabled(!error && !stats[1] && !stats[4]);
             if (book::action("##clear-server",{x,y+275},half,36,Icon::Trash,
-                tr("Этот сервер","This server","Цей сервер","此服务器"),Tone::Soft))
+                hereLabel,Tone::Soft))
                 page.pending = ClearServer;
             EndDisabled();
             BeginDisabled(!error && !stats[2] && !stats[4]);
             if (book::action("##clear-all",{x+half+10,y+275},half,36,Icon::Trash,
-                tr("Все серверы","All servers","Усі сервери","所有服务器"),Tone::Soft))
+                allLabel,Tone::Soft))
                 page.pending = ClearAll;
             EndDisabled();
         } else {
@@ -1640,12 +1672,14 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         book::state = {};
         bookCase = 0;
     }
-    const bool checkCache = demo && (check == 74 || check == 75);
+    const bool checkCache = demo && (check >= 74 && check <= 78);
     static int cacheCase = 0, cachePass = 0;
     if (checkCache) {
         if (cacheCase != check) {
             diskCache::page = {};
-            diskCache::page.open = check == 75;
+            diskCache::page.open = check != 74;
+            diskCache::page.browse=check>=77;
+            diskCache::page.saved=check==78;
             cachePass = 0;
         }
         ++cachePass;
@@ -1653,7 +1687,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         panel = false;
         hint = {};
         menuProfile = f.profile;
-        locale = check == 74 ? englishLocale : 0;
+        locale = check != 75 ? englishLocale : 0;
     } else if (cacheCase) diskCache::page = {};
     cacheCase = checkCache ? check : 0;
     settingsVisible.store(menu);
@@ -1667,6 +1701,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         (replyStatus == ReplyStatus::Translating || GetTickCount64() - replySince <
             (replyStatus == ReplyStatus::Sent ? 1300u : 4500u));
     UiGlyphs glyphs{selectedScripts(f.mode, check == 49 ? englishLocale : locale)};
+    if (diskCache::browsing()) diskCache::includeGlyphs(glyphs);
     if (book::state.open) {
         book::refresh();
         for (const auto &row : book::state.rows) {
@@ -1917,12 +1952,14 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     if (checkCache) {
         // Case 74 enters through the incoming section. Case 75 stops at confirmation.
         const bool point = cachePass >= 2 && cachePass <= 4;
-        const ImVec2 target = check == 74 ? diskCache::linkCenter :
-                              ImVec2(io.DisplaySize.x*.5f+104,io.DisplaySize.y*.5f+129);
+        const ImVec2 target = check == 74 ? diskCache::linkCenter : check==76 ? ImVec2(io.DisplaySize.x*.5f,io.DisplaySize.y*.5f-87) :
+                              check==77 ? ImVec2(io.DisplaySize.x*.5f+216,174) :
+                              check==78 ? ImVec2(2,2) :
+                              ImVec2(io.DisplaySize.x*.5f+104,io.DisplaySize.y*.5f+137);
         io.MousePos = point ? target : ImVec2(2,2);
         io.MouseDown[0] = point && cachePass == 3;
     }
-    if (menu && (panel || pathOpen || book::state.open) && listWheel)
+    if (menu && (panel || pathOpen || book::state.open || diskCache::browsing()) && listWheel)
         io.AddMouseWheelEvent(0, float(listWheel) / 120.f);
     pathOpen = false;
     // The DX9 renderer has no platform backend to supply frame timing.
@@ -2084,7 +2121,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menu = false;
     settingsVisible.store(menu);
     updateWheel(menu);
-    if (checkCache) return diskCache::page.open && diskCache::page.sample[4] == 918 &&
+    if (checkCache) return (check<76 || diskCache::page.browse) &&
+        (check!=77 || diskCache::page.confirm!=0) && diskCache::page.open && diskCache::page.sample[4] == 918 &&
         diskCache::page.pending == (check == 75 ? diskCache::ClearAll : diskCache::Query);
     if (checkBook) {
         const auto &s = book::state;

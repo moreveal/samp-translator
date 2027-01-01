@@ -335,7 +335,7 @@ static int panelCapture(IDirect3DDevice9 *d, const Frame &f, int check, const wc
     sample.status = 0;
     const bool compact = check == 64;
     const bool shortPanel = check == 62 || check == 63 || check == 65 || check == 66 || check == 68 ||
-                            check == 73 || check == 74 || check == 75;
+                            check == 73 || check == 74 || check == 75 || (check>=76 && check<=78);
     const unsigned width = compact ? 448 : shortPanel ? 680 : 740;
     const unsigned height = compact ? 360 : shortPanel ? 442 : 674;
     if (FAILED(d->GetRenderTarget(0, &previous))) return -__LINE__;
@@ -383,7 +383,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     auto f = current();
     if (!f)
         return check ? -__LINE__ : 0;
-    if ((check >= 60 && check <= 71) || (check >= 73 && check <= 75))
+    if ((check >= 60 && check <= 71) || (check >= 73 && check <= 78))
         return panelCapture(d, *f, check, image);
     if (check == 58)
         return checkUiFonts(d, window, *f, image);

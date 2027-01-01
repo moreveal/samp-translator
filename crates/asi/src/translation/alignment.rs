@@ -5,7 +5,7 @@ use samp_text::{Document, Kind};
 pub const ALIGNED: char = '\x1e';
 const SEP: char = '\x1f';
 
-fn decode(value: &str, count: usize) -> Option<Vec<(usize, &str)>> {
+pub(crate) fn decode(value: &str, count: usize) -> Option<Vec<(usize, &str)>> {
     let mut result = Vec::new();
     for part in value.split(SEP) {
         let (id, body) = part.split_once(':')?;
@@ -152,7 +152,7 @@ pub(crate) trait AlignmentEngine {
     fn links(&self, source: &[&str], target: &str) -> Option<Vec<Link>>;
 }
 
-struct DecoderLinks<'a>(&'a [(usize, String)]);
+pub(crate) struct DecoderLinks<'a>(pub(crate) &'a [(usize, String)]);
 impl AlignmentEngine for DecoderLinks<'_> {
     fn links(&self, source: &[&str], target: &str) -> Option<Vec<Link>> {
         let mut start = 0;

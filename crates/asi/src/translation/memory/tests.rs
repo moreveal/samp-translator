@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn document(text: &str) -> Document {
     Document::new(text.as_bytes(), Page::Utf8, &[]).unwrap()
 }
-fn wait_until(ready: impl Fn() -> bool) {
+pub(super) fn wait_until(ready: impl Fn() -> bool) {
     let start = Instant::now();
     loop {
         tick();
@@ -28,11 +28,15 @@ fn wait_until(ready: impl Fn() -> bool) {
         thread::sleep(Duration::from_millis(1));
     }
 }
-fn attach(dir: &Path) -> Connection {
+pub(super) fn attach(dir: &Path) -> Connection {
     let root = dir.ancestors().nth(3).unwrap();
     let guard = connect(Some(root), Some("127.0.0.1:7777".parse().unwrap()));
     wait_until(|| with(|s| s.stats[5] == 2) == Some(true));
     guard
+}
+fn request_again(text: &str) {
+    browser::tests::retry(text);
+    tick();
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -96,7 +100,7 @@ fn key(worker: &Service, surface: u16, source: &str, query: &str) -> Key {
         .key(&worker.memory_route, worker.memory_llm(), query)
         .unwrap()
 }
-fn seed(dir: &Path, k: Key, text: &str) {
+pub(super) fn seed(dir: &Path, k: Key, text: &str) {
     let p = part(&k) as u8;
     let time = now();
     let mut b = book::Book::restore(&disk::load(dir, p).unwrap(), time).unwrap();
@@ -126,7 +130,7 @@ fn independent_processes_promote_then_reuse_the_same_translation() {
         let doc = document("Usa /adquirirlicencia");
         let translation = "Введи /adquirirlicencia";
         let output = render(&doc, &mut llm, 8, false);
-        if run == 3 {
+        if run >= 2 {
             assert_eq!(output.tagged(0).as_deref(), Some(translation));
             assert_eq!(llm.admitted, 0);
             assert!(requests.try_recv().is_err());
@@ -187,7 +191,7 @@ fn independent_processes_promote_then_reuse_the_same_translation() {
                     .len()
             })
             .sum();
-        assert_eq!(count, usize::from(pass >= 2));
+        assert_eq!(count, 1);
     }
 }
 
@@ -308,7 +312,7 @@ fn opt_out_and_clear_isolate_servers_and_reject_late_results() {
     assert_eq!(with(|s| s.stats[0]), Some(0));
     assert_eq!(act(1)[4], 1);
     assert_eq!(act(3)[4], 0);
-    old.record("Старое", false);
+    old.record("Puerta", "Старое", false);
     assert_eq!(disk::usage(&dir).unwrap().0, 0);
     assert!(disk::usage(&other).unwrap().0 > 0);
     assert_eq!(act(4)[2], 0);
@@ -382,4 +386,333 @@ fn a_large_cold_answer_wakes_the_session_without_issuing_a_translation() {
         8000
     );
     assert!(requests.try_recv().is_err());
+}
+
+fn complete(replies: &mpsc::Sender<String>, batch: &Batch, texts: &[&str]) {
+    replies
+        .send(
+            serde_json::to_string(&BatchResult {
+                id: batch.id,
+                commands: vec![],
+                fields: None,
+                replies: texts
+                    .iter()
+                    .map(|text| Reply {
+                        status: 2,
+                        text: text.to_string(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn bound_batch_warms_before_checkpoint_and_reopens_without_crossing_contexts() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    for pass in 0..2 {
+        let session = attach(&dir);
+        let (mut llm, requests, replies) = ready_llm(8);
+        let rows = [document("Banco"), document("Saldo")];
+        for doc in &rows {
+            assert!(matches!(render(doc, &mut llm, 8, false), Output::Pending));
+        }
+        assert!(llm.poll());
+        if pass == 0 {
+            let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+            assert_eq!(batch.items, ["Banco", "Saldo"]);
+            complete(&replies, &batch, &["Банк", "Остаток"]);
+            assert!(llm.poll());
+            llm.reset_decoder();
+            for doc in &rows {
+                assert!(matches!(render(doc, &mut llm, 8, false), Output::Pending));
+            }
+            assert!(llm.poll());
+        }
+        assert_eq!(
+            render(&rows[0], &mut llm, 8, false).tagged(0).as_deref(),
+            Some("Банк")
+        );
+        assert!(requests.try_recv().is_err());
+        llm.reset_decoder();
+        for doc in [&rows[0], &document("Parque")] {
+            assert!(matches!(render(doc, &mut llm, 8, false), Output::Pending));
+        }
+        assert!(llm.poll());
+        let next: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+        assert_eq!(next.items, ["Banco", "Parque"]);
+        drop(session);
+    }
+}
+
+#[test]
+fn manual_numeric_correction_revokes_and_recovers_in_session_and_after_restart() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    let session = attach(&dir);
+    let (mut llm, requests, replies) = ready_llm(8);
+    for n in 1..=12 {
+        let doc = document(&format!("Puerta #{n}"));
+        let shown = render(&doc, &mut llm, 8, false);
+        if n == 12 {
+            assert_eq!(shown.tagged(0).unwrap(), "Дверь #12");
+            assert!(requests.try_recv().is_err());
+            request_again("Puerta #12");
+            assert!(matches!(render(&doc, &mut llm, 8, false), Output::Pending));
+        } else if (4..12).contains(&n) {
+            assert_eq!(shown.tagged(0).unwrap(), format!("Дверь #{n}"));
+            assert!(requests.try_recv().is_err());
+            continue;
+        }
+        if n != 12 {
+            assert!(matches!(shown, Output::Pending));
+        }
+        assert!(llm.poll());
+        if n == 12 {
+            break;
+        }
+        let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+        assert_eq!(batch.items, [format!("\x1ePuerta #\x1f{n}")]);
+        let text = format!("0:Дверь #\x1f1:{n}");
+        complete(&replies, &batch, &[&text]);
+        assert!(llm.poll());
+        assert_eq!(
+            render(&doc, &mut llm, 8, false).tagged(0).unwrap(),
+            format!("Дверь #{n}")
+        );
+    }
+    {
+        let doc = document("Puerta #12");
+        let full: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+        assert_eq!(full.items, ["Puerta #12"]);
+        complete(&replies, &full, &["Вход #12"]);
+        assert!(llm.poll());
+        assert_eq!(
+            render(&doc, &mut llm, 8, false).tagged(0).unwrap(),
+            "Вход #12"
+        );
+    }
+    assert!(matches!(
+        render(&document("Puerta #4"), &mut llm, 8, false),
+        Output::Pending
+    ));
+    drop(session);
+    let _session = attach(&dir);
+    let invalid = key(&llm, 8, "Puerta #12", "\x1ePuerta #\x1f12");
+    let corrected = key(&llm, 8, "Puerta #12", "Puerta #12");
+    assert!(matches!(with(|s| s.lookup(invalid)), Some(Lookup::Miss)));
+    assert!(matches!(with(|s|s.lookup(corrected)),Some(Lookup::Hit(v)) if v=="Вход #12"));
+}
+
+#[test]
+fn same_text_in_another_window_cannot_take_a_late_answer() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let (mut llm, requests, replies) = ready_llm(2);
+    let title = Some(Field {
+        document: 1,
+        role: Role::Title,
+        row: 0,
+        column: 0,
+    });
+    llm.field = Some(Field {
+        document: 1,
+        role: Role::Cell,
+        row: 1,
+        column: 0,
+    });
+    let doc = document("Banco");
+    {
+        let _scope = dialog([(title, &b"Dinero"[..])].into_iter());
+        assert!(matches!(render(&doc, &mut llm, 2, false), Output::Pending));
+        assert!(llm.poll());
+    }
+    let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+    let _scope = dialog([(title, &b"Parque"[..])].into_iter());
+    complete(&replies, &batch, &["Банк"]);
+    assert!(llm.poll());
+    assert!(matches!(render(&doc, &mut llm, 2, false), Output::Pending));
+    assert!(llm.poll());
+    let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+    complete(&replies, &batch, &["Скамейка"]);
+    assert!(llm.poll());
+    assert_eq!(
+        render(&doc, &mut llm, 2, false).tagged(0).unwrap(),
+        "Скамейка"
+    );
+}
+
+#[test]
+fn disk_hits_do_not_raise_confidence_and_manual_retry_survives_restart() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    let doc = document("Puerta");
+    let (mut llm, requests, replies) = ready_llm(8);
+    let k = key(&llm, 8, "Puerta", "Puerta");
+    let id = part(&k) as u8;
+    let mut b = book::Book::default();
+    let stamp = now() - 7 * 86400 + 60;
+    assert!(b.record(k, "Ворота", stamp));
+    disk::save(&dir, id, &b.encode()).unwrap();
+    let show = |worker: &mut Service| render(&doc, worker, 8, false).tagged(0).unwrap();
+    {
+        let _session = attach(&dir);
+        for _ in 0..100 {
+            assert_eq!(show(&mut llm), "Ворота");
+        }
+        assert!(requests.try_recv().is_err());
+    }
+    let bytes = disk::load(&dir, id).unwrap();
+    assert_eq!(
+        book::Book::restore(&bytes, now()).unwrap().entries().next(),
+        Some((k, "Puerta", "Ворота"))
+    );
+    assert_eq!(
+        book::Book::restore(&bytes, stamp + 7 * 86400)
+            .unwrap()
+            .len(),
+        0
+    );
+    {
+        let _session = attach(&dir);
+        assert_eq!(show(&mut llm), "Ворота");
+        request_again("Puerta");
+        assert!(matches!(render(&doc, &mut llm, 8, false), Output::Pending));
+        assert!(llm.poll());
+        let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+        complete(&replies, &batch, &["Дверь"]);
+        assert!(llm.poll());
+        assert_eq!(show(&mut llm), "Дверь");
+        assert!(browser::tests::displayed("Дверь"));
+    }
+    let _session = attach(&dir);
+    let (mut reopened, requests, _) = ready_llm(8);
+    assert_eq!(show(&mut reopened), "Дверь");
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
+fn assistance_is_opt_in_budgeted_and_persistent() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    let s = attach(&dir);
+    assert!(!assisted());
+    earn(9000);
+    assert!(!reserve());
+    act(5);
+    assert!(assisted());
+    earn(3839);
+    assert!(!reserve());
+    earn(1);
+    assert!(reserve());
+    assert!(!reserve());
+    let example = ["Sample input".to_string(), "Sample answer".to_string()];
+    save_sample([17; 32], &example);
+    drop(s);
+    let _reopened = attach(&dir);
+    assert!(assisted());
+    assert!(!reserve());
+    assert_eq!(sample([17; 32]), Some(example));
+    act(3);
+    assert!(assisted());
+    assert_eq!(sample([17; 32]), None);
+    act(6);
+    assert!(!assisted());
+}
+
+#[test]
+fn compatible_whole_labels_share_but_fragments_keep_their_context() {
+    let plain = scope::Scope::new(8, None, &document("Puerta")).unwrap();
+    assert_eq!(
+        plain.key(&[1; 32], true, "Puerta"),
+        plain.key(&[1; 32], false, "Puerta")
+    );
+    let chat = scope::Scope::new(1, None, &document("Puerta")).unwrap();
+    assert_ne!(
+        chat.key(&[1; 32], true, "Puerta"),
+        chat.key(&[1; 32], false, "Puerta")
+    );
+}
+
+#[test]
+fn one_assisted_miss_then_local_reuse_without_extra_requests() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    let _session = attach(&dir);
+    act(5);
+    let (mut llm, requests, replies) = ready_llm(8);
+    for n in 1..=5 {
+        let doc = document(&format!("Puerta #{n}"));
+        let output = render(&doc, &mut llm, 8, false);
+        if n == 5 {
+            assert_eq!(output.tagged(0).unwrap(), "Дверь #5");
+            assert!(requests.try_recv().is_err());
+            break;
+        }
+        assert!(matches!(output, Output::Pending));
+        assert!(llm.poll());
+        let job: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+        assert_eq!(job.example.is_some(), n == 2);
+        let text = format!("0:Дверь #\x1f1:{n}");
+        if n == 2 {
+            let early = ReadyRow {
+                id: job.id,
+                index: 0,
+                text: text.clone(),
+            };
+            replies
+                .send(format!("ROW {}", serde_json::to_string(&early).unwrap()))
+                .unwrap();
+            assert!(llm.poll());
+            assert_eq!(
+                render(&doc, &mut llm, 8, false).tagged(0).unwrap(),
+                "Дверь #2"
+            );
+        }
+        replies
+            .send(
+                serde_json::to_string(&BatchResult {
+                    id: job.id,
+                    fields: None,
+                    commands: vec![],
+                    replies: vec![Reply {
+                        status: 2,
+                        tokens: 4000,
+                        text,
+                        advice: (n == 2).then(|| "independent".into()),
+                        ..Default::default()
+                    }],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(llm.poll());
+        assert_eq!(
+            render(&doc, &mut llm, 8, false).tagged(0).unwrap(),
+            format!("Дверь #{n}")
+        );
+    }
+}
+
+#[test]
+fn late_completion_cannot_overwrite_a_replacement() {
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let [dir, _] = disk::test_dirs();
+    let session = attach(&dir);
+    let frame = frame(8, &document("Puerta"), None, false);
+    let get = || ticket(&[1; 32], true, None, "Puerta").unwrap();
+    let old = get();
+    old.record("Puerta", "Старое", false);
+    old.reject();
+    let fresh = get();
+    fresh.record("Puerta", "Новое", false);
+    old.record("Puerta", "Старое", false);
+    assert!(!old.matches(&fresh));
+    assert!(matches!(fresh.lookup(),Lookup::Hit(v) if v=="Новое"));
+    drop(session);
+    let _next = attach(&dir);
+    assert!(matches!(get().lookup(),Lookup::Hit(v) if v=="Новое"));
+    drop(frame);
 }

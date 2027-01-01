@@ -27,6 +27,7 @@ pub(crate) fn ready_service(
         languages: ("", ""),
         memory_route: memory_fingerprint("es-ru", false, shared, None),
         memory_answer: String::new(),
+        local_tickets: Default::default(),
         llm: None,
         cpu: None,
         fresh: false,
@@ -67,12 +68,12 @@ pub(crate) fn ready_service(
 }
 
 #[test]
-fn memory_routes_follow_decoder_and_both_cpu_packs() {
+fn compatible_models_share_the_same_translation_contract() {
     let cpu = memory_fingerprint("es-ru", false, false, None);
     assert_ne!(cpu, [0; 32]);
     assert_ne!(cpu, memory_fingerprint("ru-es", false, false, None));
-    assert_ne!(cpu, memory_fingerprint("es-ru", true, false, None));
-    assert_ne!(cpu, memory_fingerprint("es-ru", false, true, None));
+    assert_eq!(cpu, memory_fingerprint("es-ru", true, false, None));
+    assert_eq!(cpu, memory_fingerprint("es-ru", false, true, None));
     assert_eq!(memory_fingerprint("xx-ru", false, false, None), [0; 32]);
 
     let packs = "es-en m a\nes-en v b\nen-ru m c\nen-ru v d\n";
@@ -87,7 +88,7 @@ fn memory_routes_follow_decoder_and_both_cpu_packs() {
 }
 
 #[test]
-fn memory_routes_isolate_providers_without_binding_credentials() {
+fn provider_and_model_changes_keep_answers_scoped_to_the_pair() {
     use crate::contract::{Profile, Route};
     let mut route = Route {
         profile: Profile::preset(10),
@@ -102,22 +103,22 @@ fn memory_routes_isolate_providers_without_binding_credentials() {
     route.profile.url = "https://example.invalid/v1".into();
     let original = digest(&route);
     assert_ne!(original, [0; 32]);
-    assert_ne!(original, memory_fingerprint("es-ru", false, false, None));
+    assert_eq!(original, memory_fingerprint("es-ru", false, false, None));
     route.profile.key = "rotated".into();
     route.profile.url.push('/');
     assert_eq!(original, digest(&route));
     let mut changed = route.clone();
     changed.profile.model.push('2');
-    assert_ne!(original, digest(&changed));
+    assert_eq!(original, digest(&changed));
     changed = route.clone();
     changed.profile.url.push('2');
-    assert_ne!(original, digest(&changed));
+    assert_eq!(original, digest(&changed));
     changed = route.clone();
     changed.pair = "ru-es".into();
     assert_ne!(original, digest(&changed));
     changed = route.clone();
     changed.profile.id = 7;
-    assert_ne!(original, digest(&changed));
+    assert_eq!(original, digest(&changed));
     route.fallback = Some(Profile::preset(1));
     assert_eq!(digest(&route), [0; 32]);
     route.fallback = None;

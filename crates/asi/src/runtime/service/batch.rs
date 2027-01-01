@@ -43,7 +43,12 @@ enum Attempt {
     Draft,
 }
 
+#[path="study.rs"]
+mod study;
+
 struct Sent {
+    study:Option<[u8;32]>,
+    epoch:u64,
     dictionary: Option<Claim>,
     dictionary_only: bool,
     keys: Vec<String>,
@@ -61,14 +66,19 @@ struct RetryBatch {
     dictionary_only: bool,
 }
 
+
 pub(super) struct Queue {
+    study:study::Study,
     waiting: VecDeque<(String, bool)>,
     // Bound a final reply to its original cache scope. Early SSE rows and
     // out-of-scope uses of a session answer cannot populate disk storage.
     memory: HashMap<String, crate::memory::Ticket>,
+    dispatched: HashMap<String, crate::memory::Ticket>,
+    restored: Vec<(String,String)>,
     arrivals: VecDeque<Instant>,
     chat_deadline: Option<Instant>,
     observed: Option<(u64, Vec<String>)>,
+    draft_revision: Option<(u32,u16)>,
     command: Option<crate::contract::CommandBudget>,
     fields: HashMap<String, crate::contract::Field>,
     surface: u16,
@@ -89,6 +99,45 @@ impl Drop for Queue {
     }
 }
 
+// Renumber ephemeral document IDs by first occurrence while preserving which
+// fields share an owner. The request ID and transient credentials are excluded.
+fn envelope_key(batch: &Batch) -> Option<[u8; 32]> {
+    if batch.items.len() == 1
+        && batch.context.is_empty()
+        && batch.dictionary.is_empty()
+        && batch.retry.is_empty()
+    {
+        return None;
+    }
+    let mut owners = HashMap::new();
+    let mut normalize = |mut field: crate::contract::Field| {
+        let next = owners.len() as u32;
+        field.document = *owners.entry(field.document).or_insert(next);
+        field
+    };
+    let fields: Vec<_> = batch
+        .fields
+        .iter()
+        .map(|field| field.map(&mut normalize))
+        .collect();
+    let context: Vec<_> = batch
+        .context
+        .iter()
+        .map(|r| (&r.text, &r.prefix, r.field.map(&mut normalize)))
+        .collect();
+    let bytes = serde_json::to_vec(&(
+        &batch.items,
+        fields,
+        context,
+        &batch.dictionary,
+        &batch.categories,
+        &batch.retry,
+        batch.surface,
+    ))
+    .expect("serializable request fields");
+    Some(Sha256::digest(bytes).into())
+}
+
 impl Queue {
     fn is_chat(&self) -> bool {
         matches!(self.surface, 1 | 512)
@@ -107,11 +156,15 @@ impl Queue {
             return None;
         }
         Some(Self {
+            study:study::Study::new(route),
             waiting: Default::default(),
             memory: Default::default(),
+            dispatched: Default::default(),
+            restored: vec![],
             arrivals: Default::default(),
             chat_deadline: None,
             observed: None,
+            draft_revision: None,
             command: None,
             fields: Default::default(),
             surface: 0,
@@ -129,6 +182,8 @@ impl Queue {
 
     pub fn reset(&mut self) {
         self.memory.clear();
+        self.dispatched.clear();
+        self.restored.clear();
         self.waiting.clear();
         self.arrivals.clear();
         self.chat_deadline = None;
@@ -207,7 +262,7 @@ impl Queue {
         }
         if attempt == Attempt::Draft {
             return match self.surface {
-                64 | 128 => crate::online::chat_context(keys),
+                64 | 128 => crate::online::draft_context(self.surface, keys),
                 _ => vec![],
             };
         }
@@ -277,7 +332,8 @@ impl Queue {
                 }
             }
         }
-        let batch = Batch {
+        let mut batch = Batch {
+            example:None,
             retry: partial,
             categories: dictionary.as_ref().map(Claim::categories).unwrap_or_default(),
             dictionary: dictionary.as_ref().map(|c| c.names.clone()).unwrap_or_default(),
@@ -292,6 +348,53 @@ impl Queue {
             },
             items: keys,
         };
+        // The envelope becomes immutable here. Include sibling targets, split
+        // headings, partial retries and dictionary evidence, excluding the RPC ID.
+        if self.is_llm() && !dictionary_only && matches!(attempt,Attempt::Incoming|Attempt::Retry) {
+            let envelope = envelope_key(&batch);
+            let mut hits = Vec::new();
+            for key in &batch.items {
+                self.dispatched.remove(key);
+                let Some(ticket) = self.memory.get_mut(key) else {
+                    continue;
+                };
+                *ticket = ticket.at_dispatch();
+                let t = *ticket;
+                let bound = envelope.map_or(t, |h| t.bind(h));
+                self.dispatched.insert(key.clone(), bound);
+                if envelope.is_some() && dictionary.is_none() {
+                    match bound.lookup() {
+                        crate::memory::Lookup::Hit(value)
+                            if crate::alignment::validate_llm(key, &value) =>
+                        {
+                            hits.push((key.clone(), value))
+                        }
+                        crate::memory::Lookup::Hit(_) => bound.reject(),
+                        crate::memory::Lookup::Pending => return false,
+                        _ => {}
+                    }
+                }
+            }
+            if hits.len() == batch.items.len() {
+                drop(limit);
+                for (key, value) in &hits {
+                    self.dispatched[key].record(key,value, true);
+                    let field = self.fields.remove(key);
+                    if self.surface == 2 {
+                        self.remember_heading(field, key);
+                    }
+                }
+                self.restored.extend(hits);
+                return true;
+            }
+        }
+        let study=if attempt==Attempt::Incoming && self.is_llm() && !dictionary_only
+            && dictionary.is_none() && limit.active==0 && self.waiting.len()<=batch.items.len()
+            && self.retries.is_empty() && crate::contract::incoming_surface(self.surface) {
+            if batch.items.iter().any(|key|self.memory.get(key).is_some_and(|t|t.corrected()) ||
+                self.dispatched.get(key).is_some_and(|t|t.corrected())) {None}
+            else { self.study.propose(&mut batch) }
+        } else {None};
         if !serde_json::to_string(&batch).is_ok_and(|line| tx.try_send((line, false, false)).is_ok()) {
             if attempt == Attempt::Incoming && let Some(claim) = &dictionary {
                 claim.release();
@@ -306,13 +409,6 @@ impl Queue {
             batch.surface, batch.items.len(), batch.dictionary.len(),
             batch.retry.values().flatten().filter(|v| v.is_some()).count()
         ));
-        if !dictionary_only {
-            for key in &batch.items {
-                if self.memory.get(key).is_some_and(|ticket| !ticket.current()) {
-                    self.memory.remove(key);
-                }
-            }
-        }
         // Only split dialogs need references from an earlier request.
         if self.surface == 2 && attempt == Attempt::Incoming && self.is_llm() {
             for key in &batch.items {
@@ -322,6 +418,7 @@ impl Queue {
         self.sent.insert(
             batch.id,
             Sent {
+                study, epoch:crate::memory::epoch(),
                 dictionary,
                 dictionary_only,
                 keys: batch.items,
@@ -417,7 +514,7 @@ impl Queue {
         let plain = crate::online::visible_key(key);
         if plain.len() <= 256 {
             self.references.push_back((field, plain.into_owned()));
-            if self.references.len() > crate::online::CHAT_LIMIT { self.references.pop_front(); }
+            if self.references.len() > crate::online::HEADING_LIMIT { self.references.pop_front(); }
         }
     }
 
@@ -433,19 +530,85 @@ impl Queue {
 }
 
 impl Service {
-    pub(crate) fn forget_memory(&mut self, key: &str) {
-        if let Some(q) = &mut self.llm { q.memory.remove(key); }
-    }
-
-    pub(crate) fn bind_memory(&mut self, key: &str, ticket: crate::memory::Ticket) {
-        if let Some(q) = &mut self.llm && q.memory.len() < ANSWER_COUNT * 2 {
-            q.memory.insert(key.to_owned(), ticket);
+    pub(crate) fn begin_draft(&mut self) {
+        let Some(queue) = self.llm.as_mut().filter(|q| q.is_llm()) else {
+            return;
+        };
+        let revision = crate::online::draft_revision();
+        if queue.draft_revision != revision {
+            queue.draft_revision = revision;
+            self.reset_decoder();
         }
     }
 
-    pub(crate) fn confirmed_memory(&self, key: &str, ticket: &crate::memory::Ticket) -> bool {
-        self.llm.as_ref().is_none_or(|q| q.memory.get(key).is_some_and(|v| v.matches(ticket))
-            && !q.contains(key))
+    pub(crate) fn chat_streaming(&self) -> bool {
+        let path = self.paths.get(&1).map_or(self, |v| v);
+        path.llm.as_ref().is_some_and(|q| {
+            q.sent
+                .values()
+                .any(|job| !job.obsolete && !job.published.is_empty())
+        })
+    }
+
+    pub(crate) fn rule_allowed(&self,surface:u16,key:&str)->bool{
+        self.llm.as_ref().is_none_or(|q|q.study.allowed(surface,key))
+    }
+
+    pub(crate) fn independent_row(&self, key: &str) -> bool {
+        self.llm.as_ref().is_some_and(|q| {
+            !q.study.guided(key) && q.dispatched
+                .get(key)
+                .is_none_or(|bound| q.memory.get(key).is_some_and(|base| base.matches(bound)))
+        })
+    }
+
+    pub(crate) fn awaiting_row(&self, key: &str) -> bool {
+        self.llm.as_ref().is_some_and(|q| q.contains(key))
+    }
+
+    pub(crate) fn bound_ticket(&self,key:&str)->Option<crate::memory::Ticket>{
+        self.llm.as_ref().and_then(|q|q.dispatched.get(key).copied()).or_else(||self.local_tickets.get(key).copied())
+    }
+    pub(crate) fn invalidate_row(&mut self, key: &str) {
+        if let Some(ticket) = self
+            .llm
+            .as_ref()
+            .and_then(|q| q.dispatched.get(key))
+            .copied()
+            .or_else(|| crate::memory::ticket(&self.memory_route, self.memory_llm(), self.field, key))
+        {
+            ticket.reject();
+        }
+        if let Some(queue)=self.llm.as_mut() { queue.study.forget(queue.surface,key); }
+        self.evict(key);
+    }
+
+    pub(crate) fn check_scope(&mut self, key: &str, ticket: &crate::memory::Ticket) {
+        if self.cache.contains_slot(key) && (self.bound_ticket(key).is_some_and(|t|t.stale())
+            || self.llm.as_ref().is_some_and(|q| q.is_llm() && !q.memory.get(key).is_some_and(|t|t.matches(ticket))))
+        {
+            self.evict(key);
+        }
+    }
+
+    pub(crate) fn forget_memory(&mut self, key: &str) {
+        if let Some(q) = &mut self.llm {
+            q.memory.remove(key);
+            q.dispatched.remove(key);
+        }
+    }
+
+    pub(crate) fn bind_memory(&mut self, key: &str, ticket: crate::memory::Ticket) {
+        if let Some(q) = &mut self.llm {
+            if q.memory.len() < ANSWER_COUNT * 2 {
+                if !q.is_llm() {
+                    q.dispatched.insert(key.to_owned(), ticket);
+                }
+                q.memory.insert(key.to_owned(), ticket);
+            }
+        } else if self.local_tickets.len() < ANSWER_COUNT {
+            self.local_tickets.insert(key.to_owned(), ticket);
+        }
     }
 
     pub(crate) fn cached_heading(&mut self, key: &str) {
@@ -563,7 +726,7 @@ impl Service {
             return false;
         }
         let Some(key) = job.keys.get(row.index).cloned() else { return false };
-        if !self.accept(&key, &row.text) { return true; }
+        if queue.dispatched.get(&key).is_some_and(|t|t.stale()) || !self.accept(&key, &row.text) { return true; }
         let queue = self.llm.as_mut().unwrap();
         let job = queue.sent.get_mut(&row.id).unwrap();
         job.published.insert(row.index);
@@ -603,6 +766,10 @@ impl Service {
             }
             if job.keys.len() != batch.replies.len() {
                 return false;
+            }
+            if job.epoch==crate::memory::epoch() && job.study.is_none() && queue.is_llm()
+                && job.attempt==Attempt::Incoming && !job.dictionary_only {
+                for r in &batch.replies {if r.status==2 {crate::memory::earn(r.tokens);}}
             }
             let mut retry_dictionary = None;
             if let Some(mut claim) = job.dictionary {
@@ -644,6 +811,11 @@ impl Service {
             let mut retry_rows = 0;
             let mut failures = std::collections::BTreeMap::new();
             for (index, (key, mut report)) in job.keys.into_iter().zip(batch.replies).enumerate() {
+                if self.llm.as_ref().unwrap().dispatched.get(&key).is_some_and(|t|t.stale()){
+                    self.evict(&key);
+                    self.revision=self.revision.wrapping_add(1);
+                    continue;
+                }
                 let text = std::mem::take(&mut report.text);
                 let published = job.published.contains(&index);
                 let rejected = report.status == 2 && !self.accept(&key, &text);
@@ -655,9 +827,17 @@ impl Service {
                 }
                 if report.status == 2 {
                     accepted += 1;
+                    if job.epoch==crate::memory::epoch() && job.attempt==Attempt::Incoming && crate::memory::assisted()
+                        && job.study.is_none_or(|_|index==0) {
+                        let queue=self.llm.as_mut().unwrap();
+                        let hint=job.study.filter(|_|index==0);
+                        if let Some(anchor)=queue.study.learn(queue.surface,&key,&text,hint,report.advice.as_deref()){
+                            self.structure.templates.suggest(queue.surface,anchor);
+                        }
+                    }
                     if job.attempt != Attempt::Draft
-                        && let Some(ticket) = self.llm.as_ref().unwrap().memory.get(&key) {
-                        ticket.record(&text, false);
+                        && let Some(ticket) = self.llm.as_ref().unwrap().dispatched.get(&key) {
+                        ticket.record(&key,&text, false);
                     }
                     if !published || self.cache.get(&key) != Some(&text) {
                         self.store_row(key, text);
@@ -731,6 +911,9 @@ impl Service {
             return false;
         }
         queue.flush(&self.tx);
+        for (key,value) in std::mem::take(&mut queue.restored) {
+            self.store_row(key,value);
+        }
         true
     }
 }

@@ -57,6 +57,7 @@ pub struct Service {
     pub(crate) languages: (&'static str, &'static str),
     pub(crate) memory_route: [u8; 32],
     pub(crate) memory_answer: String,
+    local_tickets: std::collections::HashMap<String, crate::memory::Ticket>,
     llm: Option<batch::Queue>,
     cpu: Option<local::Local>,
     pub(crate) fresh: bool,
@@ -207,7 +208,7 @@ fn cpu_revision(pair: &str, manifest: &str) -> Option<[u8; 32]> {
 // Neither the connection slot nor its credentials identify a translation model.
 fn memory_fingerprint(
     pair: &str,
-    beam: bool,
+    _beam: bool,
     shared_gpu: bool,
     network: Option<&crate::contract::Route>,
 ) -> [u8; 32] {
@@ -228,27 +229,12 @@ fn memory_fingerprint(
         {
             return [0; 32];
         }
-        hash.update(b"online-v1");
-        hash.update([p.id as u8]);
-        let endpoint = p.url.trim_end_matches('/');
-        hash.update((endpoint.len() as u32).to_le_bytes());
-        hash.update(endpoint.as_bytes());
-        hash.update(p.model.as_bytes());
-    } else if shared_gpu {
-        hash.update(b"madlad-v1");
-        for line in include_str!("../../../worker/gpu/files.txt").lines() {
-            if let Some(id) = line.split_whitespace().nth(2) {
-                hash.update(id.as_bytes());
-            }
-        }
-    } else {
-        hash.update(b"firefox-v1");
-        hash.update([u8::from(beam)]);
-        let Some(revision) = cpu_revision(pair, include_str!("../../../worker/models.txt")) else {
-            return [0; 32];
-        };
-        hash.update(revision);
+    } else if !shared_gpu && cpu_revision(pair, include_str!("../../../worker/models.txt")).is_none() {
+        return [0; 32];
     }
+    // Query structure, language direction and actual context determine
+    // compatibility. Provider credentials and model selection do not.
+    hash.update(b"translation-contract-v3");
     hash.finalize().into()
 }
 
@@ -475,6 +461,7 @@ impl Service {
                 memory_route
             },
             memory_answer: String::new(),
+            local_tickets: Default::default(),
             llm: llm.take(),
             cpu: (!shared && remote.is_none()).then(local::Local::default),
             fresh: false,
@@ -548,6 +535,7 @@ impl Service {
         self.path_errors.clear();
         self.cache.clear();
         self.memory_answer.clear();
+        self.local_tickets.clear();
         self.history = Default::default();
         self.boundaries.clear();
         self.failed.clear();
@@ -673,6 +661,14 @@ impl Service {
                             }
                             self.failed.insert(key.clone());
                         }
+                        if let Some(ticket) = self.local_tickets.get(&key).copied() {
+                            if ticket.stale() {
+                                self.evict(&key);
+                                self.revision=self.revision.wrapping_add(1);
+                                return true;
+                            }
+                            if ok {ticket.record(&key,&value, false);}
+                        }
                         let result = if ok { value } else { key.clone() };
                         self.revision = self.revision.wrapping_add(1);
                         for old in self.cache.insert(key, result) {
@@ -764,8 +760,28 @@ impl Service {
         self.supports_runs()
     }
     pub fn request(&mut self, key: &str) {
-        self.enqueue(key, false)
+        let ticket = (|| {
+            if !self.memory_llm() || !crate::contract::incoming_surface(self.selected) {
+                return None;
+            }
+            // Direct prefetches lack the renderer's document frame. Bind the
+            // original single-field input at admission too.
+            let doc = samp_text::Document::new(key.as_bytes(), samp_text::Page::Utf8, &[]).ok()?;
+            let _guard = crate::memory::frame(self.selected, &doc, self.field, false);
+            crate::memory::ticket(&self.memory_route, true, self.field, key)
+        })();
+        self.request_scoped(key, ticket);
     }
+    pub(crate) fn request_scoped(&mut self, key: &str, ticket: Option<crate::memory::Ticket>) {
+        let before = self.admitted;
+        self.enqueue(key, false);
+        if self.admitted != before
+            && let Some(t) = ticket
+        {
+            self.bind_memory(key, t);
+        }
+    }
+
     pub fn draft(&mut self, key: &str) -> Option<String> {
         self.enqueue(key, true);
         if self.obsolete || self.pending.as_deref() != Some(key) {
@@ -791,6 +807,7 @@ impl Service {
                 self.boundaries.remove(&full);
             }
         }
+        self.local_tickets.remove(old);
         self.forget_memory(old);
         self.cache.remove(old);
         self.failed.remove(old);

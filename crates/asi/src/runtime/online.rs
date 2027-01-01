@@ -869,7 +869,39 @@ thread_local! {
     static CHAT_HISTORY: std::cell::RefCell<Vec<Reference>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub(crate) const CHAT_LIMIT: usize = 6;
+thread_local! {
+    static DRAFT_CONTEXT: std::cell::RefCell<Option<(u32,u16,Option<String>)>> = const { std::cell::RefCell::new(None) };
+}
+pub(crate) fn set_draft_context(revision: u32, surface: u16, prompt: Option<String>) {
+    DRAFT_CONTEXT.with_borrow_mut(|v| *v = Some((revision, surface, prompt)));
+}
+pub(crate) fn draft_context(surface: u16, keys: &[String]) -> Vec<Reference> {
+    let mut rows = chat_context(keys);
+    if surface == 128
+        && let Some(text) = DRAFT_CONTEXT.with_borrow(|v| v.as_ref()?.2.clone())
+    {
+        for (row, line) in text.lines().enumerate() {
+            if !line.trim().is_empty() {
+                rows.push(Reference {
+                    text: line.into(),
+                    prefix: None,
+                    field: Some(Field {
+                        document: 0,
+                        role: Role::Body,
+                        row,
+                        column: 0,
+                    }),
+                });
+            }
+        }
+    }
+    rows
+}
+pub(crate) fn draft_revision() -> Option<(u32, u16)> {
+    DRAFT_CONTEXT.with_borrow(|v| v.as_ref().map(|(r, s, _)| (*r, *s)))
+}
+
+pub(crate) const HEADING_LIMIT: usize = 6;
 
 pub(crate) fn chat_body(row: &crate::client::Row, page: samp_text::Page) -> Option<String> {
     let doc = samp_text::Document::new(&row.body, page, &[]).ok()?;
@@ -903,7 +935,7 @@ pub(crate) fn update_chat_history(rows: &[crate::client::Row], page: samp_text::
         }) {
             return;
         }
-        for row in rows.iter().rev().take(crate::client::KEEP) {
+        for row in rows.iter().rev() {
             let Some(text) = chat_body(row, page) else { continue };
             // Native entries include a trailing colon. The SDK observer sees
             // the prefix before CChat adds it. Never extract one from the body.
@@ -935,7 +967,6 @@ pub(crate) fn chat_context(targets: &[String]) -> Vec<Reference> {
             targets.iter().map(|key| visible_key(key)).collect();
         let mut result: Vec<_> = chat.iter()
             .filter(|row| !pending.contains(row.text.as_str()))
-            .take(CHAT_LIMIT)
             .cloned()
             .collect();
         result.reverse();

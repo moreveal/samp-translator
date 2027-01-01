@@ -22,6 +22,15 @@ pub(crate) fn reset_history() {
     HISTORY.set(None);
 }
 
+pub(super) fn bind(key: Key, context: Key) -> Key {
+    let mut digest = Sha256::new();
+    digest.update(key);
+    digest.update(context);
+    let mut result: Key = digest.finalize().into();
+    result[0] = key[0];
+    result
+}
+
 fn chat_digest(rows: &[Reference]) -> Key {
     // The request excludes pending targets and can refill from older rows.
     // Commit to every eligible original, including separate native prefixes.
@@ -53,35 +62,31 @@ impl Drop for Dialog {
     }
 }
 
-/// Scope independent cells to the caption and ordered column headings. The
-/// runtime document number is a grouping token that changes between draws.
-/// With no heading evidence require a match of the entire observed window.
+/// Bind every visible sibling, including prose below unchanged headings.
+/// Ignore transient document numbers and the draw order of independent cells.
+/// An all-digit cell is never a translation target.
 pub(crate) fn dialog<'a>(fields: impl Iterator<Item = (Option<Field>, &'a [u8])>) -> Dialog {
-    let mut headers = Vec::new();
+    let mut fields: Vec<_> = fields
+        .enumerate()
+        .map(|(index, (field, text))| {
+            let (role, row, column) =
+                field.map_or((u8::MAX, index, 0), |f| (f.role as u8, f.row, f.column));
+            let text = if role == Role::Cell as u8 && text.iter().all(u8::is_ascii_digit) {
+                &[][..]
+            } else {
+                text
+            };
+            (role, row, column, text)
+        })
+        .collect();
+    fields.sort_unstable();
     let mut full = Sha256::new();
     full.update(b"window");
-    for (field, text) in fields {
-        if let Some(field) = field {
-            if matches!(field.role, Role::Title | Role::Header) && !text.is_empty() {
-                headers.push((field.role as u8, field.column, text));
-            }
-            full.update([field.role as u8]);
-            full.update((field.row as u64).to_le_bytes());
-            full.update((field.column as u64).to_le_bytes());
-        } else {
-            full.update([u8::MAX]);
-        }
+    for (role, row, column, text) in fields {
+        full.update([role]);
+        full.update((row as u64).to_le_bytes());
+        full.update((column as u64).to_le_bytes());
         bytes(&mut full, text);
-    }
-    if !headers.is_empty() {
-        headers.sort_unstable();
-        full = Sha256::new();
-        full.update(b"headings");
-        for (role, column, text) in headers {
-            full.update([role]);
-            full.update((column as u64).to_le_bytes());
-            bytes(&mut full, text);
-        }
     }
     Dialog(
         WINDOW.replace(Some(full.finalize().into())),
@@ -91,6 +96,7 @@ pub(crate) fn dialog<'a>(fields: impl Iterator<Item = (Option<Field>, &'a [u8])>
 
 #[derive(Clone, Copy)]
 pub(super) struct Scope {
+    plain: Option<Key>,
     surface: u16,
     field: Option<Field>,
     context: Option<Key>,
@@ -128,6 +134,11 @@ impl Scope {
             None
         };
         Some(Self {
+            plain: (matches!(surface, 4 | 8 | 32 | 256)
+                && context.is_none()
+                && field.is_none()
+                && doc.spans().all(|(k, _)| k == Kind::Text))
+            .then(|| Sha256::digest(doc.text().as_bytes()).into()),
             surface,
             field,
             context,
@@ -143,19 +154,31 @@ impl Scope {
         self.history
     }
 
+    #[cfg(test)]
     pub(super) fn key(&self, route: &Key, llm: bool, query: &str) -> Option<Key> {
+        let mut key = self.base(route, llm, query)?;
+        if llm && let Some(history) = self.history {
+            key = bind(key, history);
+        }
+        Some(key)
+    }
+
+    pub(super) fn base(&self, route: &Key, llm: bool, query: &str) -> Option<Key> {
         if *route == [0; 32] || query.is_empty() || query.len() > crate::contract::LLM_INPUT_BYTES {
             return None;
         }
         let mut hash = Sha256::new();
-        hash.update(b"answer-v1");
+        hash.update(b"answer-v2");
         hash.update(route);
-        hash.update([u8::from(llm)]);
-        if llm {
+        // Whole, context-free incoming labels use the same presentation
+        // contract on both paths. Fragments and styled runs stay isolated.
+        let whole = self.field.is_none()
+            && self
+                .plain
+                .is_some_and(|p| p == Key::from(Sha256::digest(query.as_bytes())));
+        hash.update([if whole { 2 } else { u8::from(llm) }]);
+        if llm || whole {
             hash.update(self.surface.to_le_bytes());
-            if let Some(history) = self.history {
-                hash.update(history);
-            }
             hash.update([u8::from(self.context.is_some())]);
             if let Some(context) = self.context {
                 hash.update(context);
@@ -163,9 +186,7 @@ impl Scope {
             if let Some(field) = self.field {
                 hash.update([field.role as u8]);
                 hash.update((field.column as u64).to_le_bytes());
-                if field.role == Role::Body {
-                    hash.update((field.row as u64).to_le_bytes());
-                }
+                hash.update((field.row as u64).to_le_bytes());
             } else {
                 hash.update([u8::MAX]);
             }
@@ -174,7 +195,15 @@ impl Scope {
         // any grammar-sensitive numbers. An independent model sees only this
         // fragment, so it can safely reuse it across incoming display paths.
         hash.update(query.as_bytes());
-        Some(hash.finalize().into())
+        let mut key: Key = hash.finalize().into();
+        // Keep chat in a separate quarter of the encrypted partitions.
+        let lane = if self.surface == 1 {
+            key[0] % 4
+        } else {
+            4 + key[0] % 12
+        };
+        key[0] = (key[0] & 0xf0) | lane;
+        Some(key)
     }
 }
 
@@ -240,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn dialog_keys_bind_headings_and_roles_without_storing_whole_inventories() {
+    fn dialog_keys_bind_textual_siblings_and_roles_without_storing_whole_inventories() {
         let title = Some(field(Role::Title, 0));
         let header = Some(field(Role::Header, 1));
         let cell = field(Role::Cell, 1);
@@ -254,14 +283,18 @@ mod tests {
         let rows = |name, column, price| [(title, name), (header, column), (Some(cell), price)];
         let _outer = dialog(rows(&b"City"[..], &b"Place"[..], &b"900"[..]).into_iter());
         let key = query(cell);
+        assert_ne!(key, query(Field { row: 9, ..cell }));
         assert_ne!(key, query(field(Role::Button, 1)));
+        {
+            let _new = dialog(rows(b"City", b"Place", b"Park").into_iter());
+            assert_ne!(key, query(cell));
+        }
         assert_ne!(key, query(field(Role::Cell, 2)));
         {
             let _new = dialog(rows(b"City", b"Place", b"1000").into_iter().rev());
             assert_eq!(
                 key,
                 query(Field {
-                    row: 9,
                     document: 22,
                     ..cell
                 })

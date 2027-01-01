@@ -90,7 +90,7 @@ fn chat_history_keeps_server_hints_and_numbers_only_for_llms() {
         update_chat_history(&rows, Page::Utf8);
         let texts: Vec<_> = chat_context(&[]).into_iter().map(|row| row.text).collect();
         if matches!(input, 2 | 3) || matches!(output, 2 | 10) {
-            assert_eq!(texts, ["first", "/help - commands", "second", "try /help", "123", "last"]);
+            assert_eq!(texts, ["old", "first", "/help - commands", "second", "try /help", "123", "last"]);
         } else {
             assert!(texts.is_empty());
         }
@@ -99,6 +99,28 @@ fn chat_history_keeps_server_hints_and_numbers_only_for_llms() {
     }
     PATH_CONTEXT.with_borrow_mut(|path| *path = None);
 }
+#[test]
+fn chat_and_reply_context_keep_available_history_and_separate_window_fields() {
+    let cfg = Settings {
+        input: 2,
+        ..Default::default()
+    };
+    PATH_CONTEXT.with_borrow_mut(|path| *path = Some((cfg.into(), PathBuf::new(), 1)));
+    let rows: Vec<_> = (0..80).map(|i| chat_row(&format!("message {i}"))).collect();
+    update_chat_history(&rows, Page::Utf8);
+    let incoming = chat_context(&[]);
+    assert_eq!(incoming.len(), 80);
+    set_draft_context(123, 128, Some("Choose a destination\nStation".into()));
+    assert_eq!(draft_context(64, &[]), incoming);
+    let reply = draft_context(128, &[]);
+    assert_eq!(&reply[..80], incoming.as_slice());
+    assert_eq!(reply[81].text, "Station");
+    assert_eq!(reply[81].field.unwrap().role, Role::Body);
+    DRAFT_CONTEXT.with_borrow_mut(|v| *v = None);
+    update_chat_history(&[], Page::Utf8);
+    PATH_CONTEXT.with_borrow_mut(|path| *path = None);
+}
+
 #[test]
 fn chat_context_uses_only_native_prefixes_and_refills_from_older_rows() {
     let cfg = Settings { input: 2, ..Default::default() };
@@ -1154,10 +1176,10 @@ fn per_path_api_and_local_fallback() {
         let input = task.join().unwrap();
         assert_eq!(input["target"], "Need 2 tickets");
         let refs = input["context"]["references"].as_array().unwrap();
-        assert_eq!(refs[0], serde_json::json!({"text":"Hello"}));
-        assert_eq!(refs[1], serde_json::json!({"text":"$1,250 at 14:30","prefix":"Kim"}));
+        assert_eq!(refs[1], serde_json::json!({"text":"Hello"}));
+        assert_eq!(refs[2], serde_json::json!({"text":"$1,250 at 14:30","prefix":"Kim"}));
         assert_eq!(refs.iter().map(|r| r["text"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["Hello", "$1,250 at 14:30", "123", "/help", "five", "six"]);
+            ["old", "Hello", "$1,250 at 14:30", "123", "/help", "five", "six"]);
         update_chat_history(&[], Page::Utf8);
         assert!(crate::pipeline::local_draft(&doc, &mut local, source)
             .tagged(0xffffff).unwrap().contains("аэропорт"));

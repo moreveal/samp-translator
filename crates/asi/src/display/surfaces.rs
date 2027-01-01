@@ -717,6 +717,10 @@ pub fn tick(
                 tasks.push((q.work(job), field));
             }
         }
+        if q.outgoing.is_some() {
+            crate::online::set_draft_context(q.revision, q.outgoing_path,
+                (q.outgoing_path == 128).then(|| q.window.prompt(page)).flatten());
+        }
         let draft_text = q.outgoing.clone();
         let draft_epoch = outgoing_epoch();
         let draft = draft_text.map(|text| outgoing::DraftRequest {

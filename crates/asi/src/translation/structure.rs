@@ -18,6 +18,7 @@ fn digest<T: Hash>(s: T) -> u64 {
 }
 #[derive(Default)]
 pub struct Observer {
+    pub(crate) templates: crate::pipeline::templates::Templates,
     entries: VecDeque<Pattern>,
     #[cfg(test)]
     disabled: bool,

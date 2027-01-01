@@ -163,7 +163,7 @@ fn names(keys: &[String]) -> BTreeSet<String> {
 impl State {
     fn needed(&self, name: &str, now: Instant) -> bool {
         self.book.enabled
-            && self.book.rows.len() + self.book.hidden.len() < 2048
+            && (self.book.inherited.contains(name) || self.book.rows.len() + self.book.hidden.len() < 2048)
             && !self.book.known(name)
             && self.claimed.get(name).is_none_or(|until| *until <= now)
     }
@@ -289,9 +289,10 @@ impl State {
             categories.entry(name.to_lowercase()).and_modify(|v| *v = None).or_insert(Some(name));
         }
         for [name, category, description] in entries {
-            if book.rows.len() + book.hidden.len() >= 2048 {
-                claim.names.clear();
-                break;
+            let description = description.trim().to_lowercase();
+            if book.rows.len() + book.hidden.len() >= 2048 && !book.inherited.contains(&name) {
+                answered.insert(name);
+                continue;
             }
             if category.is_empty() && description.is_empty() {
                 // Explicitly unknown is different from a missing response.
@@ -300,7 +301,6 @@ impl State {
                 && !book.hidden.contains(&name)
                 && clean(&category, 96)
                 && clean(&description, 256)
-                && description.split_whitespace().count() <= 4
             {
                 if book.inherited.remove(&name) {
                     book.rows.get_mut(&name).unwrap()[1] = description;
@@ -483,6 +483,13 @@ unsafe extern "C" fn dictionary_change(
             // The chosen icon belongs to the category, including future entries.
             book.set_icon(&c, icon);
             book.rows.insert(key, [c, d]);
+        }
+        10 if book.rows.contains_key(&key) => {
+            // Legacy books have no author information. Only the player can
+            // nominate an existing description for replacement.
+            book.inherited.insert(key.clone());
+            st.claimed.remove(&key);
+            st.epoch = st.epoch.wrapping_add(1);
         }
         2 if book.rows.remove(&key).is_some() => {
             book.hidden.insert(key);
@@ -744,15 +751,18 @@ mod tests {
         );
         let mut st = State::default();
         st.book.enabled = true;
+        st.path = Some(PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap_or_else(|| "target".into()))
+            .join(format!("normalized-{}",std::process::id())).join("commands.json"));
         let mut claim = st.claim(&keys, Instant::now()).unwrap();
         st.add(
             &mut claim,
             vec![
                 ["/lights", "", ""].map(String::from),
-                ["/horn", "Cars", "This is too many words"].map(String::from),
+                ["/horn", "Cars", "  Включить Сигнал у машины рядом с домом  "].map(String::from),
             ],
         );
-        assert_eq!(claim.names, ["/closedoor", "/horn", "/opendoor"]);
+        assert_eq!(claim.names, ["/closedoor", "/opendoor"]);
+        assert_eq!(st.book.rows["/horn"][1], "включить сигнал у машины рядом с домом");
         assert_eq!(command_variants("/(q)letrero"), ["/qletrero", "/letrero"]);
         assert_eq!(command_variants("/(panel)ventanilla"), ["/panelventanilla", "/ventanilla"]);
         assert_eq!(command_variants("/cmd(opt)"), ["/cmdopt", "/cmd"]);
@@ -799,10 +809,10 @@ mod tests {
         assert!(claim.names.is_empty());
         let saved = State::open(Some(path), 1, 3);
         assert_eq!(saved.book.rows["/encenderneon"], ["Транспорт", "My edit"]);
-        assert_eq!(saved.book.rows["/apagarneon"], ["Транспорт", "Turn neon off"]);
+        assert_eq!(saved.book.rows["/apagarneon"], ["Транспорт", "turn neon off"]);
         assert_eq!(saved.book.rows["/duda"], ["help", "Ask"]);
-        assert_eq!(saved.book.rows["/ayuda"], ["help", "Help"]);
-        assert_eq!(saved.book.rows["/job"], ["Работа", "Найти работу"]);
+        assert_eq!(saved.book.rows["/ayuda"], ["help", "help"]);
+        assert_eq!(saved.book.rows["/job"], ["Работа", "найти работу"]);
         assert!(!saved.book.rows.contains_key("/wrong"));
         assert!(saved.book.inherited.is_empty());
     }

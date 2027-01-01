@@ -79,25 +79,37 @@ fn filename(part: u8) -> String {
 
 // Keep the opt-out outside the partition set so clearing data never opts a server in.
 pub(super) fn enabled(dir: &Path) -> io::Result<bool> {
+    marker_absent(dir, "cache.disabled")
+}
+pub(super) fn set_enabled(dir: &Path, enabled: bool) -> io::Result<()> {
+    set_marker(dir, "cache.disabled", !enabled)
+}
+pub(super) fn assisted(dir: &Path) -> io::Result<bool> {
+    Ok(!marker_absent(dir, "cache.assisted")?)
+}
+pub(super) fn set_assisted(dir: &Path, on: bool) -> io::Result<()> {
+    set_marker(dir, "cache.assisted", on)
+}
+fn marker_absent(dir: &Path, name: &str) -> io::Result<bool> {
     server_name(dir).ok_or_else(invalid)?;
     let server = dir.parent().ok_or_else(invalid)?;
     if !directory(server, false)? {
         return Ok(true);
     }
-    match metadata(&server.join("cache.disabled"))? {
+    match metadata(&server.join(name))? {
         None => Ok(true),
         Some(m) if m.is_file() => Ok(false),
         _ => Err(invalid()),
     }
 }
 
-pub(super) fn set_enabled(dir: &Path, value: bool) -> io::Result<()> {
-    if enabled(dir)? == value {
+fn set_marker(dir: &Path, name: &str, present: bool) -> io::Result<()> {
+    if marker_absent(dir, name)? != present {
         return Ok(());
     }
     let server = dir.parent().ok_or_else(invalid)?;
-    let marker = server.join("cache.disabled");
-    if value {
+    let marker = server.join(name);
+    if !present {
         fs::remove_file(marker)
     } else {
         if !directory(server, true)? {

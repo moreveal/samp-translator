@@ -72,12 +72,20 @@ pub(super) fn render_window(
 #[derive(Default)]
 pub(super) struct Window {
     body: Vec<u8>,
+    prompt: Option<(Instant, Vec<u8>)>,
     id: i32,
     style: i32,
     fields: HashMap<Arc<[u8]>, Field>,
 }
 
 impl Window {
+    pub(super) fn prompt(&self, page: Page) -> Option<String> {
+        let (seen, raw) = self.prompt.as_ref()?;
+        (seen.elapsed() < Duration::from_secs(1))
+            .then(|| page.decode(raw).ok())
+            .flatten()
+    }
+
     pub fn len(&self) -> usize {
         self.fields.len()
     }
@@ -123,6 +131,9 @@ impl Window {
 
 impl Queue {
     fn list(&mut self, id: i32, style: i32, body: &[u8], now: Instant) {
+        let prompt = (style == 1 && !body.is_empty()).then(|| (now, body.to_owned()));
+        self.window.prompt = prompt;
+        let body = if style == 1 { &[][..] } else { body };
         if matches!(style, 2 | 4 | 5) {
             crate::dictionary::observe(2, body, Page::ALL.get(self.page as usize).copied());
         }
@@ -137,7 +148,8 @@ impl Queue {
             }
             return;
         }
-        let (window, ordered) = Window::parse(id, style, body);
+        let (mut window, ordered) = Window::parse(id, style, body);
+        window.prompt = self.window.prompt.take();
         let header_changed = style == 5
             && self.window.body.split(|&v| v == b'\n').next() != body.split(|&v| v == b'\n').next();
         if self.window.id != id || self.window.style != style || header_changed {
@@ -176,7 +188,7 @@ impl Queue {
 unsafe extern "C" fn dialog_list(page: u32, id: i32, style: i32, body: *const u8, len: u32) {
     let body = match style {
         0 | 1 | 3 if len == 0 => &[][..],
-        2 | 4 | 5 if !body.is_null() && (1..=4096).contains(&len) => unsafe {
+        1 | 2 | 4 | 5 if !body.is_null() && (1..=4096).contains(&len) => unsafe {
             std::slice::from_raw_parts(body, len as usize)
         },
         _ => return,
@@ -191,6 +203,18 @@ unsafe extern "C" fn dialog_list(page: u32, id: i32, style: i32, body: *const u8
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reply_prompt_never_carries_over_into_a_password_window() {
+        let mut q = Queue::default();
+        q.list(1, 1, b"Choose a destination", Instant::now());
+        assert_eq!(
+            q.window.prompt(Page::Utf8).as_deref(),
+            Some("Choose a destination")
+        );
+        q.list(2, 3, b"", Instant::now());
+        assert!(q.window.prompt(Page::Utf8).is_none());
+    }
+
     #[test]
     fn dialog_llm_collects_one_window_and_waits_for_a_rejected_row() {
         use crate::contract::{Batch, BatchResult, Reply};

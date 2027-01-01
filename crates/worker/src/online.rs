@@ -18,6 +18,7 @@ struct Translation {
     translation: String,
 }
 
+mod context;
 mod batch;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -31,6 +32,7 @@ enum DictionaryMode {
 #[derive(Clone, Copy, Default)]
 struct Prompt<'a> {
     input: Option<&'a str>,
+    example: Option<&'a [String;2]>,
     keyed: bool,
     validate_batch: Option<&'a dyn Fn(&str) -> bool>,
     dictionary: DictionaryMode,
@@ -397,6 +399,7 @@ struct Client {
     format_dir: Option<std::path::PathBuf>,
     learned: Learned,
     agent: ureq::Agent,
+    no_advice: Arc<AtomicBool>,
     buffered: Arc<AtomicBool>,
     omit_stream_options: Arc<AtomicBool>,
     #[cfg(test)]
@@ -412,6 +415,7 @@ impl Client {
     fn new(#[cfg(test)] endpoint: std::net::SocketAddr) -> Self {
         Self {
             learned: Default::default(),
+            no_advice: Default::default(),
             buffered: Default::default(),
             omit_stream_options: Default::default(),
             #[cfg(test)]
@@ -494,11 +498,14 @@ impl Client {
                 (file.read(&mut bytes).ok()? == 1 && bytes[0] & !(OMIT_EFFORT | OMIT_BUDGET) <= 2)
                     .then_some(bytes[0])
             });
+        let mut prompt=prompt;
         let mut profile = p.clone();
         profile.format = known.unwrap_or(0) & !(OMIT_EFFORT | OMIT_BUDGET);
         let mut omitted = known.unwrap_or(0) & (OMIT_EFFORT | OMIT_BUDGET);
         loop {
             let (mut reply, rejected) = self.attempt(&profile, pair, text, false, batch, omitted, Some(prompt));
+            // Never resend optional examples on a protocol fallback.
+            prompt.example=None;
             match rejected {
                 Some(Rejected::Stream) => {
                     self.buffered.store(true, Ordering::Relaxed);
@@ -600,6 +607,12 @@ impl Client {
                     *system = json!(format!("{}\nThe translated command body must fit {limit} bytes in the specified code page. Use concise natural wording. If the previous translation was too long, rephrase more briefly. Preserve all facts, intent, negation, names and numbers.", system.as_str().unwrap_or_default()));
                 }
             }
+            if prompt.is_some() {
+                context::fit(&mut req.body, p.tokens as usize);
+            }
+            let advising = streaming && !self.no_advice.load(Ordering::Relaxed)
+                && prompt.and_then(|p| p.example).is_some_and(|example|
+                    batch::advise(&mut req.body, example, p.tokens as usize));
             #[cfg(test)]
             let url = {
                 assert!(self.endpoint.ip().is_loopback());
@@ -711,6 +724,7 @@ impl Client {
                 v
             };
             if code != 200 {
+                if advising {self.no_advice.store(true,Ordering::Relaxed);}
                 if !probe && status(code, &v) == 10 {
                     if streaming && let Some(reason) = rejected_stream_option(&v, options) {
                         rejected = Some(reason);
@@ -736,6 +750,12 @@ impl Client {
             }
             if !batch.is_empty() {
                 let content = batch::content(&v).ok_or(12u32)?;
+                let recovered=advising.then(||batch::recover_translations(content)).flatten();
+                let content=recovered.as_deref().unwrap_or(content);
+                if advising {
+                    reply.advice=batch::advice(content);
+                    if reply.advice.is_none() { self.no_advice.store(true,Ordering::Relaxed); }
+                }
                 let mode = prompt.map_or(DictionaryMode::Off, |p| p.dictionary);
                 // Dictionary actions and visible translations are independent.
                 // A rejected command list must not discard valid descriptions.

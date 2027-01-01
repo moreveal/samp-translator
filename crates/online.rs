@@ -68,6 +68,8 @@ pub struct Route {
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Reply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<String>,
     // Validated fragments of an incomplete command row. Kept only for the
     // scheduled retry, never exposed as a displayable translation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -215,6 +217,9 @@ pub type PartialRows = std::collections::BTreeMap<usize, Vec<Option<String>>>;
 
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
+    // At most one route-local example. Never part of the target text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<[String;2]>,
     #[serde(default, skip_serializing_if = "PartialRows::is_empty")]
     pub retry: PartialRows,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

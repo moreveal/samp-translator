@@ -59,6 +59,7 @@ fn menu_han_ranges(out: &std::path::Path) {
         include_str!("native/menu/models.inl"),
         include_str!("native/menu/online.inl"),
         include_str!("native/menu/dictionary.inl"),
+        include_str!("native/menu/cache.inl"),
     ]
     .into_iter()
     .flat_map(str::chars)

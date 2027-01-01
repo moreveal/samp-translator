@@ -1,55 +1,39 @@
-//! One partition of translation memory. Candidate records never contain an answer.
+//! One partition of accepted translation memory.
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    hash::{BuildHasher, RandomState},
-    sync::LazyLock,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) type Key = [u8; 32];
-const MAGIC: &[u8; 8] = b"STMEM\0\x01\0";
+const LEGACY: &[u8; 8] = b"STMEM\0\x01\0";
+const TEXT_ONLY: &[u8; 8] = b"STMEM\0\x02\0";
+const MAGIC: &[u8; 8] = b"STMEM\0\x03\0";
 const BUDGET: usize = 2 * 1024 * 1024;
-const MAX_CANDIDATES: usize = 1024;
 const MAX_ANSWER: usize = 32768;
 // Charge for the map, both secondary indexes, node slack and allocator overhead.
 const OVERHEAD: usize = 416;
 const DAY: u64 = 86400;
 const DEBOUNCE: u64 = 10;
-pub(super) const DEBOUNCE_TIME: std::time::Duration = std::time::Duration::from_secs(DEBOUNCE);
-// All partitions and reloads in one process share this opaque session marker.
-static SESSION: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(()));
-
 struct Entry {
     seen: u64,
-    hits: u8,
-    data: Data,
-}
-enum Data {
-    Candidate(u64),
-    Answer(Box<str>),
+    confirmations: u8,
+    text: Box<str>,
+    source: Box<str>,
 }
 impl Entry {
-    fn value(&self) -> Option<&str> {
-        match &self.data {
-            Data::Answer(v) => Some(v),
-            Data::Candidate(_) => None,
-        }
-    }
     fn charge(&self) -> usize {
-        OVERHEAD + self.value().map_or(0, str::len)
+        OVERHEAD + self.text.len() + self.source.len()
     }
     fn expiry(&self) -> u64 {
-        self.seen.saturating_add(if self.value().is_some() {
-            60 * DAY
+        self.seen.saturating_add(if self.confirmations >= 2 {
+            30 * DAY
         } else {
             7 * DAY
         })
     }
-    // A hit buys six hours of retention under pressure. Cap the bonus so
+    // A fresh agreement buys six hours of retention under pressure. Cap the bonus so
     // old traffic never crowds out a new working set indefinitely.
     fn priority(&self) -> u64 {
         self.seen
-            .saturating_add(u64::from(self.hits.min(28)) * (DAY / 4))
+            .saturating_add(u64::from(self.confirmations.min(28)) * (DAY / 4))
     }
 }
 fn valid(text: &str) -> bool {
@@ -62,7 +46,6 @@ type Order = BTreeSet<(u64, Key)>;
 #[derive(Default)]
 pub(super) struct Book {
     items: BTreeMap<Key, Entry>,
-    candidates: Order,
     answers: Order,
     expires: Order,
     bytes: usize,
@@ -73,6 +56,15 @@ impl Book {
     pub(super) fn len(&self) -> usize {
         self.answers.len()
     }
+    pub(super) fn entries(&self) -> impl Iterator<Item = (Key, &str, &str)> + '_ {
+        self.answers.iter().rev().map(|(_, key)| {
+            (
+                *key,
+                self.items[key].source.as_ref(),
+                self.items[key].text.as_ref(),
+            )
+        })
+    }
     pub(super) fn index(&self) -> impl Iterator<Item = Key> + '_ {
         self.answers.iter().map(|(_, key)| *key)
     }
@@ -82,33 +74,25 @@ impl Book {
             if limit <= 128 {
                 break;
             }
-            if let Some(text) = self.items[key].value()
-                && text.len() + 128 <= limit
-            {
+            let text = self.items[key].text.as_ref();
+            if text.len() + 128 <= limit {
                 limit -= text.len() + 128;
                 result.push((*key, text.to_owned()));
             }
         }
         result
     }
-    fn rank(&mut self, entry: &Entry) -> &mut Order {
-        if entry.value().is_some() {
-            &mut self.answers
-        } else {
-            &mut self.candidates
-        }
-    }
     fn insert(&mut self, key: Key, entry: Entry) {
         self.bytes += entry.charge();
         self.expires.insert((entry.expiry(), key));
-        self.rank(&entry).insert((entry.priority(), key));
+        self.answers.insert((entry.priority(), key));
         self.items.insert(key, entry);
     }
     pub(super) fn remove(&mut self, key: &Key) {
         if let Some(entry) = self.items.remove(key) {
             self.bytes -= entry.charge();
             self.expires.remove(&(entry.expiry(), *key));
-            self.rank(&entry).remove(&(entry.priority(), *key));
+            self.answers.remove(&(entry.priority(), *key));
         }
     }
     fn expire(&mut self, now: u64) {
@@ -121,48 +105,50 @@ impl Book {
     }
     pub(super) fn get(&mut self, key: &Key, now: u64) -> Option<&str> {
         self.expire(now);
-        self.items.get(key)?.value()
+        Some(&self.items.get(key)?.text)
     }
+    // Fill an old hash-only entry on an exact hit without renewing its
+    // lifetime, raising confidence or displacing another translation.
+    pub(super) fn attach(&mut self, key: Key, source: &str) {
+        if !valid(source) || self.bytes + source.len() > BUDGET {
+            return;
+        }
+        if let Some(item) = self.items.get_mut(&key)
+            && item.source.is_empty()
+        {
+            item.source = source.into();
+            self.bytes += source.len();
+        }
+    }
+    #[cfg(test)]
     pub(super) fn record(&mut self, key: Key, value: &str, now: u64) -> bool {
-        self.observe(key, value, now, *SESSION)
+        self.record_pair(key, "", value, now)
     }
-    fn observe(&mut self, key: Key, value: &str, now: u64, session: u64) -> bool {
+    pub(super) fn record_pair(&mut self, key: Key, source: &str, value: &str, now: u64) -> bool {
+        let source = if valid(source) { source } else { "" };
         if !valid(value) {
             return false;
         }
         self.expire(now);
-        let mut hits = 1;
-        let mut keep = false;
+        let mut confirmations = 1;
         if let Some(old) = self.items.get(&key) {
-            let previous_session = matches!(old.data, Data::Candidate(id) if id != session);
-            if !previous_session && now.saturating_sub(old.seen) < DEBOUNCE {
+            if old.text.as_ref() == value && now.saturating_sub(old.seen) < DEBOUNCE {
+                self.attach(key, source);
                 return false;
             }
-            hits = old.hits.saturating_add(1);
-            keep = previous_session || old.value().is_some() || hits >= 3;
+            if old.text.as_ref() == value {
+                confirmations = old.confirmations.saturating_add(1);
+            }
             self.remove(&key);
         }
-        let data = if keep {
-            Data::Answer(value.into())
-        } else {
-            Data::Candidate(session)
-        };
         let entry = Entry {
             seen: now,
-            hits,
-            data,
+            confirmations,
+            text: value.into(),
+            source: source.into(),
         };
-        // Give a full partition room to learn new keys without letting
-        // one-off chat evict the entire pool of reusable answers.
-        while self.bytes + entry.charge() > BUDGET
-            || (!keep && self.candidates.len() >= MAX_CANDIDATES)
-        {
-            let victims = if self.candidates.len() > 64 {
-                &self.candidates
-            } else {
-                &self.answers
-            };
-            let Some(&(_, victim)) = victims.first() else {
+        while self.bytes + entry.charge() > BUDGET {
+            let Some(&(_, victim)) = self.answers.first() else {
                 return false;
             };
             self.remove(&victim);
@@ -171,20 +157,16 @@ impl Book {
         true
     }
 
-    // Little-endian, sorted by key. Length zero selects the fixed eight-byte
-    // session marker. The footer binds every key, timestamp and answer together.
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
         for (key, entry) in &self.items {
             out.extend_from_slice(key);
             out.extend_from_slice(&entry.seen.to_le_bytes());
-            out.push(entry.hits);
-            let len = entry.value().map_or(0, str::len) as u16;
-            out.extend_from_slice(&len.to_le_bytes());
-            match &entry.data {
-                Data::Candidate(id) => out.extend_from_slice(&id.to_le_bytes()),
-                Data::Answer(text) => out.extend_from_slice(text.as_bytes()),
-            }
+            out.push(entry.confirmations);
+            out.extend_from_slice(&(entry.text.len() as u16).to_le_bytes());
+            out.extend_from_slice(entry.text.as_bytes());
+            out.extend_from_slice(&(entry.source.len() as u16).to_le_bytes());
+            out.extend_from_slice(entry.source.as_bytes());
         }
         let checksum = Sha256::digest(&out);
         out.extend_from_slice(&checksum);
@@ -203,7 +185,15 @@ impl Book {
         if &Sha256::digest(body)[..] != checksum {
             return None;
         }
-        let mut input = body.strip_prefix(MAGIC)?;
+        let legacy = body.starts_with(LEGACY);
+        let pairs = body.starts_with(MAGIC);
+        let mut input = body.strip_prefix(if legacy {
+            LEGACY
+        } else if pairs {
+            MAGIC
+        } else {
+            TEXT_ONLY
+        })?;
         let mut previous = None;
         while !input.is_empty() {
             let (header, tail) = input.split_at_checked(43)?;
@@ -213,23 +203,41 @@ impl Book {
             }
             previous = Some(key);
             let seen = u64::from_le_bytes(header[32..40].try_into().ok()?);
-            let hits = header[40];
+            // The old counter included cache reads, so it cannot establish confidence.
+            let confirmations = if legacy { 1 } else { header[40] };
             let length = usize::from(u16::from_le_bytes(header[41..43].try_into().ok()?));
             let (raw, rest) = tail.split_at_checked(if length == 0 { 8 } else { length })?;
             input = rest;
-            let data = if length == 0 {
-                if !(1..=2).contains(&hits) || book.candidates.len() >= MAX_CANDIDATES {
+            // Older versions kept eight-byte probation markers without text.
+            if length == 0 {
+                if pairs {
                     return None;
                 }
-                Data::Candidate(u64::from_le_bytes(raw.try_into().ok()?))
+                continue;
+            }
+            let text = std::str::from_utf8(raw).ok()?;
+            if confirmations == 0 || !valid(text) {
+                return None;
+            }
+            let source = if pairs {
+                let (size, tail) = input.split_at_checked(2)?;
+                let (raw, rest) =
+                    tail.split_at_checked(u16::from_le_bytes(size.try_into().ok()?) as usize)?;
+                input = rest;
+                let source = std::str::from_utf8(raw).ok()?;
+                if !source.is_empty() && !valid(source) {
+                    return None;
+                }
+                source
             } else {
-                let text = std::str::from_utf8(raw).ok()?;
-                if hits < 2 || !valid(text) {
-                    return None;
-                }
-                Data::Answer(text.into())
+                ""
             };
-            let entry = Entry { seen, hits, data };
+            let entry = Entry {
+                source: source.into(),
+                seen,
+                confirmations,
+                text: text.into(),
+            };
             if seen > now || book.bytes + entry.charge() > BUDGET {
                 return None;
             }
@@ -254,39 +262,25 @@ mod tests {
         }
     }
     #[test]
-    fn redraws_and_partition_reloads_do_not_promote_candidates() {
-        let mut b = Book::restore(&[], 0).unwrap();
-        let k = key(1);
-        assert!(b.record(k, "unused", 10));
-        assert!(!b.record(k, "unused", 19));
-        assert!(b.record(k, "unused", 20));
-        let payload = b.encode();
-        assert!(!payload.windows(6).any(|s| s == b"unused"));
-        let mut reloaded = Book::restore(&payload, 20).unwrap();
-        assert!(!reloaded.record(k, "unused", 20));
-        assert_eq!(reloaded.len(), 0);
-        assert_eq!(reloaded.get(&k, 20), None);
-        assert!(reloaded.record(k, "цвет\x1fтекст", 30));
-        assert_eq!(reloaded.index().collect::<Vec<_>>(), [k]);
-        let mut restored = Book::restore(&reloaded.encode(), 30).unwrap();
-        assert_eq!(restored.get(&k, 30), Some("цвет\x1fтекст"));
-        restored.remove(&k);
-        assert_eq!((restored.len(), restored.bytes), (0, 0));
+    fn first_final_survives_reload_and_correction_bypasses_debounce() {
+        let mut b = Book::default();
+        assert!(b.record(key(1), "old", 0));
+        let mut b = Book::restore(&b.encode(), 1).unwrap();
+        assert_eq!(b.get(&key(1), 1), Some("old"));
+        assert!(!b.record(key(1), "old", 1));
+        assert!(b.record(key(1), "fresh", 1));
+        assert_eq!(b.get(&key(1), 7 * DAY), Some("fresh"));
+        assert_eq!(b.get(&key(1), 7 * DAY + 1), None);
     }
     #[test]
-    fn distinct_process_and_expiry() {
+    fn agreement_extends_lifetime_but_a_new_answer_starts_weak() {
         let mut b = Book::default();
-        for i in [1, 2] {
-            assert!(b.observe(key(i), "old", 0, 10));
-        }
-        let mut b = Book::restore(&b.encode(), 1).unwrap();
-        assert!(b.observe(key(1), "fresh", 1, 11));
-        assert_eq!(b.get(&key(1), 1), Some("fresh"));
-        let mut b = Book::restore(&b.encode(), 7 * DAY).unwrap();
-        assert!(b.observe(key(2), "later", 7 * DAY, 11));
-        assert_eq!(b.get(&key(2), 7 * DAY), None);
-        assert_eq!(b.get(&key(1), 60 * DAY), Some("fresh"));
-        assert_eq!(b.get(&key(1), 60 * DAY + 1), None);
+        assert!(b.record(key(1), "first", 0));
+        assert!(b.record(key(1), "first", 20));
+        let mut b = Book::restore(&b.encode(), 8 * DAY).unwrap();
+        assert_eq!(b.get(&key(1), 8 * DAY), Some("first"));
+        assert!(b.record(key(1), "correction", 8 * DAY));
+        assert_eq!(b.get(&key(1), 15 * DAY), None);
     }
     #[test]
     fn pressure_retains_frequent_and_recent_answers() {
@@ -307,9 +301,26 @@ mod tests {
             b.record(key(i), "rare", 3000 + i);
         }
         assert!(b.bytes <= BUDGET);
-        assert!(b.candidates.len() <= MAX_CANDIDATES);
         assert!(b.get(&key(0), 4500).is_some());
         assert_eq!(b.len(), Book::restore(&b.encode(), 4500).unwrap().len());
+    }
+    #[test]
+    fn old_answers_gain_an_original_without_extending_expiry() {
+        for magic in [LEGACY, TEXT_ONLY] {
+            let mut raw = magic.to_vec();
+            raw.extend_from_slice(&key(1));
+            raw.extend_from_slice(&5u64.to_le_bytes());
+            raw.push(1);
+            raw.extend_from_slice(&4u16.to_le_bytes());
+            raw.extend_from_slice(b"Door");
+            raw.extend_from_slice(&Sha256::digest(&raw));
+            let mut old = Book::restore(&raw, 10).unwrap();
+            assert_eq!(old.entries().next(), Some((key(1), "", "Door")));
+            old.attach(key(1), "Puerta");
+            let mut current = Book::restore(&old.encode(), 20).unwrap();
+            assert_eq!(current.entries().next(), Some((key(1), "Puerta", "Door")));
+            assert_eq!(current.get(&key(1), 5 + 7 * DAY), None);
+        }
     }
     #[test]
     fn damaged_truncated_or_duplicate_records_are_rejected() {
