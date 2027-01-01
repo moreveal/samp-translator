@@ -9,6 +9,7 @@ struct DraftHint {
     bool dialog = false;
     bool canEdit = true, canSubmit = true;
     bool encodingError = false, lengthError = false;
+    RECT panel{};
 };
 inline DraftHint hint;
 enum class ReplyStatus { Idle, Translating, Sent, Cancelled, Failed, InsertFailed };

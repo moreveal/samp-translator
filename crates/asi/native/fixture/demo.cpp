@@ -391,8 +391,10 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
         hint = {"/duda ¿Dónde está la autoescuela?", 2, 41, 169, 360, GetTickCount64() - 500};
         hint.encodingError = true;
     }
-    if (check == 72)
+    if (check == 72) {
         hint = {"¿Puedo pagar con tarjeta?", 2, 148, 194, 458, GetTickCount64() - 500, true};
+        hint.panel = {130,120,624,280};
+    }
     if (check == 11 || check == 13) {
         auto sample = std::make_shared<Frame>(*f);
         sample->mode = previewRoute("EN", check == 11 ? "SR" : "ZH");
@@ -464,7 +466,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
             d->Clear(1,&input,D3DCLEAR_TARGET,0xff484853,1,0);
         }
         if (check==72) {
-            // A late client panel must stay behind the preview.
+            // The preview must leave the entire late client panel unobstructed.
             D3DRECT dialog{130,120,624,280};
             d->Clear(1,&dialog,D3DCLEAR_TARGET,0xff18191c,1,0);
         }
@@ -528,7 +530,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     if (check == 4 && (!result || !testEditClick(window)))
         return check ? -__LINE__ : 0;
     if (check == 72) {
-        if (IsRectEmpty(&editButton)) return -__LINE__;
+        if (IsRectEmpty(&editButton) || editButton.top <= hint.panel.bottom) return -__LINE__;
         hint = {};
     }
     if (check == 59) {

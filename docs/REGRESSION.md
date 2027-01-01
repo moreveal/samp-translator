@@ -108,7 +108,7 @@ The UI maps installed font files only during atlas construction. Chinese and Kor
 
 In a private fullscreen session, repeat Alt+Tab several times with an original, settings and a draft visible in turn. Verify text and cursor recovery, then change the language pair and repeat. Record the build hash, display mode and any `UiFontUploadFailed` event from `startup.log`. The fixture simulates the failed upload state and cannot establish the cause of a particular client failure.
 
-DX9 case 72 paints a late panel after preparing a dialog draft. Check that the input and translated preview are still visible in `dialog-draft.bmp` with the preview below the field. Check hover on native and hosted chat while moving horizontally and near the screen edges. The tooltip follows the pointer, flips above it when needed and clears on scroll.
+DX9 case 72 paints a late panel after preparing a dialog draft. Check that the input and translated preview are still visible in `dialog-draft.bmp` with the preview below the full panel. Move the dialog near the lower edge and verify the preview flips above the title. Check that both buttons remain clickable. Check hover on native and hosted chat while moving horizontally and near the screen edges. The tooltip follows the pointer, flips above it when needed and clears on scroll.
 
 ## Command dictionary
 

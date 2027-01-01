@@ -1226,7 +1226,7 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
     if (!geometry)
         return;
     int x = get<int>(panel, 0x116) + get<int>(geometry, 8);
-    // Both editors anchor the preview to the bottom of the actual input.
+    // Chat follows the field. Dialog replies also need the button row.
     int y = get<int>(panel, 0x11a) + get<int>(geometry, 12) + get<int>(geometry, 20) + 5;
     const bool encodingError = draft.error == -4;
     const bool lengthError = draft.error == -3;
@@ -1239,6 +1239,14 @@ void updateDraft(const Frame &f, bool focused, bool settings) {
             field.dialog,
             field.hosted() ? (room::event && room::set) : (api.focus && api.setWide && api.caret),
             !field.hosted() || (room::submit && room::assign), encodingError, lengthError};
+    if (field.dialog) {
+        const int left = get<int>(panel, 0x116), top = get<int>(panel, 0x11a);
+        const int width = get<int>(panel, 0x11e), height = get<int>(panel, 0x122);
+        if (left >= -32768 && left <= 32768 && top >= -32768 && top <= 32768 &&
+            width > 0 && width <= 32768 && height > 0 && height <= 32768 &&
+            left <= x && x < left + width && top < y && top + height >= y - 5)
+            hint.panel = {left, top, left + width, top + height};
+    }
 }
 static void beginEdit() {
     draft.state = DraftState::UseField;

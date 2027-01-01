@@ -58,7 +58,7 @@ Do not hide an operation such as **Translate again** behind a value picker. In a
 ## Chat, drafts and overlays
 
 - Keep chat in place. Use ImGui for settings, drafts and original text on hover. Respect final native geometry, including moved chat, replacement fonts and other plugins' selection, copying and context menus. Support the translator running alone. Never identify peers by name or modify Chat++.
-- Keep the live draft directly below the native field, including dialog replies. The arrow places the final translation in the field for editing. **Enter** sends the translation. **Right Shift + Enter** sends the current field unchanged. Never use the clipboard.
+- Keep the chat draft directly below the native field. Place dialog drafts outside the panel, below the buttons or above the title when space is tight. The arrow places the final translation in the field for editing. **Enter** sends the translation. **Right Shift + Enter** sends the current field unchanged. Never use the clipboard.
 - Only the final answer for the current input revision may be sent. A preview may change anywhere. Opening settings, switching services, losing focus or receiving a stale reply must never submit a message. Never read passwords.
 - Show original text on hover without taking focus. Follow the pointer, flip near screen edges and dismiss on scroll. Keep visible drafts and original text available with settings open.
 - Preserve authored case, punctuation, styles, colors, commands, names, numbers, tabs, line breaks and navigation keys. Keep the original accessible when layout or ownership is uncertain. Draw each owned element once. Keep unrelated native draws untouched.

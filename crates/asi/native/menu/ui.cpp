@@ -1128,8 +1128,27 @@ float overlaySpace() {
 ImVec2 draftPosition(const DraftHint &anchor, float scale, ImVec2 screen, float width, float height, float room) {
     float x = anchor.x / scale;
     float y = anchor.y / scale;
-    if (anchor.dialog)
-        x += (anchor.width / scale - width) * .5f;
+    if (anchor.dialog) {
+        const auto &panel = anchor.panel;
+        if (!IsRectEmpty(&panel)) {
+            x = (panel.left + panel.right) / (2 * scale) - width * .5f;
+            y = panel.bottom / scale + 8;
+            if (y + height > screen.y - 6) {
+                const float above = panel.top / scale - height - 8;
+                if (above >= 6)
+                    y = above;
+                else if (panel.left / scale >= width + 14)
+                    x = panel.left / scale - width - 8;
+                else if (panel.right / scale + width + 14 <= (room ? room + 12 : screen.x))
+                    x = panel.right / scale + 8;
+                else if (panel.top > screen.y * scale - panel.bottom)
+                    y = above;
+            }
+        } else {
+            x += (anchor.width / scale - width) * .5f;
+            y += 52;
+        }
+    }
     return {std::clamp(x, 6.f, std::max(6.f, (room ? room + 12.f : screen.x) - width - 6)),
             std::clamp(y, 6.f, std::max(6.f, screen.y - height - 6))};
 }
@@ -1423,13 +1442,19 @@ bool testDraftPosition() {
     anchor.y = 420;
     anchor.width = 480;
     anchor.dialog = true;
+    anchor.panel = {580, 280, 1100, 500};
     for (float scale : {1.f, 1.5f, 2.f}) {
         for (float height : {32.f, 78.f}) {
             ImVec2 screen{1600 / scale, 900 / scale};
             float width = 400 / scale;
             auto at = draftPosition(anchor, scale, screen, width, height, 0);
             if (std::abs(at.x + width / 2 - 840 / scale) > .01f ||
-                std::abs(at.y - 420 / scale) > .01f)
+                std::abs(at.y - (500 / scale + 8)) > .01f)
+                return false;
+            auto low = anchor;
+            low.panel = {580, 610, 1100, 890};
+            auto flipped = draftPosition(low, scale, screen, width, height, 0);
+            if (flipped.y < 6 || flipped.y + height > 610 / scale - 7)
                 return false;
         }
     }
