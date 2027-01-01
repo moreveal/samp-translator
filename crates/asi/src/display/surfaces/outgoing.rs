@@ -402,7 +402,7 @@ fn command_budget_tracks_prefix_and_retries_once_for_the_same_revision() {
         assert_eq!((budget.bytes, budget.page, budget.compact), (125, 65001, compact));
         assert_eq!(job.items, ["Hello"]);
         let text = if compact { "Привет".to_owned() } else { "я".repeat(63) };
-        let report = BatchResult { commands: vec![], id: job.id, replies: vec![Reply { status: 2, text, ..Default::default() }] };
+        let report = BatchResult { fields: None, commands: vec![], id: job.id, replies: vec![Reply { status: 2, text, ..Default::default() }] };
         replies.send(serde_json::to_string(&report).unwrap()).unwrap();
         advance();
     }

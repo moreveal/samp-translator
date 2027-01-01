@@ -226,7 +226,7 @@ mod tests {
             let replies_for_batch = values.iter().map(|text| Reply {
                 status: if text.is_empty() { 12 } else { 2 }, text: text.to_string(), ..Default::default()
             }).collect();
-            replies.send(serde_json::to_string(&BatchResult { commands: vec![], id, replies: replies_for_batch }).unwrap()).unwrap();
+            replies.send(serde_json::to_string(&BatchResult { fields: None, commands: vec![], id, replies: replies_for_batch }).unwrap()).unwrap();
         };
         send(first.id, &["Карточка", "Закрыть", "Описание", "Человек в тёмной одежде.",
                          "0:Состояние: \x1f1:Норма", ""]);

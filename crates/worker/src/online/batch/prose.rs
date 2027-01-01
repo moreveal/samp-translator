@@ -43,7 +43,9 @@ impl<'a> Prose<'a> {
             }
             offset = end;
         }
-        (!fields.is_empty()).then_some(Self { runs, fields })
+        // A list containing only commands still has a source document.
+        // It contributes context, but no editable fields.
+        Some(Self { runs, fields })
     }
 
     pub fn strings(&self) -> Vec<&str> {
@@ -96,19 +98,20 @@ impl<'a> Plan<'a> {
         plan
     }
 
-    pub fn original(&self, id: usize) -> Option<String> {
-        let (original, ids, prose) = &self.rows[self.owners[id]];
-        (prose.is_some() && ids.start == id)
-            .then(|| original.trim_start_matches('\x1e').replace('\x1f', ""))
+    pub fn has_commands(&self) -> bool {
+        self.rows.iter().any(|(_, _, prose)| prose.is_some())
     }
 
-    pub fn is_part(&self, id: usize) -> bool {
-        self.rows[self.owners[id]].2.is_some()
+    pub fn originals(&self) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
+        self.rows.iter().filter_map(|(original, ids, prose)| {
+            prose.as_ref()?;
+            Some((ids.clone(), original.trim_start_matches('\x1e').replace('\x1f', "")))
+        })
     }
 
     pub fn finish(&self, index: usize, answers: &[Option<String>]) -> Option<String> {
         let (input, ids, prose) = &self.rows[index];
-        let parts = &answers[ids.clone()];
+        let parts = if ids.is_empty() { &[] } else { answers.get(ids.clone())? };
         match prose {
             Some(p) => p.compose(parts)?.checked(input),
             None => parts[0].clone(),

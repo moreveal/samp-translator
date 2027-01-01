@@ -270,6 +270,7 @@ impl Queue {
             }
         }
         let batch = Batch {
+            retry: attempt == Attempt::Retry,
             categories: dictionary.as_ref().map(Claim::categories).unwrap_or_default(),
             dictionary: dictionary.as_ref().map(|c| c.names.clone()).unwrap_or_default(),
             command: self.command.filter(|_| attempt == Attempt::Draft && self.surface == 64),
@@ -630,8 +631,8 @@ impl Service {
                     let reason = match report.status {
                         9 => "rate_limit",
                         11 => "server_error",
-                        12 if command_row => "invalid_command_row",
                         12 if rejected => "local_validation",
+                        12 if command_row => "invalid_command_row",
                         12 => "invalid_response",
                         13 => "connection",
                         _ => "other",
@@ -656,6 +657,13 @@ impl Service {
             }
             let queue = self.llm.as_mut().unwrap();
             retry_rows += grouped_retry.len();
+            if !failures.is_empty() && let Some(stats) = batch.fields {
+                let format = if stats.keyed { "keyed" } else { "pairs" };
+                queue.record(batch.id, format_args!(
+                    "response format={format} fields={} parsed={} missing={} invalid={} duplicate={}",
+                    stats.expected, stats.parsed, stats.missing, stats.invalid, stats.duplicate
+                ));
+            }
             queue.record(batch.id, format_args!(
                 "done ok={accepted} retry_rows={retry_rows} elapsed_ms={} streamed={}", job.started.elapsed().as_millis(), job.published.len()
             ));
@@ -715,6 +723,7 @@ mod tests {
             })
             .collect();
         serde_json::to_string(&BatchResult {
+            fields: None,
             commands: vec![],
             id: batch.id,
             replies,
@@ -1030,6 +1039,7 @@ mod tests {
         assert_eq!(chat.cache["title"], "text");
         let retry = next();
         assert_eq!(retry.items, ["a /go", "b /end"]);
+        assert!(!first.retry && retry.retry);
         assert!(retry.dictionary.is_empty());
         replies.send(result(&retry, "Пропущено", 2)).unwrap();
         assert!(chat.poll());

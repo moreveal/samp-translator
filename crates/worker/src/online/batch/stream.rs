@@ -11,9 +11,20 @@ struct Rows {
     translations_key: bool,
     in_rows: bool,
     start: Option<usize>,
+    colon: Option<usize>,
 }
 
 impl Rows {
+    fn finish(&mut self, data: &[u8]) -> Option<Row> {
+        let start = self.start.take()?;
+        if self.stack == b"{[" {
+            return serde_json::from_slice(&data[start..]).ok();
+        }
+        let colon = self.colon.take()?;
+        let key: String = serde_json::from_slice(&data[start..colon]).ok()?;
+        Row::keyed(&key, serde_json::from_slice(&data[colon + 1..]).ok()?)
+    }
+
     fn scan(&mut self, data: &[u8], from: usize, mut emit: impl FnMut(Row)) -> Result<(), u32> {
         for i in from..data.len() {
             let byte = data[i];
@@ -25,6 +36,10 @@ impl Rows {
                 } else if byte == b'"' {
                     if self.stack == b"{" {
                         self.translations_key = &data[start..i] == b"translations";
+                    } else if self.in_rows && self.stack == b"{{" && self.colon.is_some()
+                        && let Some(row) = self.finish(&data[..=i])
+                    {
+                        emit(row);
                     }
                     self.quote = None;
                 }
@@ -32,12 +47,19 @@ impl Rows {
             }
             match byte {
                 b'"' => self.quote = Some(i + 1),
+                b':' if self.in_rows && self.stack == b"{{" => self.colon = Some(i),
+                b',' if self.in_rows && self.stack == b"{{" => {
+                    self.start = Some(i + 1);
+                    self.colon = None;
+                }
                 b'{' | b'[' => {
                     if self.stack.len() >= 64 { return Err(12); }
                     if self.stack == b"{" {
-                        self.in_rows = self.translations_key && byte == b'[';
+                        self.in_rows = self.translations_key;
                         self.translations_key = false;
-                    } else if self.in_rows && self.stack.len() == 2 {
+                        self.start = (self.in_rows && byte == b'{').then_some(i + 1);
+                        self.colon = None;
+                    } else if self.in_rows && self.stack == b"{[" {
                         self.start = Some(i);
                     }
                     self.stack.push(byte);
@@ -46,8 +68,7 @@ impl Rows {
                     let open = if byte == b'}' { b'{' } else { b'[' };
                     if self.stack.pop() != Some(open) { return Err(12); }
                     if self.in_rows && self.stack.len() == 2
-                        && let Some(start) = self.start.take()
-                        && let Ok(row) = serde_json::from_slice(&data[start..=i])
+                        && let Some(row) = self.finish(&data[..=i])
                     {
                         emit(row);
                     }

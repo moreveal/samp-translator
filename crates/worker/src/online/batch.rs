@@ -1,7 +1,7 @@
 use super::*;
 mod prose;
 pub(super) mod stream;
-use prose::{Plan, Prose};
+use prose::Plan;
 
 pub(super) fn content(v: &Value) -> Option<&str> {
     let choice = &v["choices"][0];
@@ -17,38 +17,50 @@ pub(super) fn content(v: &Value) -> Option<&str> {
     message["content"].as_str()
 }
 
-pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[String]) {
+pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[String], keyed: bool) {
     let (from, to) = pair.split_once('-').unwrap();
     let styled = items.iter().any(|s| s.starts_with('\x1e'));
-    let format = if styled {
-        "Each translation is an array of {source, text} runs in target order. Translate each item as a whole. For each translated span, source is the zero-based index of the corresponding input run. Keep spaces in text. For plain input use one run with source 0."
+    let output = if keyed {
+        "Return JSON with translations first, an object with exactly the same keys as target. Translate each string to a string, even short fragments. Never merge keys."
     } else {
-        "Each translation is a string."
+        "Read fields sharing field.document as one interface. Return JSON with translations first, an array of [id,translation] pairs in input order. Return each integer id exactly once."
+    };
+    let format = match (keyed, styled) {
+        (true, false) => "",
+        (false, false) => " Each translation is a string.",
+        (true, true) => " Only for inputs with runs, return an array of {source, text} spans in target order. Translate the whole line. Use the zero-based source run index for each span. Keep spaces.",
+        (false, true) => " Each translation is an array of {source, text} runs in target order. Translate each item as a whole. For each translated span, source is the zero-based index of the corresponding input run. Keep spaces in text. For plain input use one run with source 0.",
     };
     let prompt = translation_prompt(from, to);
     body["messages"][0]["content"] = json!(format!(
-        "{prompt}\nTranslate only text or runs. Use original as context for all parts of the same row. Never copy commands from original into the translation. Translate headings even if they are uppercase or in brackets. Read fields sharing field.document as one interface. Return JSON with translations first, an array of [id,translation] pairs in input order. {format} Return each integer id exactly once."
+        "{prompt}\nOriginals are read-only context. Never insert commands from context into a field. Translate headings even in capitals or brackets. {output}{format}"
     ));
-    if p.format == 0 {
-        let translation = if styled {
-            json!({"type":"array","items":{"type":"object","additionalProperties":false,
-                "required":["source","text"],"properties":{"source":{"type":"integer"},"text":{"type":"string"}}}})
-        } else {
-            json!({"type":"string"})
-        };
-        let types = [json!({"type":"integer"}), translation];
-        // Strict providers support anyOf more widely than positional tuple schemas.
+    if p.format != 0 { return; }
+    let runs = json!({"type":"array","items":{"type":"object","additionalProperties":false,
+        "required":["source","text"],"properties":{"source":{"type":"integer"},"text":{"type":"string"}}}});
+    let plain = json!({"type":"string"});
+    let translations = if keyed {
+        // Require every editable field, without forcing a styled sibling's
+        // run format on the plain strings around commands.
+        let mut properties = serde_json::Map::new();
+        let mut keys = Vec::with_capacity(items.len());
+        for (i, input) in items.iter().enumerate() {
+            let ty = if input.starts_with('\x1e') { &runs } else { &plain };
+            properties.insert(i.to_string(), ty.clone());
+            keys.push(i.to_string());
+        }
+        json!({"type":"object","additionalProperties":false,"required":keys,"properties":properties})
+    } else {
+        let types = [json!({"type":"integer"}), if styled { runs } else { plain }];
         // The decoder enforces the order and types of both elements.
-        body["response_format"]["json_schema"] = json!({
-            "name":"game_translations","strict":true,
-            "schema":{"type":"object","additionalProperties":false,"required":["translations"],
-                "properties":{"translations":{"type":"array","items":{
-                    "type":"array","minItems":2,"maxItems":2,
-                    "items":{"anyOf":types}
-                }}}
-            }
-        });
-    }
+        json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,
+            "items":{"anyOf":types}}})
+    };
+    body["response_format"]["json_schema"] = json!({
+        "name":"game_translations","strict":true,
+        "schema":{"type":"object","additionalProperties":false,"required":["translations"],
+            "properties":{"translations":translations}}
+    });
 }
 
 pub(super) fn configure_dictionary(
@@ -63,7 +75,7 @@ pub(super) fn configure_dictionary(
         format!("{}\nFinish all translations FIRST. Then add a vocabulary object with category and commands.", prompt.as_str().unwrap_or_default())
     };
     *prompt = json!(format!("{prefix}
-Read the whole list including original fields, even if its title appears mid-batch. Name the shared topic in \"category\" across related subheadings. Avoid generic labels like 'actions'. In \"commands\", map each exact context.dictionary key to a 1–4 word action without arguments. Write both category and actions in {to}. Use [other category,action] only for unrelated topics.
+Read the whole list including context.originals, even if its title appears mid-batch. Name the shared topic in \"category\" across related subheadings. Avoid generic labels like 'actions'. In \"commands\", map each exact context.dictionary key to a 1–4 word action without arguments. Write both category and actions in {to}. Use [other category,action] only for unrelated topics.
 Reuse a matching name from context.categories exactly. Only create a new category when none fits. Capitalize the first letter of each new category.
 Check each candidate in context. Return \"\" for unknown, invalid, mistyped or unclear commands. Never guess from a plausible name. In an error message skip the rejected command, but consider suggested alternatives.
 Optional forms are already expanded in the keys. Describe each separately. Adjacent parenthesized alternatives share a suffix and never combine."));
@@ -104,7 +116,39 @@ struct Entries {
     _category: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "commands")]
     _commands: Option<serde::de::IgnoredAny>,
+    #[serde(deserialize_with = "read_rows")]
     translations: Vec<Row>,
+}
+
+// Decode entries before building a map. Duplicate keys must invalidate just
+// their own field, even when both values would be valid independently.
+fn read_rows<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Row>, D::Error> {
+    use serde::de::{MapAccess, SeqAccess, Visitor, value::SeqAccessDeserializer};
+    struct Rows;
+    impl<'de> Visitor<'de> for Rows {
+        type Value = Vec<Row>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("translation pairs or a keyed object")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(seq))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut rows = Vec::new();
+            while let Some((key, value)) = map.next_entry::<String, FieldValue>()? {
+                if let Some(row) = Row::keyed(&key, value) { rows.push(row); }
+            }
+            Ok(rows)
+        }
+    }
+    d.deserialize_any(Rows)
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FieldValue {
+    Valid(Translation),
+    Invalid(serde::de::IgnoredAny),
 }
 
 #[derive(Deserialize)]
@@ -169,6 +213,15 @@ impl Translation {
 }
 
 impl Row {
+    fn keyed(key: &str, value: FieldValue) -> Option<Self> {
+        let id = key.parse::<usize>().ok()?;
+        if id.to_string() != key { return None; }
+        Some(match value {
+            FieldValue::Valid(text) => Row::Pair(id, text),
+            FieldValue::Invalid(_) => Row::Invalid { id },
+        })
+    }
+
     fn parts(self) -> Option<(usize, Option<Translation>)> {
         match self {
             Row::Pair(id, text) => Some((id, Some(text))),
@@ -181,17 +234,27 @@ impl Row {
 }
 
 pub(super) fn parse(text: &str, items: &[String]) -> Option<Vec<Option<String>>> {
+    decode_rows(text, items, &mut FieldStats::default())
+}
+
+fn decode_rows(text: &str, items: &[String], stats: &mut FieldStats) -> Option<Vec<Option<String>>> {
     let entries: Entries = serde_json::from_str(text).ok()?;
+    stats.parsed = true;
+    stats.missing = items.len();
     let mut result = vec![None; items.len()];
     let mut seen = vec![false; items.len()];
     for row in entries.translations {
         let Some((id, text)) = row.parts() else { continue };
         if let Some(slot) = result.get_mut(id) {
             // A duplicate invalidates only that ID, even if a later copy looks valid.
-            *slot = text
-                .filter(|_| !seen[id])
-                .and_then(|s| s.checked(&items[id]));
-            seen[id] = true;
+            if std::mem::replace(&mut seen[id], true) {
+                stats.duplicate += 1;
+                *slot = None;
+            } else {
+                stats.missing -= 1;
+                *slot = text.and_then(|s| s.checked(&items[id]));
+                stats.invalid += usize::from(slot.is_none());
+            }
         }
     }
     result.iter().any(Option::is_some).then_some(result)
@@ -238,7 +301,7 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
 pub(super) fn translate_with(
     client: &Client, route: &Route, batch: Batch, publish: &dyn Fn(ReadyRow),
 ) -> BatchResult {
-    let Batch { dictionary, categories, id, items, fields, surface, context, command } = batch;
+    let Batch { retry, dictionary, categories, id, items, fields, surface, context, command } = batch;
     let p = &route.profile;
     let pair = &route.pair;
     let mode = match (!dictionary.is_empty() && (2..=10).contains(&p.id), surface) {
@@ -249,16 +312,33 @@ pub(super) fn translate_with(
         _ => DictionaryMode::Off,
     };
     let llm = (2..=10).contains(&p.id);
-    let single = mode == DictionaryMode::Off && items.len() == 1 && !items[0].starts_with('\x1e')
-        && (!llm || Prose::new(&items[0]).is_none());
     if llm && items.iter().map(String::len).sum::<usize>() > LLM_INPUT_BYTES {
         return BatchResult {
+            fields: None,
             commands: vec![],
             id,
             replies: items.iter().map(|_| Reply { status: 12, ..Reply::default() }).collect(),
         };
     }
     let plan = Plan::new(&items, llm && mode != DictionaryMode::Standalone);
+    let single = mode == DictionaryMode::Off && items.len() == 1 && !items[0].starts_with('\x1e')
+        && !plan.has_commands();
+    let mode = if plan.inputs.is_empty() && mode == DictionaryMode::Combined {
+        DictionaryMode::Standalone
+    } else { mode };
+    // Keep dynamic schemas small. A retry uses compact pairs so a provider
+    // that struggled with the keyed response gets a different contract.
+    let keyed = plan.has_commands() && !retry && fields.iter().all(Option::is_none)
+        && plan.inputs.len() + dictionary.len() <= 80;
+    let stats = || FieldStats { keyed, expected: plan.inputs.len(), ..Default::default() };
+    let decoded = std::cell::Cell::new(None);
+    let validate = |content: &str| {
+        let mut counts = stats();
+        let answers = decode_rows(content, &plan.inputs, &mut counts);
+        let valid = answers.is_some();
+        decoded.set(Some((answers, counts)));
+        valid
+    };
     let completed = std::cell::RefCell::new(vec![None; plan.inputs.len()]);
     let remaining: Vec<_> = (0..items.len()).map(|_| std::cell::Cell::new(0usize)).collect();
     for &owner in &plan.owners {
@@ -276,9 +356,11 @@ pub(super) fn translate_with(
     let budget = command.filter(|c| surface == 64 && c.compact);
     let prompt = Prompt {
         input: None,
+        keyed,
+        validate_batch: Some(&validate),
         dictionary: mode,
         requested: if mode == DictionaryMode::Off { &[] } else { &dictionary },
-        progress: if llm && matches!(surface, 1 | 2) { Some(&on_field) } else { None },
+        progress: if llm && !plan.inputs.is_empty() && matches!(surface, 1 | 2) { Some(&on_field) } else { None },
         outgoing: matches!(surface, 64 | 128),
         budget: budget.map(|c| c.bytes),
     };
@@ -298,6 +380,11 @@ pub(super) fn translate_with(
         };
         let field = single.then(|| fields.first()).flatten();
         let mut metadata = json!({"surface":source, "references":context, "field":field});
+        if plan.has_commands() {
+            metadata["originals"] = plan.originals()
+                .map(|(ids, text)| json!({"keys":ids.collect::<Vec<_>>(), "text":text}))
+                .collect();
+        }
         if mode != DictionaryMode::Off {
             metadata["dictionary"] = json!(&dictionary);
             metadata["categories"] = json!(&categories);
@@ -317,6 +404,7 @@ pub(super) fn translate_with(
     if single {
         let input = llm.then(|| envelope(json!(items[0])));
         return BatchResult {
+            fields: None,
             commands: vec![],
             id,
             replies: vec![client.complete(p, pair, &items[0], false, &[], Prompt { input: input.as_deref(), ..prompt })],
@@ -324,6 +412,14 @@ pub(super) fn translate_with(
     }
     let input = if array_field(p.id).is_some() {
         String::new()
+    } else if keyed {
+        envelope(plan.inputs.iter().enumerate().map(|(id, text)| {
+            let value = match text.strip_prefix('\x1e') {
+                Some(runs) => json!({"runs":runs.split('\x1f').collect::<Vec<_>>()}),
+                None => json!(text),
+            };
+            (id.to_string(), value)
+        }).collect())
     } else {
         let entries = plan.inputs
             .iter()
@@ -335,19 +431,23 @@ pub(super) fn translate_with(
                     json!({"id":i,"text":text})
                 };
                 item["field"] = json!(fields.get(plan.owners[i]));
-                if plan.is_part(i) {
-                    item["row"] = json!(plan.owners[i]);
-                    item["original"] = json!(plan.original(i));
-                }
                 item
             })
             .collect::<Vec<_>>();
         envelope(Value::Array(entries))
     };
-    let report = client.complete(p, pair, &input, false, &plan.inputs, prompt);
+    let report = if !plan.inputs.is_empty() {
+        client.complete(p, pair, &input, false, &plan.inputs, prompt)
+    } else if mode == DictionaryMode::Standalone {
+        client.complete(p, pair, &input, false, &items, prompt)
+    } else {
+        Reply { status: 2, ..Default::default() }
+    };
+    let (answers, counts) = decoded.take().unwrap_or_else(|| (None, stats()));
+    let fields = (llm && mode != DictionaryMode::Standalone).then_some(counts);
     let mut replies = Vec::with_capacity(items.len());
     let mut tokens = report.tokens;
-    if mode == DictionaryMode::Standalone && report.status == 2 {
+    if surface == 512 && mode == DictionaryMode::Standalone && report.status == 2 {
         // This private queue never publishes a translation to a game surface.
         for key in &items {
             replies.push(Reply { status: 2, text: key.clone(), ms: report.ms,
@@ -357,12 +457,13 @@ pub(super) fn translate_with(
         // Retain complete validated rows on an interrupted transport. A normal
         // final parse still invalidates duplicate IDs and malformed responses.
         let answers = match report.status {
+            2 if llm => answers,
             2 => parse(&report.text, &plan.inputs),
             13 => Some(completed.into_inner()),
             _ => None,
         };
         for i in 0..items.len() {
-            let row = answers.as_ref().and_then(|a| plan.finish(i, a));
+            let row = plan.finish(i, answers.as_deref().unwrap_or_default());
             replies.push(Reply {
                 status: if row.is_some() { 2 } else if report.status == 2 { 12 } else { report.status },
                 text: row.unwrap_or_default(),
@@ -378,7 +479,7 @@ pub(super) fn translate_with(
     {
         let book = v.get("vocabulary").unwrap_or(&v);
         let Some(entries) = book["commands"].as_object() else {
-            return BatchResult { id, replies, commands };
+            return BatchResult { id, replies, commands, fields };
         };
         let topic = book["category"].as_str();
         for name in dictionary {
@@ -394,7 +495,7 @@ pub(super) fn translate_with(
             commands.push([name, category.to_owned(), action.to_owned()]);
         }
     }
-    BatchResult { id, replies, commands }
+    BatchResult { id, replies, commands, fields }
 }
 
 #[cfg(not(test))]

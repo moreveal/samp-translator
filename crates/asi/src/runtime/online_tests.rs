@@ -167,6 +167,94 @@ fn llm_accepts_complete_command_lists_and_checks_run_structure() {
     assert!(!validate_llm("Description", &"а".repeat(4097)));
 }
 
+const LOGIN_HELP: [&str; 2] = [
+    "Usa {FFFF00}/soynuevo{FFFFFF} para leer las preguntas frecuentes o {FFFF00}/duda{FFFFFF} para contactar un ayudante.",
+    "Has recuperado tu racha de {5DB145}4 horas de conexión{ffffff} con éxito. Usa {FFFF00}/racha{ffffff} para mirar las recompensas.",
+];
+
+#[test]
+fn login_help_keeps_commands_out_of_local_translation() {
+    use crate::pipeline::{Alignment, Answer, Engine};
+    struct Local;
+    impl Engine for Local {
+        fn alignment(&self) -> Alignment { Alignment::ColorsAndIntegers }
+        fn query(&mut self, text: &str, _: bool) -> Answer<'_> {
+            assert!(!text.contains('/'));
+            if text.starts_with('\x1e') { return Answer::Failed; }
+            Answer::Final("Текст")
+        }
+    }
+    for source in LOGIN_HELP {
+        let doc = Document::new(source.as_bytes(), Page::Utf8, &[]).unwrap();
+        let out = render(&doc, &mut Local, 1, false).tagged(0xffffff).unwrap();
+        assert!(out.contains("Текст"));
+        let translated = Document::new(out.as_bytes(), Page::Utf8, &[]).unwrap();
+        let commands = |doc: &Document| {
+            let mut color = None;
+            let mut values = Vec::new();
+            for (kind, text) in doc.spans() {
+                match kind {
+                    samp_text::Kind::Color(c) => color = Some(c),
+                    samp_text::Kind::Command => values.push((color, text.to_owned())),
+                    _ => {}
+                }
+            }
+            values
+        };
+        assert_eq!(commands(&doc), commands(&translated), "{out}");
+    }
+}
+
+#[test]
+#[ignore = "requires the embedded worker"]
+fn login_help_translates_a_mixed_colored_chat_batch_in_one_request() {
+    use serde_json::json;
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
+        .join(format!("online-login-{}", std::process::id()));
+    let (profile, listener) = local_profile();
+    let task = std::thread::spawn(move || {
+        let input = respond_input(&listener, 200, json!({"translations":{
+            "0":[{"source":0,"text":"Добро пожаловать, "},{"source":1,"text":"Sam Lee"}],
+            "1":"Введи", "2":"чтобы прочитать ответы на частые вопросы, или",
+            "3":"чтобы связаться с помощником.",
+            "4":"Ты восстановил серию из", "5":"4 часов в игре", "6":"без перерыва. Введи",
+            "7":"чтобы посмотреть награды.", "8":"У тебя нет дома."
+        }}));
+        assert_eq!(input["target"], json!({
+            "0":{"runs":["Bienvenido/a, ","Sam Lee"]},
+            "1":"Usa","2":"para leer las preguntas frecuentes o","3":"para contactar un ayudante.",
+            "4":"Has recuperado tu racha de","5":"4 horas de conexión","6":"con éxito. Usa",
+            "7":"para mirar las recompensas.","8":"No tienes casa."
+        }));
+        assert_eq!(input["context"]["originals"][0]["keys"], json!([1,2,3]));
+        assert_eq!(input["context"]["originals"][1]["keys"], json!([4,5,6,7]));
+        assert!(input["context"].get("dictionary").is_none());
+    });
+    let route = Route { profile, pair: "es-ru".into(), fallback: None, probe: false, catalog: false, cpu: false };
+    let mut s = Service::network(root, "es-ru", route).unwrap();
+    s.remote = Some(10);
+    s.selected = 1;
+    let docs = ["Bienvenido/a, {8477B7}Sam Lee", LOGIN_HELP[0], LOGIN_HELP[1], "No tienes casa."]
+        .map(|s| Document::new(&Page::Cp1252.encode_display(s, 512).unwrap(), Page::Cp1252, &[]).unwrap());
+    let start = Instant::now();
+    let tick = |s: &mut Service| {
+        assert!(s.poll() && start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    while !s.ready { tick(&mut s); }
+    for doc in &docs { assert!(matches!(render(doc, &mut s, 1, false), Output::Pending)); }
+    while s.busy() { tick(&mut s); }
+    task.join().unwrap();
+    let output = docs.map(|doc| render(&doc, &mut s, 1, false).tagged(0xffffff).unwrap());
+    assert_eq!(output, [
+        "Добро пожаловать, {8477B7}Sam Lee",
+        "Введи {FFFF00}/soynuevo{FFFFFF} чтобы прочитать ответы на частые вопросы, или {FFFF00}/duda{FFFFFF} чтобы связаться с помощником.",
+        "Ты восстановил серию из {5DB145}4 часов в игре{FFFFFF} без перерыва. Введи {FFFF00}/racha{FFFFFF} чтобы посмотреть награды.",
+        "У тебя нет дома."
+    ]);
+}
+
 #[test]
 #[ignore = "requires the embedded worker"]
 fn streamed_chat_is_visible_before_the_dictionary_and_reassembles_colored_commands() {
@@ -180,12 +268,9 @@ fn streamed_chat_is_visible_before_the_dictionary_and_reassembles_colored_comman
         let (mut socket, body) = accept_request(&listener);
         assert_eq!(body["stream"], true);
         let input: serde_json::Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-        let targets = input["target"].as_array().unwrap();
-        assert_eq!(targets.len(), 4);
-        assert_eq!(targets[1]["text"], "[VEHÍCULO]:");
-        assert_eq!(targets[1]["original"], "[VEHÍCULO]: /llaves  /(open)(close)door");
-        assert_eq!(targets[2]["text"], "[AERONAVES]:");
-        assert_eq!(targets[3]["text"], "(piloto con 2 puntos)");
+        assert_eq!(input["target"], json!({"0":"Ayuda de transporte","1":"[VEHÍCULO]:",
+            "2":"[AERONAVES]:","3":"(piloto con 2 puntos)"}));
+        assert_eq!(input["context"]["originals"][0]["text"], "[VEHÍCULO]: /llaves  /(open)(close)door");
         let names = input["context"]["dictionary"].as_array().unwrap();
         assert_eq!(names.len(), 5);
         assert_eq!(input["context"]["categories"], json!(["Деньги", "Работа", "Связь", "Транспорт"]));
@@ -196,11 +281,11 @@ fn streamed_chat_is_visible_before_the_dictionary_and_reassembles_colored_comman
             write!(socket, "data: {frame}\r\n\r\n").unwrap();
             socket.flush().unwrap();
         };
-        delta(r#"{"translations":[[1,"[Тран"#);
-        delta(r#"спорт]:"],[2,"[Авиация]:"]"#);
+        delta(r#"{"translations":{"1":"[Тран"#);
+        delta(r#"спорт]:","2":"[Авиация]:""#);
         // Never send the other fields until the first row is actually rendered.
         wait.recv_timeout(Duration::from_secs(8)).unwrap();
-        delta(r#",[3,"(пилот с 2 очками)"],[0,"Помощь по транспорту"]]"#);
+        delta(r#","3":"(пилот с 2 очками)","0":"Помощь по транспорту"}"#);
         wait.recv_timeout(Duration::from_secs(8)).unwrap();
         delta(&format!(",\"vocabulary\":{{\"category\":\"транспорт\",\"commands\":{actions}}}}}"));
         write!(socket, "data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n").unwrap();
@@ -316,8 +401,8 @@ fn llm_receives_whole_numbered_lines_without_repeating_the_target() {
     assert_eq!(first, json!({"context":{"surface":"incoming chat","references":[{"text":"Tickets cost $50"}]},
         "target":input}));
     assert_eq!(retry, first);
-    assert_eq!(next["target"][0]["original"], "[007] 14:30 Price $500 /llenar /motor");
-    assert_eq!(next["target"][0]["text"], "[007] 14:30 Price $500");
+    assert_eq!(next["context"]["originals"][0]["text"], "[007] 14:30 Price $500 /llenar /motor");
+    assert_eq!(next["target"]["0"], "[007] 14:30 Price $500");
     update_chat_history(&[], Page::Utf8);
     PATH_CONTEXT.with_borrow_mut(|path| *path = None);
 }

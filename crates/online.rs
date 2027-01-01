@@ -202,6 +202,8 @@ pub struct CommandBudget {
 
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
+    #[serde(default)]
+    pub retry: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -220,10 +222,22 @@ pub struct Batch {
 
 #[derive(Serialize, Deserialize)]
 pub struct BatchResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<FieldStats>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<[String; 3]>,
     pub id: u64,
     pub replies: Vec<Reply>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct FieldStats {
+    pub keyed: bool,
+    pub expected: usize,
+    pub missing: usize,
+    pub invalid: usize,
+    pub duplicate: usize,
+    pub parsed: bool,
 }
 
 // An incoming row can be displayed before the final batch report. The job
