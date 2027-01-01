@@ -31,6 +31,11 @@ struct Book {
 }
 
 impl Book {
+    fn categories(&self) -> Vec<String> {
+        self.rows.values().map(|[name, _]| name)
+            .collect::<BTreeSet<_>>().into_iter().cloned().collect()
+    }
+
     fn known(&self, name: &str) -> bool {
         self.hidden.contains(name) || self.rows.contains_key(name) && !self.inherited.contains(name)
     }
@@ -92,6 +97,15 @@ pub(crate) struct Claim {
 }
 
 impl Claim {
+    pub fn categories(&self) -> Vec<String> {
+        let st = STATE.lock().unwrap();
+        if self.epoch == st.epoch && st.book.enabled {
+            st.book.categories()
+        } else {
+            vec![]
+        }
+    }
+
     pub fn pending(&self) -> Option<Self> {
         let st = STATE.lock().unwrap();
         if self.epoch != st.epoch || !st.book.enabled {
@@ -114,6 +128,19 @@ impl Claim {
 fn clean(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
 }
+
+// Only automatically created category titles follow this display convention.
+// Manual names, descriptions, acronyms and the rest of the title keep their case.
+fn new_category_title(name: &str) -> String {
+    let mut title = name.trim().to_owned();
+    if let Some((i, first)) = title.char_indices().find(|(_, c)| c.is_alphabetic())
+        && first.is_lowercase()
+    {
+        title.replace_range(i..i + first.len_utf8(), &first.to_uppercase().to_string());
+    }
+    title
+}
+
 fn command(s: &str) -> bool {
     clean(s, 64)
         && Document::new(s.as_bytes(), Page::Utf8, &[])
@@ -251,6 +278,12 @@ impl State {
         let mut book = self.book.clone();
         let mut answered = BTreeSet::new();
         let mut refined = false;
+        // Resolve an unambiguous case-insensitive match to the player's spelling.
+        // Distinct manually named categories must never merge.
+        let mut categories = BTreeMap::new();
+        for name in book.categories() {
+            categories.entry(name.to_lowercase()).and_modify(|v| *v = None).or_insert(Some(name));
+        }
         for [name, category, description] in entries {
             if book.rows.len() + book.hidden.len() >= 2048 {
                 claim.names.clear();
@@ -269,6 +302,9 @@ impl State {
                     book.rows.get_mut(&name).unwrap()[1] = description;
                     refined = true;
                 } else {
+                    let category = categories.entry(category.trim().to_lowercase())
+                        .or_insert_with(|| Some(new_category_title(&category))).clone().unwrap_or(category);
+                    if !clean(&category, 96) { continue; }
                     book.rows.entry(name).or_insert([category, description]);
                 }
             }
@@ -645,6 +681,14 @@ pub(crate) fn preview(root: &Path, check: i32, render: impl FnOnce() -> i32) -> 
 mod tests {
     use super::*;
     #[test]
+    fn new_category_titles_capitalize_only_the_first_letter() {
+        assert_eq!(new_category_title("транспорт и RP"), "Транспорт и RP");
+        assert_eq!(new_category_title("  3D labels "), "3D labels");
+        assert_eq!(new_category_title("équipe VIP"), "Équipe VIP");
+        assert_eq!(new_category_title("«дії»"), "«Дії»");
+        assert_eq!(new_category_title("交通工具"), "交通工具");
+    }
+    #[test]
     fn repeated_command_claims_expire_after_an_unanswered_request() {
         let mut state = State::default();
         state.book.enabled = true;
@@ -701,7 +745,7 @@ mod tests {
         let token = "/(encender)(apagar)neon";
         book.rows.insert(token.into(), ["Vehicles", "Toggle"].map(str::to_owned));
         book.rows.insert("/encenderneon".into(), ["Vehicles", "My edit"].map(str::to_owned));
-        book.rows.insert("/duda".into(), ["Help", "Ask"].map(str::to_owned));
+        book.rows.insert("/duda".into(), ["help", "Ask"].map(str::to_owned));
         book.icons.insert("Vehicles".into(), 2);
         book.hidden.insert("/(x)door".into());
         preferences::save(&path, &serde_json::to_string(&book).unwrap()).unwrap();
@@ -710,26 +754,30 @@ mod tests {
         assert_eq!(state.book.rows.len(), 3);
         assert_eq!(state.book.rows["/apagarneon"][1], "Toggle");
         assert_eq!(state.book.hidden, BTreeSet::from(["/door", "/xdoor"].map(str::to_owned)));
-        assert!(!state.rename_category("Vehicles", "Help", 4));
+        assert!(!state.rename_category("Vehicles", "help", 4));
         assert!(!state.rename_category("Vehicles", " ", 4));
         assert!(!state.rename_category("Unknown", "New", 4));
         assert!(state.rename_category("Vehicles", "Транспорт", 4));
         let mut state = State::open(Some(path.clone()), 1, 2);
         assert_eq!(state.book.icons, BTreeMap::from([("Транспорт".into(), 4)]));
-        let keys = [format!("Help: {token} /wrong /duda /ayuda")];
+        assert_eq!(state.book.categories(), ["help", "Транспорт"]);
+        let keys = [format!("Help: {token} /wrong /duda /ayuda /job")];
         let mut claim = state.claim(&keys, Instant::now()).unwrap();
-        assert_eq!(claim.names, ["/apagarneon", "/ayuda", "/wrong"]);
+        assert_eq!(claim.names, ["/apagarneon", "/ayuda", "/job", "/wrong"]);
         state.add(&mut claim, vec![
             ["/encenderneon", "Cars", "On"].map(str::to_owned),
             ["/apagarneon", "Cars", "Turn neon off"].map(str::to_owned),
             ["/wrong", "", ""].map(str::to_owned),
             ["/ayuda", "Help", "Help"].map(str::to_owned),
+            ["/job", "работа", "Найти работу"].map(str::to_owned),
         ]);
         assert!(claim.names.is_empty());
         let saved = State::open(Some(path), 1, 3);
         assert_eq!(saved.book.rows["/encenderneon"], ["Транспорт", "My edit"]);
         assert_eq!(saved.book.rows["/apagarneon"], ["Транспорт", "Turn neon off"]);
-        assert_eq!(saved.book.rows["/duda"], ["Help", "Ask"]);
+        assert_eq!(saved.book.rows["/duda"], ["help", "Ask"]);
+        assert_eq!(saved.book.rows["/ayuda"], ["help", "Help"]);
+        assert_eq!(saved.book.rows["/job"], ["Работа", "Найти работу"]);
         assert!(!saved.book.rows.contains_key("/wrong"));
         assert!(saved.book.inherited.is_empty());
     }

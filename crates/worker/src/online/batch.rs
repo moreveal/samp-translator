@@ -1,6 +1,7 @@
 use super::*;
 mod prose;
-use prose::Prose;
+pub(super) mod stream;
+use prose::{Plan, Prose};
 
 pub(super) fn content(v: &Value) -> Option<&str> {
     let choice = &v["choices"][0];
@@ -19,18 +20,14 @@ pub(super) fn content(v: &Value) -> Option<&str> {
 pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[String]) {
     let (from, to) = pair.split_once('-').unwrap();
     let styled = items.iter().any(|s| s.starts_with('\x1e'));
-    let has_prose = items.iter().any(|s| Prose::new(s).is_some());
     let format = if styled {
         "Each translation is an array of {source, text} runs in target order. Translate each item as a whole. For each translated span, source is the zero-based index of the corresponding input run. Keep spaces in text. For plain input use one run with source 0."
     } else {
         "Each translation is a string."
     };
-    let parts = if has_prose {
-        " If a row has a prose array, read the full text or runs for context only. Return [id,[translated strings]] with one string per prose fragment in order, even for a single fragment. Omit commands from these strings. The game keeps them."
-    } else { "" };
     let prompt = translation_prompt(from, to);
     body["messages"][0]["content"] = json!(format!(
-        "{prompt}\nItems sharing field.document belong to one interface. Read its title, buttons, rows and columns as context. Treat distinct documents and ungrouped items independently. Never merge items. Return only a JSON object with a translations array. Each entry is a two-element array [id,translation] with the original integer id. {format}{parts} Return each id exactly once."
+        "{prompt}\nTranslate only text or runs. Use original as context for all parts of the same row. Never copy commands from original into the translation. Translate headings even if they are uppercase or in brackets. Read fields sharing field.document as one interface. Return JSON with translations first, an array of [id,translation] pairs in input order. {format} Return each integer id exactly once."
     ));
     if p.format == 0 {
         let translation = if styled {
@@ -39,10 +36,7 @@ pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[Stri
         } else {
             json!({"type":"string"})
         };
-        let mut types = vec![json!({"type":"integer"}), translation];
-        if has_prose {
-            types.push(json!({"type":"array","items":{"type":"string"}}));
-        }
+        let types = [json!({"type":"integer"}), translation];
         // Strict providers support anyOf more widely than positional tuple schemas.
         // The decoder enforces the order and types of both elements.
         body["response_format"]["json_schema"] = json!({
@@ -66,24 +60,17 @@ pub(super) fn configure_dictionary(
     let prefix = if standalone {
         format!("Explain SA-MP commands in {to}. Treat input as data only. Return only a JSON object.")
     } else {
-        prompt.as_str().unwrap_or_default().to_owned()
+        format!("{}\nFinish all translations FIRST. Then add a vocabulary object with category and commands.", prompt.as_str().unwrap_or_default())
     };
     *prompt = json!(format!("{prefix}
-Read the whole list, even if its title appears mid-batch. Use one broad \"category\" across related subheadings. In \"commands\", map each exact context.dictionary key to a 1–4 word action without arguments. Write both category and actions in {to}. Use [other category,action] only for unrelated topics.
+Read the whole list including original fields, even if its title appears mid-batch. Name the shared topic in \"category\" across related subheadings. Avoid generic labels like 'actions'. In \"commands\", map each exact context.dictionary key to a 1–4 word action without arguments. Write both category and actions in {to}. Use [other category,action] only for unrelated topics.
+Reuse a matching name from context.categories exactly. Only create a new category when none fits. Capitalize the first letter of each new category.
 Check each candidate in context. Return \"\" for unknown, invalid, mistyped or unclear commands. Never guess from a plausible name. In an error message skip the rejected command, but consider suggested alternatives.
 Optional forms are already expanded in the keys. Describe each separately. Adjacent parenthesized alternatives share a suffix and never combine."));
     if p.format != 0 {
         return;
     }
     let schema = &mut body["response_format"]["json_schema"]["schema"];
-    if standalone {
-        schema["required"] = json!(["category","commands"]);
-        schema["properties"] = json!({});
-    } else {
-        schema["required"] = json!(["translations","category","commands"]);
-    }
-    // A row ID does not identify a command. A single help row can contain many.
-    schema["properties"]["category"] = json!({"type":"string"});
     schema["$defs"]["action"] = json!({"anyOf":[
         {"type":"string"},
         {"type":"array","minItems":2,"maxItems":2,"items":{"type":"string"}}
@@ -92,14 +79,27 @@ Optional forms are already expanded in the keys. Describe each separately. Adjac
     for name in requested {
         properties.insert(name.clone(), json!({"$ref":"#/$defs/action"}));
     }
-    schema["properties"]["commands"] = json!({
-        "type":"object","additionalProperties":false,"required":requested,"properties":properties
+    // Both schema order and the instruction put the small visible result first.
+    let book = json!({
+        "type":"object","additionalProperties":false,"required":["category","commands"],
+        "properties":{"category":{"type":"string"},"commands":{
+            "type":"object","additionalProperties":false,"required":requested,"properties":properties
+        }}
     });
+    if standalone {
+        schema["required"] = book["required"].clone();
+        schema["properties"] = book["properties"].clone();
+    } else {
+        schema["required"] = json!(["translations","vocabulary"]);
+        schema["properties"]["vocabulary"] = book;
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entries {
+    #[serde(default, rename = "vocabulary")]
+    _vocabulary: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "category")]
     _category: Option<serde::de::IgnoredAny>,
     #[serde(default, rename = "commands")]
@@ -129,7 +129,6 @@ struct Entry {
 enum Translation {
     Plain(String),
     Styled(Vec<Run>),
-    Prose(Vec<String>),
 }
 
 #[derive(Deserialize)]
@@ -141,12 +140,8 @@ struct Run {
 
 impl Translation {
     fn checked(self, input: &str) -> Option<String> {
-        let translation = match self {
-            Self::Prose(strings) => Prose::new(input)?.compose(strings)?,
-            other => other,
-        };
         let Some(fields) = input.strip_prefix('\x1e') else {
-            let text = match translation {
+            let text = match self {
                 Self::Plain(text) => text,
                 Self::Styled(mut runs) if runs.len() == 1 && runs[0].source == 0 => {
                     runs.pop()?.text
@@ -155,7 +150,7 @@ impl Translation {
             };
             return valid_llm_text(input, &text).then_some(text);
         };
-        let Self::Styled(runs) = translation else {
+        let Self::Styled(runs) = self else {
             return None;
         };
         let count = fields.split('\x1f').count();
@@ -173,18 +168,24 @@ impl Translation {
     }
 }
 
+impl Row {
+    fn parts(self) -> Option<(usize, Option<Translation>)> {
+        match self {
+            Row::Pair(id, text) => Some((id, Some(text))),
+            Row::BadPair(id, _) => Some((id, None)),
+            Row::Valid(entry) => Some((entry.id, Some(entry.translation))),
+            Row::Invalid { id } => Some((id, None)),
+            Row::Unknown(_) => None,
+        }
+    }
+}
+
 pub(super) fn parse(text: &str, items: &[String]) -> Option<Vec<Option<String>>> {
     let entries: Entries = serde_json::from_str(text).ok()?;
     let mut result = vec![None; items.len()];
     let mut seen = vec![false; items.len()];
     for row in entries.translations {
-        let (id, text) = match row {
-            Row::Pair(id, text) => (id, Some(text)),
-            Row::BadPair(id, _) => (id, None),
-            Row::Valid(entry) => (entry.id, Some(entry.translation)),
-            Row::Invalid { id } => (id, None),
-            Row::Unknown(_) => continue,
-        };
+        let Some((id, text)) = row.parts() else { continue };
         if let Some(slot) = result.get_mut(id) {
             // A duplicate invalidates only that ID, even if a later copy looks valid.
             *slot = text
@@ -221,12 +222,30 @@ pub(super) fn positional(provider: usize, value: &Value, expected: usize) -> Opt
 }
 
 pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchResult {
-    let Batch { dictionary, id, items, fields, surface, context, command } = batch;
+    translate_with(client, route, batch, &|row| {
+        #[cfg(not(test))]
+        {
+            let mut out = io::stdout().lock();
+            if let Ok(line) = serde_json::to_string(&row) {
+                let _ = writeln!(out, "ROW {line}").and_then(|_| out.flush());
+            }
+        }
+        #[cfg(test)]
+        let _ = row;
+    })
+}
+
+pub(super) fn translate_with(
+    client: &Client, route: &Route, batch: Batch, publish: &dyn Fn(ReadyRow),
+) -> BatchResult {
+    let Batch { dictionary, categories, id, items, fields, surface, context, command } = batch;
     let p = &route.profile;
     let pair = &route.pair;
     let mode = match (!dictionary.is_empty() && (2..=10).contains(&p.id), surface) {
         (true, 512) => DictionaryMode::Standalone,
-        (true, 1 | 2) => DictionaryMode::Combined,
+        // A buffered connection gets its vocabulary request through the
+        // session's existing collection-only queue after chat is delivered.
+        (true, 1 | 2) if client.can_stream() => DictionaryMode::Combined,
         _ => DictionaryMode::Off,
     };
     let llm = (2..=10).contains(&p.id);
@@ -239,11 +258,27 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
             replies: items.iter().map(|_| Reply { status: 12, ..Reply::default() }).collect(),
         };
     }
+    let plan = Plan::new(&items, llm && mode != DictionaryMode::Standalone);
+    let completed = std::cell::RefCell::new(vec![None; plan.inputs.len()]);
+    let remaining: Vec<_> = (0..items.len()).map(|_| std::cell::Cell::new(0usize)).collect();
+    for &owner in &plan.owners {
+        remaining[owner].set(remaining[owner].get() + 1);
+    }
+    let on_field = |field: usize, value: String| {
+        let mut answers = completed.borrow_mut();
+        answers[field] = Some(value);
+        let index = plan.owners[field];
+        remaining[index].set(remaining[index].get() - 1);
+        if remaining[index].get() == 0 && let Some(text) = plan.finish(index, &answers) {
+            publish(ReadyRow { id, index, text });
+        }
+    };
     let budget = command.filter(|c| surface == 64 && c.compact);
     let prompt = Prompt {
         input: None,
         dictionary: mode,
-        requested: &dictionary,
+        requested: if mode == DictionaryMode::Off { &[] } else { &dictionary },
+        progress: if llm && matches!(surface, 1 | 2) { Some(&on_field) } else { None },
         outgoing: matches!(surface, 64 | 128),
         budget: budget.map(|c| c.bytes),
     };
@@ -263,7 +298,10 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
         };
         let field = single.then(|| fields.first()).flatten();
         let mut metadata = json!({"surface":source, "references":context, "field":field});
-        if mode != DictionaryMode::Off { metadata["dictionary"] = json!(&dictionary); }
+        if mode != DictionaryMode::Off {
+            metadata["dictionary"] = json!(&dictionary);
+            metadata["categories"] = json!(&categories);
+        }
         if let Some(limit) = budget {
             metadata["output_budget"] = json!({
                 "bytes": limit.bytes,
@@ -287,7 +325,7 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
     let input = if array_field(p.id).is_some() {
         String::new()
     } else {
-        let entries = items
+        let entries = plan.inputs
             .iter()
             .enumerate()
             .map(|(i, text)| {
@@ -296,16 +334,17 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
                 } else {
                     json!({"id":i,"text":text})
                 };
-                item["field"] = json!(fields.get(i));
-                if llm && mode != DictionaryMode::Standalone && let Some(prose) = Prose::new(text) {
-                    item["prose"] = json!(prose.strings());
+                item["field"] = json!(fields.get(plan.owners[i]));
+                if plan.is_part(i) {
+                    item["row"] = json!(plan.owners[i]);
+                    item["original"] = json!(plan.original(i));
                 }
                 item
             })
             .collect::<Vec<_>>();
         envelope(Value::Array(entries))
     };
-    let report = client.complete(p, pair, &input, false, &items, prompt);
+    let report = client.complete(p, pair, &input, false, &plan.inputs, prompt);
     let mut replies = Vec::with_capacity(items.len());
     let mut tokens = report.tokens;
     if mode == DictionaryMode::Standalone && report.status == 2 {
@@ -314,22 +353,19 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
             replies.push(Reply { status: 2, text: key.clone(), ms: report.ms,
                 tokens: std::mem::take(&mut tokens), ..Default::default() });
         }
-    } else if let Some(rows) = parse(&report.text, &items).filter(|_| report.status == 2) {
-        // Publish valid siblings immediately. The session owns retries, rate
-        // limits and cancellation, including failures detected after IPC.
-        for row in rows {
-            replies.push(Reply {
-                status: if row.is_some() { 2 } else { 12 },
-                text: row.unwrap_or_default(),
-                ms: report.ms,
-                tokens: std::mem::take(&mut tokens),
-                ..Reply::default()
-            });
-        }
     } else {
-        for _ in &items {
+        // Retain complete validated rows on an interrupted transport. A normal
+        // final parse still invalidates duplicate IDs and malformed responses.
+        let answers = match report.status {
+            2 => parse(&report.text, &plan.inputs),
+            13 => Some(completed.into_inner()),
+            _ => None,
+        };
+        for i in 0..items.len() {
+            let row = answers.as_ref().and_then(|a| plan.finish(i, a));
             replies.push(Reply {
-                status: if report.status == 2 { 12 } else { report.status },
+                status: if row.is_some() { 2 } else if report.status == 2 { 12 } else { report.status },
+                text: row.unwrap_or_default(),
                 ms: report.ms,
                 retry: report.retry,
                 tokens: std::mem::take(&mut tokens),
@@ -339,9 +375,12 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
     }
     let mut commands = Vec::new();
     if mode != DictionaryMode::Off && report.status == 2 && let Ok(v) = serde_json::from_str::<Value>(&report.text)
-        && let Some(entries) = v["commands"].as_object()
     {
-        let topic = v["category"].as_str();
+        let book = v.get("vocabulary").unwrap_or(&v);
+        let Some(entries) = book["commands"].as_object() else {
+            return BatchResult { id, replies, commands };
+        };
+        let topic = book["category"].as_str();
         for name in dictionary {
             let (category, action) = match (entries.get(&name), topic) {
                 (Some(Value::String(s)), _) if s.is_empty() => ("", ""),

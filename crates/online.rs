@@ -203,6 +203,8 @@ pub struct CommandBudget {
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dictionary: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandBudget>,
@@ -222,4 +224,13 @@ pub struct BatchResult {
     pub commands: Vec<[String; 3]>,
     pub id: u64,
     pub replies: Vec<Reply>,
+}
+
+// An incoming row can be displayed before the final batch report. The job
+// remains live for accounting, dictionary updates and any unanswered IDs.
+#[derive(Serialize, Deserialize)]
+pub struct ReadyRow {
+    pub id: u64,
+    pub index: usize,
+    pub text: String,
 }

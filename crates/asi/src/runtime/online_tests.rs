@@ -43,8 +43,8 @@ fn respond(listener: &std::net::TcpListener, code: u16, content: serde_json::Val
     let target = &data["target"];
     target.as_str().map(str::to_owned).unwrap_or_else(|| target.to_string())
 }
-fn respond_input(listener: &std::net::TcpListener, code: u16, content: serde_json::Value) -> serde_json::Value {
-    let (mut socket, _) = listener.accept().unwrap();
+fn accept_request(listener: &std::net::TcpListener) -> (std::net::TcpStream, serde_json::Value) {
+    let (socket, _) = listener.accept().unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -64,6 +64,10 @@ fn respond_input(listener: &std::net::TcpListener, code: u16, content: serde_jso
     let mut bytes = vec![0; n];
     input.read_exact(&mut bytes).unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    (socket, body)
+}
+fn respond_input(listener: &std::net::TcpListener, code: u16, content: serde_json::Value) -> serde_json::Value {
+    let (mut socket, body) = accept_request(listener);
     let data=serde_json::json!({"choices":[{"finish_reason":"stop","message":{"content":content.to_string()}}]}).to_string();
     write!(socket,"HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
     let raw = body["messages"][1]["content"].as_str().unwrap();
@@ -165,6 +169,80 @@ fn llm_accepts_complete_command_lists_and_checks_run_structure() {
 
 #[test]
 #[ignore = "requires the embedded worker"]
+fn streamed_chat_is_visible_before_the_dictionary_and_reassembles_colored_commands() {
+    use serde_json::json;
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
+        .join(format!("online-stream-{}", std::process::id()));
+    let (profile, listener) = local_profile();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let task = std::thread::spawn(move || {
+        let (mut socket, body) = accept_request(&listener);
+        assert_eq!(body["stream"], true);
+        let input: serde_json::Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let targets = input["target"].as_array().unwrap();
+        assert_eq!(targets.len(), 4);
+        assert_eq!(targets[1]["text"], "[VEHÍCULO]:");
+        assert_eq!(targets[1]["original"], "[VEHÍCULO]: /llaves  /(open)(close)door");
+        assert_eq!(targets[2]["text"], "[AERONAVES]:");
+        assert_eq!(targets[3]["text"], "(piloto con 2 puntos)");
+        let names = input["context"]["dictionary"].as_array().unwrap();
+        assert_eq!(names.len(), 5);
+        assert_eq!(input["context"]["categories"], json!(["Деньги", "Работа", "Связь", "Транспорт"]));
+        let actions: serde_json::Value = names.iter().map(|name| (name.as_str().unwrap().to_owned(),json!("Действие"))).collect();
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n").unwrap();
+        let mut delta = |text: &str| {
+            let frame = json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":null}]});
+            write!(socket, "data: {frame}\r\n\r\n").unwrap();
+            socket.flush().unwrap();
+        };
+        delta(r#"{"translations":[[1,"[Тран"#);
+        delta(r#"спорт]:"],[2,"[Авиация]:"]"#);
+        // Never send the other fields until the first row is actually rendered.
+        wait.recv_timeout(Duration::from_secs(8)).unwrap();
+        delta(r#",[3,"(пилот с 2 очками)"],[0,"Помощь по транспорту"]]"#);
+        wait.recv_timeout(Duration::from_secs(8)).unwrap();
+        delta(&format!(",\"vocabulary\":{{\"category\":\"транспорт\",\"commands\":{actions}}}}}"));
+        write!(socket, "data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n").unwrap();
+    });
+    crate::dictionary::preview(&root, 70, || {
+        let route = Route { profile, pair: "es-ru".into(), fallback: None, probe: false, catalog: false, cpu: false };
+        let mut s = Service::network(root.clone(), "es-ru", route).unwrap();
+        s.remote = Some(10);
+        s.selected = 1;
+        let docs = ["Ayuda de transporte", "[VEHÍCULO]:{b2ffcd} /llaves  /(open)(close)door",
+            "[AERONAVES]:{fdbcbc} /radaraereo (piloto con 2 puntos) /togtraficoaereo"]
+            .map(|s| Document::new(s.as_bytes(), Page::Utf8, &[]).unwrap());
+        let start = Instant::now();
+        let tick = |s: &mut Service| {
+            assert!(s.poll() && start.elapsed() < Duration::from_secs(15));
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        while !s.ready { tick(&mut s); }
+        for doc in &docs { assert!(matches!(render(doc, &mut s, 1, false), Output::Pending)); }
+        let next = |s: &mut Service, doc: &Document| loop {
+            tick(s);
+            if let Some(text) = render(doc, s, 1, false).tagged(0xffffff) { break text; }
+        };
+        assert_eq!(next(&mut s, &docs[1]), "[Транспорт]:{B2FFCD} /llaves  /(open)(close)door");
+        assert!(s.busy());
+        assert!(matches!(render(&docs[2], &mut s, 1, false), Output::Pending));
+        release.send(()).unwrap();
+        assert_eq!(next(&mut s, &docs[2]), "[Авиация]:{FDBCBC} /radaraereo (пилот с 2 очками) /togtraficoaereo");
+        assert_eq!(next(&mut s, &docs[0]), "Помощь по транспорту");
+        assert!(s.busy() && !root.join("fixture-commands.json").exists());
+        release.send(()).unwrap();
+        while s.busy() { tick(&mut s); }
+        let book: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("fixture-commands.json")).unwrap()).unwrap();
+        assert_eq!(book["rows"]["/opendoor"][0], "Транспорт");
+        assert_eq!(book["rows"]["/closedoor"][0], "Транспорт");
+        1
+    });
+    task.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires the embedded worker"]
 fn llm_collects_incoming_chat_across_frames_in_one_http_request() {
     use serde_json::json;
     let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
@@ -218,7 +296,7 @@ fn llm_receives_whole_numbered_lines_without_repeating_the_target() {
     let task = std::thread::spawn(move || {
         let first = respond_input(&listener, 200, json!({"translation":"{FF0000}Мне нужно 2 билета"}));
         let retry = respond_input(&listener, 200, json!({"translation":"Мне нужно 2 билета"}));
-        let next = respond_input(&listener, 200, json!({"translations":[[0,["[007] 14:30 Цена $500"]]]}));
+        let next = respond_input(&listener, 200, json!({"translations":[[0,"[007] 14:30 Цена $500"]]}));
         (first, retry, next)
     });
     let route = Route { profile, pair: "en-ru".into(), fallback: None, probe: false, catalog: false, cpu: false };
@@ -238,8 +316,8 @@ fn llm_receives_whole_numbered_lines_without_repeating_the_target() {
     assert_eq!(first, json!({"context":{"surface":"incoming chat","references":[{"text":"Tickets cost $50"}]},
         "target":input}));
     assert_eq!(retry, first);
-    assert_eq!(next["target"][0]["text"], "[007] 14:30 Price $500 /llenar /motor");
-    assert_eq!(next["target"][0]["prose"], json!(["[007] 14:30 Price $500"]));
+    assert_eq!(next["target"][0]["original"], "[007] 14:30 Price $500 /llenar /motor");
+    assert_eq!(next["target"][0]["text"], "[007] 14:30 Price $500");
     update_chat_history(&[], Page::Utf8);
     PATH_CONTEXT.with_borrow_mut(|path| *path = None);
 }

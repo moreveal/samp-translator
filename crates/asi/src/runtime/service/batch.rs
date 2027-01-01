@@ -1,6 +1,6 @@
 //! Bounded online work per connection. Only the session thread touches the queue.
 use super::*;
-use crate::contract::{Batch, BatchResult, PARALLEL, Reference, Route};
+use crate::contract::{Batch, BatchResult, PARALLEL, ReadyRow, Reference, Route};
 use crate::dictionary::Claim;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
@@ -50,6 +50,7 @@ struct Sent {
     attempt: Attempt,
     started: Instant,
     obsolete: bool,
+    published: std::collections::BTreeSet<usize>,
 }
 
 struct RetryBatch {
@@ -269,6 +270,7 @@ impl Queue {
             }
         }
         let batch = Batch {
+            categories: dictionary.as_ref().map(Claim::categories).unwrap_or_default(),
             dictionary: dictionary.as_ref().map(|c| c.names.clone()).unwrap_or_default(),
             command: self.command.filter(|_| attempt == Attempt::Draft && self.surface == 64),
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -320,6 +322,7 @@ impl Queue {
                 attempt,
                 started: Instant::now(),
                 obsolete: false,
+                published: Default::default(),
             },
         );
         true
@@ -339,6 +342,12 @@ impl Queue {
         self.arrivals.push_back(now);
     }
 
+    fn retry_translation(&mut self, keys: Vec<String>, parent: u64, dictionary: Option<Claim>) {
+        // Vocabulary alone must never be ahead of a visible translation.
+        let index = self.retries.partition_point(|r| !r.dictionary_only);
+        self.retries.insert(index, RetryBatch { parent, keys, dictionary, dictionary_only: false });
+    }
+
     fn flush(&mut self, tx: &SyncSender<(String, bool, bool)>) {
         if self.blocked() {
             return;
@@ -347,6 +356,7 @@ impl Queue {
         // independent retries. Reuse the same connection budget as first attempts.
         if !self.waiting.front().is_some_and(|v| v.1)
             && let Some(retry) = self.retries.front()
+            && (!retry.dictionary_only || self.waiting.is_empty())
             && (self.waiting.is_empty() || !self.sent.values().any(|s| s.attempt == Attempt::Retry))
             && self.send(retry.keys.clone(), tx, Attempt::Retry)
         {
@@ -497,6 +507,37 @@ impl Service {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    fn store_row(&mut self, key: String, text: String) {
+        for old in self.cache.insert(key, text) {
+            self.evict(&old);
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn publish_row(&mut self, row: ReadyRow) -> bool {
+        let queue = self.llm.as_ref().unwrap();
+        let Some(job) = queue.sent.get(&row.id) else { return false };
+        if job.obsolete || job.published.contains(&row.index) { return true; }
+        if !queue.is_llm() || !matches!(queue.surface, 1 | 2)
+            || job.dictionary_only || job.attempt == Attempt::Draft
+        {
+            return false;
+        }
+        let Some(key) = job.keys.get(row.index).cloned() else { return false };
+        if !self.accept(&key, &row.text) { return true; }
+        let queue = self.llm.as_mut().unwrap();
+        let job = queue.sent.get_mut(&row.id).unwrap();
+        job.published.insert(row.index);
+        let n = job.published.len();
+        let total = job.keys.len();
+        let ms = job.started.elapsed().as_millis();
+        if n == 1 || n == total {
+            queue.record(row.id, format_args!("stream ready={n}/{total} elapsed_ms={ms}"));
+        }
+        self.store_row(key, row.text);
+        true
+    }
+
     pub(super) fn poll_llm(&mut self) -> bool {
         loop {
             let line = match self.rx.try_recv() {
@@ -504,6 +545,11 @@ impl Service {
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => return false,
             };
+            if let Some(data) = line.strip_prefix("ROW ") {
+                let Ok(row) = serde_json::from_str::<ReadyRow>(data) else { return false };
+                if !self.publish_row(row) { return false; }
+                continue;
+            }
             let Ok(batch) = serde_json::from_str::<BatchResult>(&line) else {
                 return false;
             };
@@ -556,8 +602,9 @@ impl Service {
             let mut accepted = 0;
             let mut retry_rows = 0;
             let mut failures = std::collections::BTreeMap::new();
-            for (key, mut report) in job.keys.into_iter().zip(batch.replies) {
+            for (index, (key, mut report)) in job.keys.into_iter().zip(batch.replies).enumerate() {
                 let text = std::mem::take(&mut report.text);
+                let published = job.published.contains(&index);
                 let rejected = report.status == 2 && !self.accept(&key, &text);
                 if rejected {
                     report.status = 12;
@@ -567,11 +614,15 @@ impl Service {
                 }
                 if report.status == 2 {
                     accepted += 1;
-                    for old in self.cache.insert(key, text) {
-                        self.evict(&old);
+                    if !published || self.cache.get(&key) != Some(&text) {
+                        self.store_row(key, text);
                     }
-                    self.revision = self.revision.wrapping_add(1);
                 } else {
+                    if published {
+                        // A later duplicate ID or refusal invalidates the early row.
+                        self.evict(&key);
+                        self.revision = self.revision.wrapping_add(1);
+                    }
                     let queue = self.llm.as_mut().unwrap();
                     queue.pause(report.status, report.retry);
                     let command_row = report.status == 12 && queue.is_llm() && key.contains('/')
@@ -593,9 +644,7 @@ impl Service {
                         // Retry malformed, missing or rejected translations in isolation.
                         (Attempt::Incoming, 12) => {
                             retry_rows += 1;
-                            queue.retries.push_back(RetryBatch {
-                                parent: batch.id, keys: vec![key], dictionary: None, dictionary_only: false,
-                            });
+                            queue.retry_translation(vec![key], batch.id, None);
                         }
                         // Do not multiply request volume after a provider outage or 429.
                         (Attempt::Incoming, 9 | 11 | 13) => grouped_retry.push(key),
@@ -608,15 +657,13 @@ impl Service {
             let queue = self.llm.as_mut().unwrap();
             retry_rows += grouped_retry.len();
             queue.record(batch.id, format_args!(
-                "done ok={accepted} retry_rows={retry_rows} elapsed_ms={}", job.started.elapsed().as_millis()
+                "done ok={accepted} retry_rows={retry_rows} elapsed_ms={} streamed={}", job.started.elapsed().as_millis(), job.published.len()
             ));
             for ((reason, status), rows) in failures {
                 queue.record(batch.id, format_args!("failure reason={reason} status={status} rows={rows}"));
             }
             if !grouped_retry.is_empty() {
-                queue.retries.push_back(RetryBatch {
-                    parent: batch.id, keys: grouped_retry, dictionary: retry_dictionary, dictionary_only: false,
-                });
+                queue.retry_translation(grouped_retry, batch.id, retry_dictionary);
             }
         }
         let queue = self.llm.as_mut().unwrap();
@@ -781,6 +828,7 @@ mod tests {
                     assert_eq!(first.items, rows);
                 }
                 assert_eq!(first.dictionary, names);
+                assert_eq!(first.categories, ["Деньги", "Работа", "Связь", "Транспорт"]);
                 assert!(crate::dictionary::request(&rows, None).is_none());
                 let answer = |batch: &Batch, names: &[String]| {
                     let mut out: BatchResult = serde_json::from_str(&result(batch,"Translated",2)).unwrap();
@@ -799,6 +847,8 @@ mod tests {
                 assert!(rows.iter().all(|row| retry.items.contains(row) ||
                     retry.context.iter().any(|r| r.text == *row)));
                 assert_eq!(retry.dictionary, names[8..]);
+                assert!(retry.categories.contains(&"Transport".to_owned()));
+                assert_eq!(retry.categories.len(), 5);
                 let before = chat.revision;
                 answer(&retry, &names[8..]);
                 assert!(chat.poll());
@@ -931,6 +981,33 @@ mod tests {
         assert!(draft.poll());
         assert!(live.try_recv().is_err());
         assert!(draft.failed.contains("rate limited"));
+    }
+
+    #[test]
+    fn streamed_rows_are_validated_once_and_ignore_late_frames_after_reset() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let (mut chat, requests, replies) = super::super::tests::ready_service(false);
+        chat.llm = Queue::new(&route());
+        chat.remote = Some(10);
+        chat.selected = 1;
+        for i in 0..8 { chat.request(&format!("row{i}")); }
+        chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+        assert!(chat.poll());
+        let job: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+        let publish = |index, text: &str| {
+            let row = ReadyRow { id: job.id, index, text: text.into() };
+            replies.send(format!("ROW {}", serde_json::to_string(&row).unwrap())).unwrap();
+        };
+        publish(0, "Injected /command");
+        publish(1, "First");
+        publish(1, "Second");
+        assert!(chat.poll() && chat.busy());
+        assert!(!chat.cache.contains_key("row0"));
+        assert_eq!(chat.cache["row1"], "First");
+        chat.reset_decoder();
+        publish(2, "Stale");
+        replies.send(result(&job, "Stale", 2)).unwrap();
+        assert!(chat.poll() && !chat.busy() && chat.cache.is_empty());
     }
 
     #[test]

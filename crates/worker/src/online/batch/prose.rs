@@ -50,15 +50,16 @@ impl<'a> Prose<'a> {
         self.fields.iter().map(|(i, r)| &self.runs[*i][r.clone()]).collect()
     }
 
-    pub fn compose(self, strings: Vec<String>) -> Option<Translation> {
+    pub fn compose(&self, strings: &[Option<String>]) -> Option<Translation> {
         if strings.len() != self.fields.len() { return None; }
-        let mut fields = self.fields.into_iter().zip(strings).peekable();
+        let mut fields = self.fields.iter().zip(strings).peekable();
         let mut output = Vec::with_capacity(self.runs.len());
-        for (source, run) in self.runs.into_iter().enumerate() {
+        for (source, run) in self.runs.iter().enumerate() {
             let mut text = String::new();
             let mut cursor = 0;
             while let Some(((_, range), value)) = fields.next_if(|((i, _), _)| *i == source) {
-                if !valid_llm_text(&run[range.clone()], &value) { return None; }
+                let value = value.as_deref()?;
+                if !valid_llm_text(&run[range.clone()], value) { return None; }
                 text.push_str(&run[cursor..range.start]);
                 text.push_str(value.trim());
                 cursor = range.end;
@@ -67,5 +68,50 @@ impl<'a> Prose<'a> {
             output.push(Run { source, text });
         }
         Some(Translation::Styled(output))
+    }
+}
+
+/// One ordinary translation ID per editable field. The model never has to
+/// switch output formats between a heading and a colored command list.
+pub(super) struct Plan<'a> {
+    pub inputs: Vec<String>,
+    pub owners: Vec<usize>,
+    rows: Vec<(&'a str, Range<usize>, Option<Prose<'a>>)>,
+}
+
+impl<'a> Plan<'a> {
+    pub fn new(items: &'a [String], split: bool) -> Self {
+        let mut plan = Self { inputs: vec![], owners: vec![], rows: vec![] };
+        for (i, input) in items.iter().enumerate() {
+            let start = plan.inputs.len();
+            let prose = if split { Prose::new(input) } else { None };
+            if let Some(fields) = &prose {
+                plan.inputs.extend(fields.strings().into_iter().map(str::to_owned));
+            } else {
+                plan.inputs.push(input.clone());
+            }
+            plan.owners.resize(plan.inputs.len(), i);
+            plan.rows.push((input, start..plan.inputs.len(), prose));
+        }
+        plan
+    }
+
+    pub fn original(&self, id: usize) -> Option<String> {
+        let (original, ids, prose) = &self.rows[self.owners[id]];
+        (prose.is_some() && ids.start == id)
+            .then(|| original.trim_start_matches('\x1e').replace('\x1f', ""))
+    }
+
+    pub fn is_part(&self, id: usize) -> bool {
+        self.rows[self.owners[id]].2.is_some()
+    }
+
+    pub fn finish(&self, index: usize, answers: &[Option<String>]) -> Option<String> {
+        let (input, ids, prose) = &self.rows[index];
+        let parts = &answers[ids.clone()];
+        match prose {
+            Some(p) => p.compose(parts)?.checked(input),
+            None => parts[0].clone(),
+        }
     }
 }

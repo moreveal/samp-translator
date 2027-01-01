@@ -35,6 +35,14 @@ If a running GPU process fails, the manager releases both directions, uses CPU f
 3. The service admits work when capacity is available. The next available result updates the service revision. The session sees that change and rebuilds the chat view from the cached answer.
 4. The chat frame publishes temporary buffers to C++. The C++ consumer copies them during the call. The native renderer still checks that a prepared row belongs to the current draw.
 
+### Online delivery
+
+For incoming chat and dialogs, the worker requests server-sent events from Chat Completions. The [event reader](../crates/worker/src/online/batch/stream.rs) locates closed translation entries across deltas and passes each through the normal JSON decoder. Rows containing commands retain the complete original as context. Each editable field uses an ordinary translation ID. The [document plan](../crates/worker/src/online/batch/prose.rs) requires every field of a row before composing that row with its original commands and styles.
+
+The worker publishes a complete row with its batch ID and source index. The session checks ownership and content before updating the display cache. The final report reconciles duplicate or missing IDs, accounts for usage and releases the request slot. A reset discards late messages. Outgoing drafts always wait for the final reply.
+
+With learning enabled, the model sees the current server's category names only when the request includes new commands. Both the prompt and schema put translations before vocabulary. A connection that declines streaming uses buffered replies and queues dictionary work separately behind visible translations. This fallback costs an extra request. Revisit it if a provider offers independent delivery of structured fields.
+
 ### Server identity on reconnect
 
 The [endpoint resolver](../crates/asi/src/game/client/endpoint.rs) keys saved language and encoding by canonical IP and port. Some clients replace the IP with a hostname on reconnect. A stable snapshot of the connection owner, host and port identifies each connection. Changing any of them invalidates pending work even when the new address resolves to the same profile.
