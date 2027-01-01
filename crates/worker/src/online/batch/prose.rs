@@ -1,16 +1,22 @@
 //! A command row has read-only source runs and editable prose fields. The
 //! model sees both. It never has to reconstruct commands, spacing or colors.
-use super::{Run, Translation, valid_llm_text};
+use super::{PartialRows, Run, Translation, valid_llm_text};
 use samp_text::Document;
 use std::ops::Range;
 
 pub(super) struct Prose<'a> {
     runs: Vec<&'a str>,
-    fields: Vec<(usize, Range<usize>)>,
+    fields: Vec<Fragment<'a>>,
+}
+
+struct Fragment<'a> {
+    run: usize,
+    range: Range<usize>,
+    retained: Option<&'a str>,
 }
 
 impl<'a> Prose<'a> {
-    pub fn new(input: &'a str) -> Option<Self> {
+    fn new(input: &'a str, partial: &'a [Option<String>]) -> Option<Self> {
         if !input.contains('/') {
             return None;
         }
@@ -34,7 +40,7 @@ impl<'a> Prose<'a> {
                     let body = text.trim();
                     if body.chars().any(char::is_alphabetic) {
                         let start = cursor - offset + text.len() - text.trim_start().len();
-                        fields.push((i, start..start + body.len()));
+                        fields.push(Fragment { run: i, range: start..start + body.len(), retained: None });
                     }
                 }
                 if stop == end { break; }
@@ -43,24 +49,34 @@ impl<'a> Prose<'a> {
             }
             offset = end;
         }
+        // Recreate the same document from the immutable source key. Only
+        // validated fragments of this row can fill slots on its one retry.
+        if partial.len() == fields.len() && partial.iter().any(Option::is_none) {
+            for (field, value) in fields.iter_mut().zip(partial) {
+                let source = &runs[field.run][field.range.clone()];
+                field.retained = value.as_deref().filter(|v| valid_llm_text(source, v));
+            }
+        }
         // A list containing only commands still has a source document.
         // It contributes context, but no editable fields.
         Some(Self { runs, fields })
     }
 
-    pub fn strings(&self) -> Vec<&str> {
-        self.fields.iter().map(|(i, r)| &self.runs[*i][r.clone()]).collect()
+    fn pending(&self) -> impl Iterator<Item = &str> {
+        self.fields.iter().filter(|f| f.retained.is_none())
+            .map(|f| &self.runs[f.run][f.range.clone()])
     }
 
     pub fn compose(&self, strings: &[Option<String>]) -> Option<Translation> {
-        if strings.len() != self.fields.len() { return None; }
-        let mut fields = self.fields.iter().zip(strings).peekable();
+        let mut answers = strings.iter();
+        let mut fields = self.fields.iter().peekable();
         let mut output = Vec::with_capacity(self.runs.len());
         for (source, run) in self.runs.iter().enumerate() {
             let mut text = String::new();
             let mut cursor = 0;
-            while let Some(((_, range), value)) = fields.next_if(|((i, _), _)| *i == source) {
-                let value = value.as_deref()?;
+            while let Some(field) = fields.next_if(|f| f.run == source) {
+                let range = &field.range;
+                let value = field.retained.or_else(|| answers.next()?.as_deref())?;
                 if !valid_llm_text(&run[range.clone()], value) { return None; }
                 text.push_str(&run[cursor..range.start]);
                 text.push_str(value.trim());
@@ -69,7 +85,7 @@ impl<'a> Prose<'a> {
             text.push_str(&run[cursor..]);
             output.push(Run { source, text });
         }
-        Some(Translation::Styled(output))
+        answers.next().is_none().then_some(Translation::Styled(output))
     }
 }
 
@@ -82,13 +98,15 @@ pub(super) struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    pub fn new(items: &'a [String], split: bool) -> Self {
+    pub fn new(items: &'a [String], split: bool, retry: &'a PartialRows) -> Self {
         let mut plan = Self { inputs: vec![], owners: vec![], rows: vec![] };
         for (i, input) in items.iter().enumerate() {
             let start = plan.inputs.len();
-            let prose = if split { Prose::new(input) } else { None };
+            let prose = if split {
+                Prose::new(input, retry.get(&i).map(Vec::as_slice).unwrap_or_default())
+            } else { None };
             if let Some(fields) = &prose {
-                plan.inputs.extend(fields.strings().into_iter().map(str::to_owned));
+                plan.inputs.extend(fields.pending().map(str::to_owned));
             } else {
                 plan.inputs.push(input.clone());
             }
@@ -113,8 +131,18 @@ impl<'a> Plan<'a> {
         let (input, ids, prose) = &self.rows[index];
         let parts = if ids.is_empty() { &[] } else { answers.get(ids.clone())? };
         match prose {
-            Some(p) => p.compose(parts)?.checked(input),
+            Some(p) => p.compose(parts)?.checked(input).ok(),
             None => parts[0].clone(),
         }
+    }
+
+    pub fn partial(&self, index: usize, answers: &[Option<String>]) -> Vec<Option<String>> {
+        let (_, ids, prose) = &self.rows[index];
+        if prose.is_some() && let Some(parts) = answers.get(ids.clone())
+            && parts.iter().any(Option::is_some) && parts.iter().any(Option::is_none)
+        {
+            return parts.to_vec();
+        }
+        vec![]
     }
 }

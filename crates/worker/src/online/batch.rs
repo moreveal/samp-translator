@@ -33,7 +33,7 @@ pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[Stri
     };
     let prompt = translation_prompt(from, to);
     body["messages"][0]["content"] = json!(format!(
-        "{prompt}\nOriginals are read-only context. Never insert commands from context into a field. Translate headings even in capitals or brackets. {output}{format}"
+        "{prompt}\nTranslate only the words in each target fragment. Never complete a sentence from context. Never output slash commands in translations. The game supplies them. Translate headings even in capitals or brackets. {output}{format}"
     ));
     if p.format != 0 { return; }
     let runs = json!({"type":"array","items":{"type":"object","additionalProperties":false,
@@ -182,33 +182,52 @@ struct Run {
     text: String,
 }
 
+enum Invalid {
+    WrongType,
+    Empty,
+    Commands,
+    Unsafe,
+}
+
+fn check_visible(input: &str, value: &str) -> Result<(), Invalid> {
+    use samp_text::Document;
+    if valid_llm_text(input, value) { return Ok(()); }
+    if value.trim().is_empty() { return Err(Invalid::Empty); }
+    if Document::commands_in(input).ne(Document::commands_in(value)) {
+        return Err(Invalid::Commands);
+    }
+    Err(Invalid::Unsafe)
+}
+
 impl Translation {
-    fn checked(self, input: &str) -> Option<String> {
+    fn checked(self, input: &str) -> Result<String, Invalid> {
         let Some(fields) = input.strip_prefix('\x1e') else {
             let text = match self {
                 Self::Plain(text) => text,
                 Self::Styled(mut runs) if runs.len() == 1 && runs[0].source == 0 => {
-                    runs.pop()?.text
+                    runs.pop().unwrap().text
                 }
-                _ => return None,
+                _ => return Err(Invalid::WrongType),
             };
-            return valid_llm_text(input, &text).then_some(text);
+            check_visible(input, &text)?;
+            return Ok(text);
         };
         let Self::Styled(runs) = self else {
-            return None;
+            return Err(Invalid::WrongType);
         };
         let count = fields.split('\x1f').count();
         let mut visible = String::new();
         let mut output = Vec::new();
         for run in runs {
-            if run.source >= count || run.text.is_empty() || run.text.chars().any(char::is_control)
-            {
-                return None;
+            if run.text.is_empty() { return Err(Invalid::Empty); }
+            if run.source >= count || run.text.chars().any(char::is_control) {
+                return Err(Invalid::Unsafe);
             }
             visible.push_str(&run.text);
             output.push(format!("{}:{}", run.source, run.text));
         }
-        valid_llm_text(&fields.replace('\x1f', ""), &visible).then(|| output.join("\x1f"))
+        check_visible(&fields.replace('\x1f', ""), &visible)?;
+        Ok(output.join("\x1f"))
     }
 }
 
@@ -252,8 +271,18 @@ fn decode_rows(text: &str, items: &[String], stats: &mut FieldStats) -> Option<V
                 *slot = None;
             } else {
                 stats.missing -= 1;
-                *slot = text.and_then(|s| s.checked(&items[id]));
-                stats.invalid += usize::from(slot.is_none());
+                match text.ok_or(Invalid::WrongType).and_then(|s| s.checked(&items[id])) {
+                    Ok(value) => *slot = Some(value),
+                    Err(reason) => {
+                        stats.invalid += 1;
+                        match reason {
+                            Invalid::Commands => stats.commands += 1,
+                            Invalid::Empty => stats.empty += 1,
+                            Invalid::WrongType => stats.wrong_type += 1,
+                            Invalid::Unsafe => {}
+                        }
+                    }
+                }
             }
         }
     }
@@ -320,15 +349,14 @@ pub(super) fn translate_with(
             replies: items.iter().map(|_| Reply { status: 12, ..Reply::default() }).collect(),
         };
     }
-    let plan = Plan::new(&items, llm && mode != DictionaryMode::Standalone);
+    let plan = Plan::new(&items, llm && mode != DictionaryMode::Standalone, &retry);
     let single = mode == DictionaryMode::Off && items.len() == 1 && !items[0].starts_with('\x1e')
         && !plan.has_commands();
     let mode = if plan.inputs.is_empty() && mode == DictionaryMode::Combined {
         DictionaryMode::Standalone
     } else { mode };
-    // Keep dynamic schemas small. A retry uses compact pairs so a provider
-    // that struggled with the keyed response gets a different contract.
-    let keyed = plan.has_commands() && !retry && fields.iter().all(Option::is_none)
+    let isolated = !retry.is_empty() && plan.has_commands() && mode == DictionaryMode::Off;
+    let keyed = plan.has_commands() && (isolated || fields.iter().all(Option::is_none))
         && plan.inputs.len() + dictionary.len() <= 80;
     let stats = || FieldStats { keyed, expected: plan.inputs.len(), ..Default::default() };
     let decoded = std::cell::Cell::new(None);
@@ -365,6 +393,11 @@ pub(super) fn translate_with(
         budget: budget.map(|c| c.bytes),
     };
     let envelope = |target: Value| {
+        if isolated {
+            // These are just the unresolved text fragments. Neither the
+            // original lines nor chat history can leak commands into them.
+            return encode_input(Value::Null, target);
+        }
         let source = match surface {
             512 => "command dictionary",
             1 => "incoming chat",
@@ -430,7 +463,7 @@ pub(super) fn translate_with(
                 } else {
                     json!({"id":i,"text":text})
                 };
-                item["field"] = json!(fields.get(plan.owners[i]));
+                if !isolated { item["field"] = json!(fields.get(plan.owners[i])); }
                 item
             })
             .collect::<Vec<_>>();
@@ -463,8 +496,13 @@ pub(super) fn translate_with(
             _ => None,
         };
         for i in 0..items.len() {
-            let row = plan.finish(i, answers.as_deref().unwrap_or_default());
+            let values = answers.as_deref().unwrap_or_default();
+            let row = plan.finish(i, values);
+            let partial = if row.is_none() && report.status == 2 && retry.is_empty() && incoming_surface(surface) {
+                plan.partial(i, values)
+            } else { vec![] };
             replies.push(Reply {
+                partial,
                 status: if row.is_some() { 2 } else if report.status == 2 { 12 } else { report.status },
                 text: row.unwrap_or_default(),
                 ms: report.ms,

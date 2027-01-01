@@ -208,19 +208,47 @@ fn login_help_keeps_commands_out_of_local_translation() {
 #[test]
 #[ignore = "requires the embedded worker"]
 fn login_help_translates_a_mixed_colored_chat_batch_in_one_request() {
+    login_help_batch(false);
+}
+
+#[test]
+#[ignore = "requires the embedded worker"]
+fn login_help_retries_only_two_rejected_fields_of_nine() {
+    login_help_batch(true);
+}
+
+fn login_help_batch(reject_fields: bool) {
     use serde_json::json;
     let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
     let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
-        .join(format!("online-login-{}", std::process::id()));
+        .join(format!("online-login-{reject_fields}-{}", std::process::id()));
     let (profile, listener) = local_profile();
     let task = std::thread::spawn(move || {
-        let input = respond_input(&listener, 200, json!({"translations":{
+        let mut response = json!({"translations":{
             "0":[{"source":0,"text":"Добро пожаловать, "},{"source":1,"text":"Sam Lee"}],
             "1":"Введи", "2":"чтобы прочитать ответы на частые вопросы, или",
             "3":"чтобы связаться с помощником.",
             "4":"Ты восстановил серию из", "5":"4 часов в игре", "6":"без перерыва. Введи",
             "7":"чтобы посмотреть награды.", "8":"У тебя нет дома."
-        }}));
+        }});
+        let input = if reject_fields {
+            // Same field counts as the failed login batch. Simulate a model
+            // that copies commands from context into two prose slots.
+            response["translations"]["1"] = json!("Введи /soynuevo");
+            response["translations"]["6"] = json!("без перерыва. Введи /награды");
+            let (mut socket, body) = accept_request(&listener);
+            assert_eq!(body["stream"], true);
+            let frame = json!({"choices":[{"delta":{"content":response.to_string()},"finish_reason":"stop"}]});
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {frame}\n\ndata: [DONE]\n\n").unwrap();
+            drop(socket);
+            let retry = respond_input(&listener, 200, json!({"translations":{
+                "0":"Введи","1":"без перерыва. Введи"
+            }}));
+            assert_eq!(retry, json!({"target":{"0":"Usa","1":"con éxito. Usa"}}));
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap()
+        } else {
+            respond_input(&listener, 200, response)
+        };
         assert_eq!(input["target"], json!({
             "0":{"runs":["Bienvenido/a, ","Sam Lee"]},
             "1":"Usa","2":"para leer las preguntas frecuentes o","3":"para contactar un ayudante.",

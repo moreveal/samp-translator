@@ -1,6 +1,6 @@
 //! Bounded online work per connection. Only the session thread touches the queue.
 use super::*;
-use crate::contract::{Batch, BatchResult, PARALLEL, ReadyRow, Reference, Route};
+use crate::contract::{Batch, BatchResult, PARALLEL, PartialRows, ReadyRow, Reference, Route};
 use crate::dictionary::Claim;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
@@ -56,6 +56,7 @@ struct Sent {
 struct RetryBatch {
     parent: u64,
     keys: Vec<String>,
+    partial: PartialRows,
     dictionary: Option<Claim>,
     dictionary_only: bool,
 }
@@ -261,7 +262,8 @@ impl Queue {
         if dictionary_only && dictionary.is_none() {
             return true;
         }
-        let mut context = self.context(&keys, attempt);
+        let partial = retry.map(|r| r.partial.clone()).unwrap_or_default();
+        let mut context = if partial.is_empty() { self.context(&keys, attempt) } else { vec![] };
         if let Some(claim) = &dictionary {
             for text in &claim.siblings {
                 if !context.iter().any(|r| r.text == *text) {
@@ -270,7 +272,7 @@ impl Queue {
             }
         }
         let batch = Batch {
-            retry: attempt == Attempt::Retry,
+            retry: partial,
             categories: dictionary.as_ref().map(Claim::categories).unwrap_or_default(),
             dictionary: dictionary.as_ref().map(|c| c.names.clone()).unwrap_or_default(),
             command: self.command.filter(|_| attempt == Attempt::Draft && self.surface == 64),
@@ -294,7 +296,9 @@ impl Queue {
         drop(limit);
         let parent = retry.map_or(0, |r| r.parent);
         self.record(batch.id, format_args!(
-            "sent surface={} rows={} retry_of={parent} commands={}", batch.surface, batch.items.len(), batch.dictionary.len()
+            "sent surface={} rows={} retry_of={parent} commands={} retained_fields={}",
+            batch.surface, batch.items.len(), batch.dictionary.len(),
+            batch.retry.values().flatten().filter(|v| v.is_some()).count()
         ));
         // Only split dialogs need references from an earlier request.
         if self.surface == 2 && attempt == Attempt::Incoming && self.is_llm() {
@@ -343,10 +347,10 @@ impl Queue {
         self.arrivals.push_back(now);
     }
 
-    fn retry_translation(&mut self, keys: Vec<String>, parent: u64, dictionary: Option<Claim>) {
+    fn retry_translation(&mut self, keys: Vec<String>, parent: u64, dictionary: Option<Claim>, partial: PartialRows) {
         // Vocabulary alone must never be ahead of a visible translation.
         let index = self.retries.partition_point(|r| !r.dictionary_only);
-        self.retries.insert(index, RetryBatch { parent, keys, dictionary, dictionary_only: false });
+        self.retries.insert(index, RetryBatch { parent, keys, partial, dictionary, dictionary_only: false });
     }
 
     fn flush(&mut self, tx: &SyncSender<(String, bool, bool)>) {
@@ -585,6 +589,7 @@ impl Service {
                     // Retain every original heading and sibling. Retry only
                     // missing names, without translating or publishing rows again.
                     queue.retries.push_back(RetryBatch {
+                        partial: PartialRows::new(),
                         parent: batch.id, keys: job.keys.clone(), dictionary: Some(claim), dictionary_only: true,
                     });
                 }
@@ -600,6 +605,7 @@ impl Service {
                 }
             }
             let mut grouped_retry = Vec::new();
+            let mut partial = PartialRows::new();
             let mut accepted = 0;
             let mut retry_rows = 0;
             let mut failures = std::collections::BTreeMap::new();
@@ -641,11 +647,14 @@ impl Service {
                     match (job.attempt, report.status) {
                         // Keep a rejected help list together on its one retry, without
                         // asking for dictionary actions again.
-                        (Attempt::Incoming, 12) if command_row => grouped_retry.push(key),
+                        (Attempt::Incoming, 12) if command_row => {
+                            partial.insert(grouped_retry.len(), std::mem::take(&mut report.partial));
+                            grouped_retry.push(key);
+                        }
                         // Retry malformed, missing or rejected translations in isolation.
                         (Attempt::Incoming, 12) => {
                             retry_rows += 1;
-                            queue.retry_translation(vec![key], batch.id, None);
+                            queue.retry_translation(vec![key], batch.id, None, PartialRows::new());
                         }
                         // Do not multiply request volume after a provider outage or 429.
                         (Attempt::Incoming, 9 | 11 | 13) => grouped_retry.push(key),
@@ -660,8 +669,9 @@ impl Service {
             if !failures.is_empty() && let Some(stats) = batch.fields {
                 let format = if stats.keyed { "keyed" } else { "pairs" };
                 queue.record(batch.id, format_args!(
-                    "response format={format} fields={} parsed={} missing={} invalid={} duplicate={}",
-                    stats.expected, stats.parsed, stats.missing, stats.invalid, stats.duplicate
+                    "response format={format} fields={} parsed={} missing={} invalid={} duplicate={} command_mismatch={} empty={} wrong_type={}",
+                    stats.expected, stats.parsed, stats.missing, stats.invalid, stats.duplicate,
+                    stats.commands, stats.empty, stats.wrong_type
                 ));
             }
             queue.record(batch.id, format_args!(
@@ -671,7 +681,7 @@ impl Service {
                 queue.record(batch.id, format_args!("failure reason={reason} status={status} rows={rows}"));
             }
             if !grouped_retry.is_empty() {
-                queue.retry_translation(grouped_retry, batch.id, retry_dictionary);
+                queue.retry_translation(grouped_retry, batch.id, retry_dictionary, partial);
             }
         }
         let queue = self.llm.as_mut().unwrap();
@@ -1039,7 +1049,8 @@ mod tests {
         assert_eq!(chat.cache["title"], "text");
         let retry = next();
         assert_eq!(retry.items, ["a /go", "b /end"]);
-        assert!(!first.retry && retry.retry);
+        assert!(first.retry.is_empty());
+        assert_eq!(retry.retry.keys().copied().collect::<Vec<_>>(), [0, 1]);
         assert!(retry.dictionary.is_empty());
         replies.send(result(&retry, "Пропущено", 2)).unwrap();
         assert!(chat.poll());

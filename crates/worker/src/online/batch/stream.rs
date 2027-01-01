@@ -134,7 +134,7 @@ pub(crate) fn read(
                     let Some((id, translation)) = row.parts() else { return };
                     let Some(input) = inputs.get(id) else { return };
                     if !std::mem::replace(&mut seen[id], true)
-                        && let Some(text) = translation.and_then(|t| t.checked(input))
+                        && let Some(text) = translation.and_then(|t| t.checked(input).ok())
                     {
                         publish(id, text);
                     }

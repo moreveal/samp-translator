@@ -460,7 +460,7 @@ fn llm_large_dialog_and_native_font_keep_independent_limits() {
         probe: false, catalog: false, fallback: None, cpu: false,
     };
     let job = |surface, items| Batch {
-        retry: false, categories: vec![], dictionary: vec![],
+        retry: PartialRows::new(), categories: vec![], dictionary: vec![],
         command: None,
         id: 1, surface, items, fields: vec![], context: vec![],
     };
@@ -531,7 +531,7 @@ fn llm_batch_returns_valid_ids_without_waiting_for_a_retry() {
         cpu: false,
     };
     let batch = Batch {
-        retry: false, categories: vec![], dictionary: vec![],
+        retry: PartialRows::new(), categories: vec![], dictionary: vec![],
         command: None,
         id: 57, surface: 1, context: vec![],
         fields: vec![],
@@ -798,7 +798,7 @@ fn positional_batches_require_complete_arrays_and_validate_each_field() {
             profile: fixture(id), pair: "pt-en".into(), fallback: None,
             cpu: false, probe: false, catalog: false,
         };
-        let request = Batch { retry: false, categories: vec![], dictionary: vec![], command: None, id: 33, surface: 0, context: vec![], items: vec!["porta".into(),"rua".into()], fields: vec![] };
+        let request = Batch { retry: PartialRows::new(), categories: vec![], dictionary: vec![], command: None, id: 33, surface: 0, context: vec![], items: vec!["porta".into(),"rua".into()], fields: vec![] };
         let result = batch::translate(&Client::new(addr), &route, request);
         let (_, payload) = received.join().unwrap();
         assert_eq!(payload[array_field(id).unwrap()], json!(["porta","rua"]));
@@ -819,7 +819,7 @@ fn single_field_context_is_identical_and_excluded_from_label_validation() {
             probe: false, catalog: false, cpu: false,
         };
         let batch = Batch {
-            retry: false, categories: vec![], dictionary: vec![],
+            retry: PartialRows::new(), categories: vec![], dictionary: vec![],
             command: None,
             id: 1, surface: 2, items: vec!["Abrir".into()], fields: vec![Some(cell)],
             context: vec![Reference { field: Some(title), text: "Porta {E}".into(), prefix: None }],
@@ -873,7 +873,7 @@ fn chat_style_is_scoped_to_the_players_own_messages() {
     for surface in [1, 2, 64, 128] {
         let (addr, task) = server(200, chat(r#"{"translation":"like mine"}"#).to_string());
         let job = Batch {
-            retry: false, categories: vec![], dictionary: vec![], id: 8, surface, items: vec!["как у мя".into()],
+            retry: PartialRows::new(), categories: vec![], dictionary: vec![], id: 8, surface, items: vec!["как у мя".into()],
             fields: vec![], context: vec![], command: None,
         };
         assert_eq!(batch::translate(&Client::new(addr), &route, job).replies[0].status, 2);
@@ -892,7 +892,7 @@ fn command_translation_gets_the_remaining_wire_budget() {
         fallback: None, cpu: false,
     };
     let job = Batch {
-        retry: false, categories: vec![], dictionary: vec![],
+        retry: PartialRows::new(), categories: vec![], dictionary: vec![],
         id: 8, surface: 64, items: vec!["Hello".into()], fields: vec![], context: vec![],
         command: Some(CommandBudget { bytes: 125, page: 1252, compact: true }),
     };
@@ -947,7 +947,7 @@ fn incoming_stream_rejection_is_learned_and_does_not_hold_chat_for_vocabulary() 
     let client = Client::new(addr);
     for id in 1..=2 {
         let result = batch::translate(&client, &route, Batch {
-            id, surface: 1, items: vec!["Coches: /motor".into()], retry: false, categories: vec!["Transport".into()], dictionary: vec!["/motor".into()],
+            id, surface: 1, items: vec!["Coches: /motor".into()], retry: PartialRows::new(), categories: vec!["Transport".into()], dictionary: vec!["/motor".into()],
             command: None, fields: vec![], context: vec![],
         });
         assert_eq!(result.replies[0].text, "Vehicles: /motor");
@@ -1004,7 +1004,7 @@ fn keyed_stream_checks_each_completed_string_or_run_list_and_rejects_duplicate_k
 }
 
 #[test]
-fn command_prose_uses_plain_required_keys_beside_styled_rows_and_compact_pairs_on_retry() {
+fn command_prose_uses_plain_required_keys_and_retries_without_commands_or_references() {
     let items = ["\x1eWelcome \x1fSam Lee", "Use /a or /b"].map(str::to_owned);
     let route = Route {
         profile: fixture(2), pair: "en-ru".into(), probe: false, catalog: false,
@@ -1018,25 +1018,26 @@ fn command_prose_uses_plain_required_keys_beside_styled_rows_and_compact_pairs_o
         };
         let (addr, received) = server(200, chat(&response.to_string()).to_string());
         let result = batch::translate(&Client::new(addr), &route, Batch {
-            id: 47, retry, categories: vec![], dictionary: vec![], command: None, surface: 1,
-            fields: vec![], context: vec![], items: items[usize::from(retry)..].to_vec(),
+            id: 47, retry: if retry { [(0, vec![])].into() } else { PartialRows::new() }, categories: vec![], dictionary: vec![], command: None, surface: 1,
+            fields: vec![], context: vec![Reference { text: "See /help".into(), ..Default::default() }],
+            items: items[usize::from(retry)..].to_vec(),
         });
         let (_, body) = received.join().unwrap();
         let input = model_input(&body);
-        assert_eq!(input["context"]["originals"][0]["text"], items[1]);
         let schema = &body["response_format"]["json_schema"]["schema"]["properties"]["translations"];
         if retry {
-            assert_eq!(schema["type"], "array");
-            assert_eq!(input["target"], json!([{"id":0,"text":"Use"},{"id":1,"text":"or"}]));
+            assert_eq!(schema["type"], "object");
+            assert_eq!(input, json!({"target":{"0":"Use","1":"or"}}));
             assert_eq!(result.replies[0].text, "Введи /a или /b");
         } else {
+            assert_eq!(input["context"]["originals"][0]["text"], items[1]);
             assert_eq!(schema["required"], json!(["0","1","2"]));
             assert_eq!(schema["properties"]["0"]["type"], "array");
             for id in ["1", "2"] { assert_eq!(schema["properties"][id]["type"], "string"); }
             assert_eq!(result.replies[0].text, "0:Привет, \x1f1:Sam Lee");
             assert_eq!(result.replies[1].status, 12);
             let stats = result.fields.unwrap();
-            assert_eq!((stats.missing, stats.invalid), (1, 1));
+            assert_eq!((stats.missing, stats.invalid, stats.commands), (1, 1, 1));
         }
     }
 }
@@ -1048,7 +1049,7 @@ fn command_only_rows_need_no_translation_and_remain_dictionary_context() {
         fallback: None, cpu: false,
     };
     let job = |dictionary| Batch {
-        id: 48, retry: false, categories: vec![], dictionary, command: None, surface: 1,
+        id: 48, retry: PartialRows::new(), categories: vec![], dictionary, command: None, surface: 1,
         fields: vec![], context: vec![], items: vec!["/a /b".into(), "\x1e/Mo\x1ftor /b".into()],
     };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1079,7 +1080,7 @@ fn command_dictionary_uses_the_translation_request() {
     }"#);
     let (addr, received) = server(200, response.to_string());
     let route = Route { profile: fixture(2), pair: "es-en".into(), probe: false, catalog: false, fallback: None, cpu: false };
-    let job = Batch { id: 42, retry: false, categories: vec!["Money".into(),"Transport".into()], dictionary: vec!["/llenar".into(),"/motor".into()], command: None, surface: 1,
+    let job = Batch { id: 42, retry: PartialRows::new(), categories: vec!["Money".into(),"Transport".into()], dictionary: vec!["/llenar".into(),"/motor".into()], command: None, surface: 1,
         fields: vec![], context: vec![], items: vec!["Ayuda de transporte".into(),"Coches: /llenar /motor /luces".into()] };
     let result = batch::translate(&Client::new(addr), &route, job);
     assert_eq!(result.replies[1].text, "Cars: /llenar /motor /luces");
@@ -1109,11 +1110,13 @@ fn rejected_chat_commands_do_not_discard_dictionary_actions() {
         fallback: None, cpu: false,
     };
     let result = batch::translate(&Client::new(addr), &route, Batch {
-        id: 45, retry: false, categories: vec![], dictionary: vec!["/llenar".into(), "/motor".into()], command: None, surface: 1,
+        id: 45, retry: PartialRows::new(), categories: vec![], dictionary: vec!["/llenar".into(), "/motor".into()], command: None, surface: 1,
         fields: vec![], context: vec![], items: vec!["Autos: /llenar".into(), "Autos: /motor".into()],
     });
     let (_, body) = received.join().unwrap();
-    assert!(body["messages"][0]["content"].as_str().unwrap().contains("Copy every command exactly"));
+    let prompt = body["messages"][0]["content"].as_str().unwrap();
+    assert!(prompt.contains("Never output slash commands in translations"));
+    assert!(!prompt.contains("Copy every command"));
     assert_eq!(result.commands.len(), 2);
     assert!(result.replies.iter().all(|row| row.status == 12 && row.text.is_empty()));
 }
@@ -1130,7 +1133,7 @@ fn command_dictionary_only_batches_rows_without_requesting_translations() {
     };
     let items = vec!["Transporte: /llenar".to_string(), "/motor".to_string(), "/pay /unknown".into()];
     let job = Batch {
-        id: 43, retry: false, categories: vec!["Money".into(),"Transport".into()], dictionary: vec!["/llenar".into(),"/motor".into(),"/pay".into(),"/unknown".into()], command: None, surface: 512,
+        id: 43, retry: PartialRows::new(), categories: vec!["Money".into(),"Transport".into()], dictionary: vec!["/llenar".into(),"/motor".into(),"/pay".into(),"/unknown".into()], command: None, surface: 512,
         fields: vec![], context: vec![], items: items.clone(),
     };
     let result = batch::translate(&Client::new(addr), &route, job);
@@ -1176,7 +1179,7 @@ fn document_owns_commands_even_when_the_model_only_translates_prose() {
         fallback: None, cpu: false,
     };
     let result = batch::translate(&Client::new(addr), &route, Batch {
-        id: 45, retry: false, categories: vec![], dictionary: vec![], command: None, surface: 1, fields: vec![],
+        id: 45, retry: PartialRows::new(), categories: vec![], dictionary: vec![], command: None, surface: 1, fields: vec![],
         context: vec![], items: items.to_vec(),
     });
     let (_, body) = request.join().unwrap();
@@ -1187,11 +1190,45 @@ fn document_owns_commands_even_when_the_model_only_translates_prose() {
     let stats = result.fields.as_ref().unwrap();
     assert!(stats.parsed && stats.keyed);
     assert_eq!((stats.expected, stats.missing, stats.invalid, stats.duplicate), (11, 1, 1, 1));
+    assert_eq!(stats.commands, 1);
+    assert_eq!(result.replies[3].partial, [Some("Введи".into()), None]);
+    assert_eq!(result.replies[4].partial, [None, Some("или".into())]);
+    assert_eq!(result.replies[5].partial, [Some("Введи".into()), None]);
     let rows: Vec<_> = result.replies.into_iter().map(|r| (r.status == 2).then_some(r.text)).collect();
     assert_eq!(rows[0].as_deref(), Some("  [Авто]: /llaves   /motor /(a)(b)luz /llaves  "));
     assert_eq!(rows[1].as_deref(), Some("0:Используй \x1f1:/mo\x1f2:tor\x1f3: чтобы завести."));
     assert_eq!(rows[2].as_deref(), Some("Введи /a или /b"));
     assert_eq!(&rows[3..], &[None, None, None]);
+}
+
+#[test]
+fn rejected_prose_never_enters_a_retry_or_the_published_row() {
+    let route = Route {
+        profile: fixture(2), pair: "es-ru".into(), probe: false, catalog: false,
+        fallback: None, cpu: false,
+    };
+    let run = |retry, response: &str| {
+        let (addr, request) = server(200, chat(response).to_string());
+        let result = batch::translate(&Client::new(addr), &route, Batch {
+            id: 49, retry, categories: vec![], dictionary: vec![], command: None, surface: 1,
+            fields: vec![], context: vec![], items: vec!["Usa /a o /b para salir.".into()],
+        });
+        (result, model_input(&request.join().unwrap().1))
+    };
+    let (first, _) = run(PartialRows::new(), r#"{"translations":{"0":" ","1":null,"2":"чтобы выйти."}}"#);
+    let stats = first.fields.unwrap();
+    assert_eq!((stats.empty, stats.wrong_type, stats.invalid), (1, 1, 2));
+    assert_eq!(first.replies[0].partial, [None, None, Some("чтобы выйти.".into())]);
+    assert_eq!(first.replies[0].status, 12);
+    let (again, request) = run([(0, first.replies[0].partial.clone())].into(),
+        r#"{"translations":{"0":"Введи","1":"или /подмена"}}"#);
+    assert_eq!(request, json!({"target":{"0":"Usa","1":"o"}}));
+    assert_eq!(again.replies[0].status, 12);
+    assert!(again.replies[0].text.is_empty() && again.replies[0].partial.is_empty());
+    let (ok, request) = run([(0, vec![Some("Введи /a".into()), None, Some("чтобы выйти.".into())])].into(),
+        r#"{"translations":{"1":"или","0":"Введи"}}"#);
+    assert_eq!(request, json!({"target":{"0":"Usa","1":"o"}}));
+    assert_eq!(ok.replies[0].text, "Введи /a или /b чтобы выйти.");
 }
 
 #[test]
@@ -1209,7 +1246,7 @@ fn rejected_name_in_a_help_message_can_be_declined_without_losing_valid_suggesti
         fallback: None, cpu: false,
     };
     let result = batch::translate(&Client::new(addr), &route, Batch {
-        id: 46, retry: false, categories: vec![], dictionary: ["/encenderapagarneon","/ayuda","/duda"].map(str::to_owned).to_vec(),
+        id: 46, retry: PartialRows::new(), categories: vec![], dictionary: ["/encenderapagarneon","/ayuda","/duda"].map(str::to_owned).to_vec(),
         command: None, surface: 1, fields: vec![], context: vec![], items: vec![source.into()],
     });
     let (_, body) = received.join().unwrap();
@@ -1257,7 +1294,7 @@ fn transport_help_shares_one_request_and_category_across_sections() {
         fallback: None, cpu: false,
     };
     let result = batch::translate(&Client::new(addr), &route, Batch {
-        id: 44, retry: false, categories: vec![], dictionary: names.clone(), command: None, surface: 1,
+        id: 44, retry: PartialRows::new(), categories: vec![], dictionary: names.clone(), command: None, surface: 1,
         fields: vec![], context: vec![], items: items.map(str::to_owned).to_vec(),
     });
     let (_, body) = received.join().unwrap();

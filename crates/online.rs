@@ -68,6 +68,10 @@ pub struct Route {
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Reply {
+    // Validated fragments of an incomplete command row. Kept only for the
+    // scheduled retry, never exposed as a displayable translation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partial: Vec<Option<String>>,
     pub models: Vec<String>,
     pub retry: u32,
     pub status: u32,
@@ -106,6 +110,12 @@ pub fn group_limit(provider: usize) -> usize {
 }
 // Two background requests, one foreground translation and one explicit send.
 pub const PARALLEL: usize = 4;
+
+// Only server text displayed to the player. Never include a draft, a dialog
+// reply, the private collection queue or the dictionary translation editor.
+pub fn incoming_surface(surface: u16) -> bool {
+    matches!(surface, 1 | 2 | 4 | 8 | 16 | 32 | 256)
+}
 
 // A slash between letters or digits can be ordinary text (a unit or ratio).
 // Native translation APIs receive command-free fragments. LLM fields can
@@ -200,10 +210,13 @@ pub struct CommandBudget {
     pub compact: bool,
 }
 
+// Keys are row indices in the retry batch, not IDs from the original response.
+pub type PartialRows = std::collections::BTreeMap<usize, Vec<Option<String>>>;
+
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
-    #[serde(default)]
-    pub retry: bool,
+    #[serde(default, skip_serializing_if = "PartialRows::is_empty")]
+    pub retry: PartialRows,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -236,6 +249,9 @@ pub struct FieldStats {
     pub expected: usize,
     pub missing: usize,
     pub invalid: usize,
+    pub commands: usize,
+    pub empty: usize,
+    pub wrong_type: usize,
     pub duplicate: usize,
     pub parsed: bool,
 }
