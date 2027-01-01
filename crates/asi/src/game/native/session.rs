@@ -360,7 +360,10 @@ pub(crate) fn session(
             }
         }
         if !demo {
-            crate::gta::configure(selected.enabled & SCREEN_TEXT_OFF != 0);
+            crate::gta::configure(
+                selected.enabled & SCREEN_TEXT_OFF != 0,
+                selected.enabled & compat::CHINESE_TEXT != 0,
+            );
             crate::cef::configure(selected.enabled & 2048 != 0);
         }
         let workers = translators.active_workers();

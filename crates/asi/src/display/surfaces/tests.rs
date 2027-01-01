@@ -171,7 +171,7 @@ fn shared_admission_preserves_revisions_and_reuses_one_decoded_request() {
         std::thread::sleep(Duration::from_millis(2));
     }
     configure(15 | 256, 0);
-    gta::configure(true);
+    gta::configure(true, false);
     let plain = "Чай";
     let encoded = Page::Cp1251.encode_chat(plain, 32).unwrap();
     let history = Document::new(&encoded, Page::Cp1251, &[]).unwrap();
@@ -215,7 +215,7 @@ fn shared_admission_preserves_revisions_and_reuses_one_decoded_request() {
     invalidate_translations();
     assert!(!draw(&mut out));
     assert!(surfaces.iter().all(|&kind| QUEUE.lock().unwrap().result(kind, raw(kind)).is_none()));
-    gta::configure(false);
+    gta::configure(false, false);
     configure(0, 0);
 }
 

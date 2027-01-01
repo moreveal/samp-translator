@@ -124,7 +124,7 @@ const NAMES: [&str; 13] = [
     "history.message",
 ];
 static AVAILABLE: AtomicU32 = AtomicU32::new(815);
-const SETTINGS_MASK: u32 = 8191;
+const SETTINGS_MASK: u32 = 16383;
 use crate::surfaces::OBJECT_TEXT;
 pub(crate) fn screen_text_available() {
     AVAILABLE.fetch_or(SCREEN_TEXT_OFF, Ordering::Release);

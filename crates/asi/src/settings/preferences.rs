@@ -93,7 +93,7 @@ pub fn load(dir: Option<&Path>, addr: Option<SocketAddr>, legacy: (usize, u32)) 
         .and_then(|s| s.split_once(' '))
         .and_then(|(dst, bits)| {
             let flags = bits.parse::<u32>().ok()?;
-            (flags <= 8191
+            (flags <= 16383
                 && MODES
                     .iter()
                     .any(|m| m.0.split_once('-').is_some_and(|(_, d)| d == dst)))

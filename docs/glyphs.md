@@ -4,6 +4,8 @@ SAMP-20, SAMP-21 and SAMP-22 share [one decoder](../crates/samp-text/src/glyphs.
 
 The **On-screen text** switch covers all three paths. Turning it off drops pending display results and keeps the original font calls. The client can read UTF-8 input separately from the font used for output. When the target language is Russian, native GTA output uses SanLtd slots regardless of the server encoding or detected input profile. This requires a compatible local GTA font. The plugin does not install or inspect the font. If letters appear incorrect, disable on-screen translation. Other target languages still require ASCII output.
 
+The optional **Chinese encoding** switch applies only when the target language is Chinese. It encodes display text as strict CP936 (GBK) bytes for clients whose patched Unicode font converts the ANSI code page, such as the GInputVC/wm_vcchs plugin family. Controls, colors and key directives keep their bytes; any character GBK cannot represent, or a missing consumer of GBK bytes, leaves the original draw untouched. Every other target language keeps the audited Cyrillic tables or the untouched original.
+
 ## Selection and evidence
 
 A font table describes how the server encoded display bytes. The [rustext converter](https://github.com/ziggi/rustext/blob/1a9b037bc704e6443d69ffdf883ca9bc5de44144/src/converter.cpp) uses the [same profile](https://github.com/ziggi/rustext/blob/1a9b037bc704e6443d69ffdf883ca9bc5de44144/src/hooks.cpp) for several display paths. This module has no server or packet integration. It uses all ten columns of the published table to derive shared digit slots at compile time. SanLtd and OneC remain the audited native output profiles. No font assets are bundled.

@@ -163,16 +163,11 @@ impl Decoded {
     }
 }
 
-/// Encode one translated field for the original GTA draw call. Use a decoded
-/// source document. The output font must be confirmed separately from any
-/// guess made when reading the source. The byte limit excludes the final NUL.
-/// On error leave the original argument untouched.
-pub fn encode_native(
+fn translated_document(
     source: &Document,
     translated: &str,
-    confirmed: Option<Profile>,
     max_bytes: usize,
-) -> Result<Vec<u8>, Error> {
+) -> Result<Decoded, Error> {
     if translated.len() > 4096 || translated.chars().count() > max_bytes {
         return Err(Error::TooLong);
     }
@@ -197,21 +192,40 @@ pub fn encode_native(
     {
         return Err(Error::Control);
     }
+    Ok(output)
+}
+
+fn control_bytes(bytes: &mut Vec<u8>, kind: Kind, text: &str) -> Result<(), Error> {
+    // In particular, never map a key name or an incomplete ~k~ code.
+    if !text.is_ascii()
+        || (kind == Kind::Control
+            && (text.bytes().any(|b| b.is_ascii_control())
+                || !text.ends_with('~')
+                || text.len() < 3
+                || (text[..3].eq_ignore_ascii_case("~k~") && text.len() < 6)))
+    {
+        return Err(Error::Control);
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    Ok(())
+}
+
+/// Encode one translated field for the original GTA draw call. Use a decoded
+/// source document. The output font must be confirmed separately from any
+/// guess made when reading the source. The byte limit excludes the final NUL.
+/// On error leave the original argument untouched.
+pub fn encode_native(
+    source: &Document,
+    translated: &str,
+    confirmed: Option<Profile>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, Error> {
+    let output = translated_document(source, translated, max_bytes)?;
     let confirmed = confirmed.filter(|p| *p == SAN_LTD || *p == ONE_C);
     let mut bytes = Vec::with_capacity(translated.len());
     for (kind, text) in output.document().spans() {
         if kind != Kind::Text {
-            // In particular, never map a key name or an incomplete ~k~ code.
-            if !text.is_ascii()
-                || (kind == Kind::Control
-                    && (text.bytes().any(|b| b.is_ascii_control())
-                        || !text.ends_with('~')
-                        || text.len() < 3
-                        || (text[..3].eq_ignore_ascii_case("~k~") && text.len() < 6)))
-            {
-                return Err(Error::Control);
-            }
-            bytes.extend_from_slice(text.as_bytes());
+            control_bytes(&mut bytes, kind, text)?;
             continue;
         }
         // A Cyrillic lookalike can become an ASCII letter in a native font.
@@ -235,6 +249,28 @@ pub fn encode_native(
                 .ok_or(Error::Unrepresentable)?;
             bytes.push(code);
         }
+    }
+    Ok(bytes)
+}
+
+/// Encode one translated field as GBK for display paths that convert bytes
+/// through the system ANSI code page into a patched Unicode font. This only
+/// renders where that conversion produces the intended code points; on error
+/// leave the original argument untouched.
+pub fn encode_gbk(source: &Document, translated: &str, max_bytes: usize) -> Result<Vec<u8>, Error> {
+    let output = translated_document(source, translated, max_bytes)?;
+    let mut bytes = Vec::with_capacity(translated.len());
+    for (kind, text) in output.document().spans() {
+        if kind != Kind::Text {
+            control_bytes(&mut bytes, kind, text)?;
+            continue;
+        }
+        // Do not turn a stray delimiter into a command or a color tag.
+        if !text.is_ascii() && text.contains(['/', '{']) {
+            return Err(Error::Control);
+        }
+        let budget = max_bytes.checked_sub(bytes.len()).ok_or(Error::TooLong)?;
+        bytes.extend(Page::Cp936.encode_display(text, budget)?);
     }
     Ok(bytes)
 }
@@ -487,6 +523,38 @@ mod tests {
             }
             assert_eq!(doc.raw(), raw);
         }
+    }
+
+    #[test]
+    fn gbk_output_keeps_controls_and_rejects_unmapped_letters() {
+        for surface in SURFACES {
+            let raw = b"~r~Tea~n~~k~~PED_SPRINT~ 20";
+            let source = decode(surface, raw, Page::Cp1251, Some(SAN_LTD), |_| {
+                Reading::Plain
+            })
+            .unwrap()
+            .unwrap();
+            let doc = source.document();
+            let target = "~r~奶茶~n~~k~~PED_SPRINT~ 20";
+            let result = encode_gbk(doc, target, 128).unwrap();
+            let mut expected = raw.to_vec();
+            expected.splice(3..6, Page::Cp936.encode_display("奶茶", 8).unwrap());
+            assert_eq!(result, expected);
+            // GBK doubles the ideograph bytes; the same char budget still applies.
+            assert_eq!(result.len(), raw.len() + 1);
+            assert_eq!(encode_gbk(doc, target, 20), Err(Error::TooLong));
+            assert_eq!(encode_gbk(doc, "~r~😀~n~~k~~PED_SPRINT~ 20", 128), Err(Error::Unrepresentable));
+            assert_eq!(doc.raw(), raw);
+        }
+        let src = decode(Surface::Menu, "{FF0000}奶茶 {FFFFFF}/ok".as_bytes(), Page::Utf8, None, |_| {
+            Reading::Plain
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            encode_gbk(src.document(), "{FF0000}奶茶 {FFFFFF}/go", 128),
+            Err(Error::Control)
+        );
     }
 
     #[test]

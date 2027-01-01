@@ -9,7 +9,7 @@ use crate::{
 };
 use samp_text::{
     Page,
-    glyphs::{FontSession, SAN_LTD, Surface, encode_native},
+    glyphs::{FontSession, SAN_LTD, Surface, encode_gbk, encode_native},
     presentation::{Display, Field, Snapshot},
 };
 use std::{
@@ -28,11 +28,20 @@ struct Source {
 
 // Keep a verified reading per native field. A different font, word, key,
 // control, or contextual number requires a new worker-side observation.
+// The native font table covers Cyrillic only. A patched Unicode font that
+// reads the ANSI code page needs GBK bytes instead; either way an output the
+// encoding cannot represent leaves the original draw untouched.
+#[derive(Clone, Copy)]
+enum OutputEncoding {
+    Native(Option<samp_text::glyphs::Profile>),
+    Gbk,
+}
+
 struct Replay {
     request: samp_text::presentation::Request,
     page: Page,
     input: Option<samp_text::glyphs::Profile>,
-    output: Option<samp_text::glyphs::Profile>,
+    output: OutputEncoding,
     answers: Warm,
 }
 
@@ -67,6 +76,7 @@ struct Live {
 struct Draws {
     epoch: u32,
     enabled: bool,
+    chinese: bool,
     fields: HashMap<Field, Live>,
     waiting: VecDeque<Arc<Source>>,
 }
@@ -218,13 +228,14 @@ impl Draws {
     }
 }
 
-pub fn configure(enabled: bool) {
+pub fn configure(enabled: bool, chinese: bool) {
     if let Ok(mut draws) = DRAWS.lock() {
         let epoch = display_epoch();
-        if draws.epoch != epoch || draws.enabled != enabled {
+        if draws.epoch != epoch || draws.enabled != enabled || draws.chinese != chinese {
             *draws = Draws {
                 epoch,
                 enabled,
+                chinese,
                 ..Default::default()
             };
         }
@@ -302,12 +313,15 @@ extern "C" fn room_control_current(epoch: u32) -> bool {
 }
 
 fn screen_bytes(field: Field, doc: &samp_text::Document, value: &str,
-                output: Option<samp_text::glyphs::Profile>) -> Option<Vec<u8>> {
+                output: OutputEncoding) -> Option<Vec<u8>> {
     if matches!(field, Field::MenuLabel(_)) {
         return (value.len() <= 800 && !value.contains("##") && !value.chars().any(char::is_control))
             .then(|| value.as_bytes().to_vec());
     }
-    encode_native(doc, value, output, 800).ok()
+    match output {
+        OutputEncoding::Gbk => encode_gbk(doc, value, 800).ok(),
+        OutputEncoding::Native(profile) => encode_native(doc, value, profile, 800).ok(),
+    }
 }
 
 // All adapters keep their own native storage. A failed lookup never changes it.
@@ -380,9 +394,9 @@ impl Worker {
         if !service.ready {
             return;
         }
-        let Some(source) = DRAWS.lock().ok().and_then(|mut q| {
+        let Some((source, chinese)) = DRAWS.lock().ok().and_then(|mut q| {
             if q.enabled && q.epoch == display_epoch() {
-                q.next(Instant::now())
+                q.next(Instant::now()).map(|source| (source, q.chinese))
             } else {
                 None
             }
@@ -476,7 +490,14 @@ impl Worker {
         }
         // The native GTA font uses display slots independently of the
         // server page and of any input profile learned for that connection.
-        let output = MODES[mode].0.ends_with("-ru").then_some(SAN_LTD);
+        // GBK output only represents Chinese; every other target keeps the
+        // audited Cyrillic tables or the untouched original.
+        let pair = MODES[mode].0;
+        let output = if chinese && pair.ends_with("-zh") {
+            OutputEncoding::Gbk
+        } else {
+            OutputEncoding::Native(pair.ends_with("-ru").then_some(SAN_LTD))
+        };
         let bytes = self
             .display
             .replacement(source.field, now, |_| true)
@@ -765,9 +786,9 @@ mod tests {
         assert_eq!(request.document().text(), "Размер шрифта");
         let text = "Veličina slova";
         assert!(display.complete(&request, text.to_owned(), now));
-        let output = screen_bytes(field, request.document(), text, None).unwrap();
+        let output = screen_bytes(field, request.document(), text, OutputEncoding::Native(None)).unwrap();
         assert_eq!(output, text.as_bytes());
-        assert!(screen_bytes(field, request.document(), "x##id", None).is_none());
+        assert!(screen_bytes(field, request.document(), "x##id", OutputEncoding::Native(None)).is_none());
         assert!(draws.observe(field, Surface::Menu, raw, 0, now, None).is_none());
         let ticket = draws.next(now).unwrap();
         draws.finish(&ticket, Some(output));
@@ -813,10 +834,10 @@ mod tests {
         let doc = request.document();
         let text = render(doc, &mut capture, 16, false).tagged(0).unwrap();
         assert_eq!(text, "~w~Больница ~y~110/300");
-        let bytes = screen_bytes(field, doc, &text, Some(SAN_LTD)).unwrap();
+        let bytes = screen_bytes(field, doc, &text, OutputEncoding::Native(Some(SAN_LTD))).unwrap();
         assert_eq!(bytes, encode_native(doc, "~w~Больница ~y~110/300", Some(SAN_LTD), 800).unwrap());
         let replay = Replay {
-            request, page: Page::Cp1252, input: None, output: Some(SAN_LTD), answers: capture.freeze(),
+            request, page: Page::Cp1252, input: None, output: OutputEncoding::Native(Some(SAN_LTD)), answers: capture.freeze(),
         };
         let next = Source { field, surface, raw: b"~w~Hospital ~y~111/300".as_slice().into(), until };
         let updated = replay.present(&next, now).unwrap();
@@ -854,7 +875,7 @@ mod tests {
         let first = draws.next(now).unwrap();
         draws.finish(&first, Some(translated.into_bytes()));
         draws.fields.get_mut(&field).unwrap().replay = Some(Box::new(Replay {
-            request, page: Page::Utf8, input: None, output: None, answers: capture.freeze(),
+            request, page: Page::Utf8, input: None, output: OutputEncoding::Native(None), answers: capture.freeze(),
         }));
         let shown = draws.observe(field, surface, b"~g~Entrega~n~Distancia: 569 metros", 3, now, None);
         assert_eq!(shown, Some(b"~g~Delivery~n~Distance: 569 meters".as_slice()));
@@ -973,8 +994,8 @@ mod tests {
             ("en-ru", "Where is the airport?", "А где же аэропорт?"),
             ("en-ko", "Where is the airport?", "공항은 어디입니까?"),
         ] {
-            configure(false);
-            configure(true);
+            configure(false, false);
+            configure(true, false);
             let mut service = Service::installed(root.clone(), pair).unwrap();
             let mode = MODES.iter().position(|m| m.0 == pair).unwrap();
             let mut worker = Worker::default();
@@ -1017,7 +1038,7 @@ mod tests {
                 break;
             }
         }
-        configure(false);
+        configure(false, false);
     }
 
     #[test]
@@ -1032,7 +1053,7 @@ mod tests {
         let mut router = Router::default();
         let start = Instant::now();
         let mut out = [0u8; 801];
-        configure(true);
+        configure(true, false);
         for (id, text) in [
             (31, "Размер шрифта"),
             (0, "Общий"),
@@ -1056,12 +1077,12 @@ mod tests {
                 assert!(result.starts_with('\u{f0c9}') && result.contains('5'), "{result}");
             }
             assert!(room_control_current(epoch));
-            configure(false);
+            configure(false, false);
             assert!(!room_control_current(epoch));
             assert_eq!(draw(&mut out), 0);
-            configure(true);
+            configure(true, false);
         }
-        configure(false);
+        configure(false, false);
     }
 
     #[test]
@@ -1074,7 +1095,7 @@ mod tests {
         let mode = MODES.iter().position(|m| m.0 == "ru-en").unwrap();
         let mut worker = Worker::default();
         let mut router = Router::default();
-        configure(true);
+        configure(true, false);
         let plain = b"~r~\x8da\x9d~w~";
         let keyed = b"~r~\x8da\x9d~w~ ~k~~PED_SPRINT~";
         let expected = b"~r~tea~w~ ~k~~PED_SPRINT~";
@@ -1162,7 +1183,7 @@ mod tests {
         }
         crate::surfaces::invalidate_translations();
         assert!(!draw(0, 1, &mut out));
-        configure(false);
+        configure(false, false);
         assert!(!draw(2048, 1, &mut out));
     }
 }

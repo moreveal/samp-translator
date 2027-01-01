@@ -68,7 +68,8 @@ unsigned options = 47;
 constexpr unsigned screenTextOff = 1024;
 constexpr unsigned cefTextOff = 2048;
 constexpr unsigned objectText = 4096;
-constexpr unsigned optionMask = 815 | screenTextOff | cefTextOff | objectText;
+constexpr unsigned chineseText = 8192;
+constexpr unsigned optionMask = 815 | screenTextOff | cefTextOff | objectText | chineseText;
 
 auto accent = ImVec4(.80f, .70f, 1.f, 1);
 auto muted = ImVec4(.76f, .72f, .83f, 1);
@@ -944,8 +945,12 @@ void settings(const Frame &f) {
         EndDisabled();
         featureTip(bit, available, false, help);
         SameLine(0, 2);
-        pathSettings(label, unsigned(path));
-        SameLine(0, 4);
+        if (path >= 0) {
+            pathSettings(label, unsigned(path));
+            SameLine(0, 4);
+        } else {
+            SameLine(0, 28);
+        }
         BeginDisabled(!available);
         toggleRow(nullptr, bit, 32, nullptr, available);
         if (resumeProbe.check && bit == 8)
@@ -985,6 +990,12 @@ void settings(const Frame &f) {
                "翻译招牌、告示牌等物体上的文字。图片中的文字保持不变。"));
     SameLine(pad + cell + gap);
     diskCache::link(cell);
+    SameLine(pad + cell + gap);
+    feature(tr("Китайская кодировка", "Chinese encoding", "Китайське кодування", "中文编码"), chineseText, -1,
+            tr("Выводить перевод экранного текста в GBK для китайских шрифтовых плагинов. Действует при переводе на китайский; без плагина останется исходный текст.",
+               "Encode on-screen translations as GBK for Chinese font plugins. Applies when translating into Chinese; without the plugin the original text stays.",
+               "Кодувати переклад тексту на екрані у GBK для китайських шрифтових плагінів. Працює під час перекладу китайською; без плагіна лишиться оригінал.",
+               "将屏幕文字译文编码为 GBK，供中文字体插件显示。仅在翻译为中文时生效；没有插件时保留原文。"));
     section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням", "发送时翻译"), true);
     feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат", "我的聊天消息"), 256, 6,
             tr("Enter — отправить перевод\nRShift+Enter — отправить без перевода",

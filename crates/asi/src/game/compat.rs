@@ -7,10 +7,16 @@ const CEF_OFF: u32 = 2048;
 const INVERTED: u32 = SCREEN_TEXT_OFF | CEF_OFF;
 const LOCALE: u32 = 3 << 6;
 pub const PAUSED: u32 = 16;
-const DISPLAY: u32 = 1 | 2 | 4 | 8 | 32 | INVERTED | OBJECT_TEXT;
+// GBK output for screen text needs the same verified draw path; it is a
+// player choice kept beside the locale bits, never inverted like a disable.
+pub const CHINESE_TEXT: u32 = 8192;
+const DISPLAY: u32 = 1 | 2 | 4 | 8 | 32 | INVERTED | OBJECT_TEXT | CHINESE_TEXT;
 
 pub fn capabilities(native: u32, room: u32, world: u32, material: u32, screen: u32) -> u32 {
     let mut bits = native | (world & 12) | (screen & SCREEN_TEXT_OFF);
+    if screen & SCREEN_TEXT_OFF != 0 {
+        bits |= CHINESE_TEXT;
+    }
     if room & 1 != 0 {
         bits |= 1 | 32;
     }
@@ -33,7 +39,7 @@ impl Features {
             installed
                 | CEF_OFF
                 | if demo {
-                    SCREEN_TEXT_OFF | OBJECT_TEXT
+                    SCREEN_TEXT_OFF | OBJECT_TEXT | CHINESE_TEXT
                 } else {
                     0
                 },
@@ -46,7 +52,7 @@ impl Features {
     }
 
     pub fn select(self, mode: usize, saved: u32) -> Selection {
-        let flags = saved & (self.0 | LOCALE | PAUSED | INVERTED);
+        let flags = saved & (self.0 | LOCALE | PAUSED | INVERTED | CHINESE_TEXT);
         let active = mode != 0 && flags & PAUSED == 0;
         Selection {
             active,
@@ -93,7 +99,7 @@ mod tests {
     #[test]
     fn pause_and_local_choices_are_independent_of_discovery() {
         let installed = capabilities(0x323, 31, 12, 1, SCREEN_TEXT_OFF);
-        assert_eq!(installed, 0x172f);
+        assert_eq!(installed, 0x372f);
         let features = Features::session(installed, false);
         let paused = features.select(1, 4947);
         assert_eq!(paused.frame >> 16 & 13, 13);
