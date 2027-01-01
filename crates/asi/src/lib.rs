@@ -248,7 +248,7 @@ extern "system" fn TranslatorPreview() -> i32 {
         let hwnd = CreateWindowExW(
             0,
             w!("STATIC"),
-            w!("SAMP Translator 2.4    ·    Ctrl + Alt + T"),
+            w!("SAMP Translator 2.5    ·    Ctrl + Alt + T"),
             WS_OVERLAPPED
                 | WS_CAPTION
                 | WS_SYSMENU

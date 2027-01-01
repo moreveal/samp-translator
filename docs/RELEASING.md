@@ -1,6 +1,6 @@
 # Release naming
 
-The patch number identifies a build. It never changes the visual identity. Use **SAMP Translator 2.4** for every release in the 2.4.x series. Change the displayed version only when the major or minor number changes.
+The patch number identifies a build. It never changes the visual identity. Use **SAMP Translator 2.5** for every release in the 2.5.x series. Change the displayed version only when the major or minor number changes.
 
 | Surface | Version rule |
 | --- | --- |
