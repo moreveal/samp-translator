@@ -8,7 +8,7 @@
 
 **Переводи на своём ПК без ключа или подключи модель с историей чата.**
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.1/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.4"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/ru.html#demo"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%BF%D1%80%D0%BE%D0%B1%D0%BE%D0%B2%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge" alt="Попробовать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.4.2/SAMPTranslator.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%202.4-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать 2.4"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/ru.html#demo"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%BF%D1%80%D0%BE%D0%B1%D0%BE%D0%B2%D0%B0%D1%82%D1%8C-34314B?style=for-the-badge" alt="Попробовать"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Поддержать"></a>
 
 [Как начать](#как-начать) · [Что меняет контекст](#что-меняет-контекст) · [Режимы перевода](#режимы-перевода) · [Свой API](#онлайн-и-api) · [Управление](#управление) · [Совместимость](#совместимость)
 
@@ -20,7 +20,7 @@
 
 ## Как начать
 
-1. Закрой GTA San Andreas. [Скачай SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.1/SAMPTranslator.zip) и убери старые копии плагина.
+1. Закрой GTA San Andreas. [Скачай SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.4.2/SAMPTranslator.zip) и убери старые копии плагина.
 2. Положи `SAMPTranslator.asi` рядом с `gta_sa.exe`. Для запуска в Windows нужен ASI-загрузчик. Игра и загрузчик в архив не входят.
 3. Запусти SA-MP и нажми **Ctrl + Alt + T**. Укажи **Язык сервера** и **Ваш язык**, затем включи перевод вверху меню. Плагин сам определит кодировку и запомнит её для этого сервера.
 
