@@ -2,7 +2,7 @@
  const config=__CEF_CONFIG__,key=Symbol.for("samp.translator.dom.v1");
  if(!document.body||!document.documentElement)return;
  const old=window[key];
- if(old&&old.epoch===config.epoch&&old.enabled===config.enabled)return;
+ if(old&&old.epoch===config.epoch&&old.enabled===config.enabled&&old.config.collectOnly===config.collectOnly)return;
  if(old)old.stop();
  if(!config.enabled){delete window[key];return;}
  const s={config,epoch:config.epoch,enabled:true,ready:false,stopped:false,returnReady:!config.external,
@@ -153,7 +153,7 @@ s.batch=()=>{
   if(s.join(id,e)){s.queued.delete(id);continue;}
   size+=JSON.stringify(n).length*3;
   if(values.length&&size>31000)break;
-  s.reserve(n,e);values.push(n);
+  if(!s.config.collectOnly)s.reserve(n,e);values.push(n);
   if(values.length===(s.config.external?8:32))break;
  }
  return values;
@@ -177,6 +177,7 @@ s.schedule=()=>{if(!s.scheduled){s.scheduled=true;setTimeout(s.emit,16);}};
 s.enqueue=node=>{
  if(s.stopped||(node.nodeType!==3&&!s.hint(node)))return;
  const text=s.read(node);let id=s.ids.get(node),e=s.entries.get(id);
+ if(s.config.collectOnly&&!text.includes("/"))return;
  if(e&&text===e.shown)return;
  if(e&&text===e.source){
   if(e.shown!==null)s.present(e);

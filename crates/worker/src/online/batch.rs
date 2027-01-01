@@ -337,7 +337,7 @@ pub(super) fn translate_with(
         (true, 512) => DictionaryMode::Standalone,
         // A buffered connection gets its vocabulary request through the
         // session's existing collection-only queue after chat is delivered.
-        (true, 1 | 2) if client.can_stream() => DictionaryMode::Combined,
+        (true, source) if incoming_surface(source) && client.can_stream() => DictionaryMode::Combined,
         _ => DictionaryMode::Off,
     };
     let llm = (2..=10).contains(&p.id);
@@ -388,7 +388,9 @@ pub(super) fn translate_with(
         validate_batch: Some(&validate),
         dictionary: mode,
         requested: if mode == DictionaryMode::Off { &[] } else { &dictionary },
-        progress: if llm && !plan.inputs.is_empty() && matches!(surface, 1 | 2) { Some(&on_field) } else { None },
+        progress: if llm && !plan.inputs.is_empty() && (matches!(surface, 1 | 2) || mode == DictionaryMode::Combined) {
+            Some(&on_field)
+        } else { None },
         outgoing: matches!(surface, 64 | 128),
         budget: budget.map(|c| c.bytes),
     };

@@ -849,8 +849,12 @@ thread_local! {
 pub(crate) const CHAT_LIMIT: usize = 6;
 
 pub(crate) fn chat_body(row: &crate::client::Row, page: samp_text::Page) -> Option<String> {
-    use samp_text::{Document, Kind};
-    let doc = Document::new(&row.body, page, &[]).ok()?;
+    let doc = samp_text::Document::new(&row.body, page, &[]).ok()?;
+    visible_document(&doc)
+}
+
+pub(crate) fn visible_document(doc: &samp_text::Document) -> Option<String> {
+    use samp_text::Kind;
     let mut plain = String::new();
     for (kind, span) in doc.spans() {
         match kind {

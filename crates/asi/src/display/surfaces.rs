@@ -511,7 +511,7 @@ unsafe extern "C" fn surface_text(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn world_text_utf8(
+pub(crate) unsafe extern "C" fn world_text_utf8(
     kind: u32, text: *const u8, len: u32, out: *mut u8, cap: u32, color: u32,
 ) -> u32 {
     if text.is_null() || out.is_null() || !(1..=4096).contains(&len) {

@@ -22,7 +22,9 @@ pub(super) fn invalidate(flags: u32) {
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn material_epoch() -> u32 {
     let state = STATE.load(Ordering::Acquire);
-    if state & 1 == 0 { 0 } else { state }
+    // Keep the native source callback available for collection. The translation
+    // gate below still prevents any texture change while display is disabled.
+    if state & 1 != 0 { state } else if crate::dictionary::listening() { state.max(2) } else { 0 }
 }
 
 #[unsafe(no_mangle)]
@@ -40,6 +42,7 @@ unsafe extern "C" fn material_translate(
     if bytes.contains(&0) {
         return 0;
     }
+    crate::dictionary::observe(256, bytes, None);
     let (text, epoch) = {
         let Ok(mut q) = QUEUE.try_lock() else {
             return 0;

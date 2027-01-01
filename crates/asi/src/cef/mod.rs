@@ -28,6 +28,7 @@ struct Browser {
 }
 struct Hub {
     enabled: bool,
+    collect: bool,
     epoch: u32,
     browsers: HashMap<u32, Browser>,
     pending: VecDeque<Job>,
@@ -37,6 +38,7 @@ static DOM_STAGES: LazyLock<Vec<&'static str>> =
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(|| {
     Mutex::new(Hub {
         enabled: false,
+        collect: false,
         epoch: 0,
         browsers: HashMap::new(),
         pending: VecDeque::new(),
@@ -80,9 +82,11 @@ pub(crate) fn start(root: &std::path::Path) {
 }
 pub(crate) fn configure(enabled: bool) {
     let epoch = crate::surfaces::cef_epoch();
+    let collect = crate::dictionary::listening();
     if let Ok(mut hub) = HUB.lock() {
-        if hub.enabled != enabled || hub.epoch != epoch {
+        if hub.enabled != enabled || hub.epoch != epoch || hub.collect != collect {
             hub.enabled = enabled;
+            hub.collect = collect;
             hub.epoch = epoch;
             hub.pending.clear();
             for browser in hub.browsers.values_mut() {
@@ -110,6 +114,7 @@ struct Command {
 fn script_for(browser: u32, external: bool, bridge: &str) -> Option<Command> {
     let mut hub = HUB.try_lock().ok()?;
     let enabled = hub.enabled;
+    let collect = hub.collect;
     let epoch = hub.epoch;
     if hub.browsers.len() >= 32 && !hub.browsers.contains_key(&browser) {
         return None;
@@ -121,12 +126,13 @@ fn script_for(browser: u32, external: bool, bridge: &str) -> Option<Command> {
         replies: VecDeque::new(),
     });
     let bootstrap = entry.replies.is_empty();
-    next_command(entry, enabled, epoch, external, bridge).map(|js| Command { js, bootstrap })
+    next_command(entry, enabled, collect, epoch, external, bridge).map(|js| Command { js, bootstrap })
 }
 
 fn next_command(
     entry: &mut Browser,
     enabled: bool,
+    collect: bool,
     epoch: u32,
     external: bool,
     bridge: &str,
@@ -153,7 +159,8 @@ fn next_command(
         return None;
     }
     let config =
-        json!({"enabled":enabled,"epoch":epoch,"external":external,"bridge":bridge}).to_string();
+        json!({"enabled":enabled || collect,"collectOnly":collect && !enabled,
+            "epoch":epoch,"external":external,"bridge":bridge}).to_string();
     // The external host has a per-command parser deadline. In-process CEF
     // executes standard JS directly and can install all stages in one poll.
     if !external {
@@ -200,7 +207,7 @@ fn receive_browser(browser: u32, payload: &str) -> bool {
     let Ok(mut hub) = HUB.lock() else {
         return false;
     };
-    if !hub.enabled || hub.epoch != epoch || !hub.browsers.contains_key(&browser) {
+    if (!hub.enabled && !hub.collect) || hub.epoch != epoch || !hub.browsers.contains_key(&browser) {
         return false;
     }
     if hub.browsers[&browser].document != document {
@@ -245,6 +252,10 @@ fn receive_browser(browser: u32, payload: &str) -> bool {
         let Some(text) = node["text"].as_str().filter(|v| v.len() <= 8192) else {
             continue;
         };
+        if hub.collect {
+            crate::dictionary::observe(32, text.as_bytes(), Some(Page::Utf8));
+        }
+        if !hub.enabled { continue; }
         if hub
             .pending
             .iter()
@@ -335,7 +346,7 @@ mod tests {
 
     #[test]
     fn bootstrap_commands_stay_small_after_configuration() {
-        let config=json!({"enabled":true,"epoch":u32::MAX,"external":false,"bridge":"samp-translator-4294967295"}).to_string();
+        let config=json!({"enabled":true,"collectOnly":false,"epoch":u32::MAX,"external":false,"bridge":"samp-translator-4294967295"}).to_string();
         assert_eq!(DOM_STAGES.len(), 17);
         for stage in DOM_STAGES.iter() {
             assert!(stage.replace("__CEF_CONFIG__", &config).len() <= 1024);
@@ -351,16 +362,16 @@ mod tests {
                 .map(|id| json!({"id":id,"text":"Label","epoch":7,"revision":1,"document":"test"}))
                 .collect(),
         };
-        let batch = next_command(&mut entry, true, 7, false, "test").unwrap();
+        let batch = next_command(&mut entry, true, false, 7, false, "test").unwrap();
         assert_eq!(batch.matches("?.apply(").count(), 29);
         assert!(entry.replies.is_empty());
-        let bootstrap = next_command(&mut entry, true, 7, false, "test").unwrap();
+        let bootstrap = next_command(&mut entry, true, false, 7, false, "test").unwrap();
         assert!(bootstrap.contains("s.ready=true"));
         assert!(!bootstrap.contains("__CEF_CONFIG__"));
         entry.stage = 2;
         entry.replies = (0..29).map(|id| json!({"id":id,"text":"Label"})).collect();
         while !entry.replies.is_empty() {
-            let command = next_command(&mut entry, true, 7, true, "").unwrap();
+            let command = next_command(&mut entry, true, false, 7, true, "").unwrap();
             assert!(command.len() <= 1024);
             assert!(command.contains("?.apply("));
             assert_eq!(entry.stage, 2);

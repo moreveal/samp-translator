@@ -13,6 +13,9 @@ use std::{
 #[path = "dictionary/translation.rs"]
 mod translation;
 pub use translation::Translator;
+#[path = "dictionary/sources.rs"]
+mod sources;
+pub(crate) use sources::{listening, observe};
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Book {
@@ -86,6 +89,7 @@ struct State {
     translating: bool,
     error: bool,
     claimed: BTreeMap<String, Instant>,
+    sources: sources::Sources,
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 
@@ -321,6 +325,7 @@ impl State {
     }
 }
 pub fn connect(dir: Option<&Path>, addr: Option<SocketAddr>, profile: u32) {
+    sources::configure(None);
     let path = dir
         .zip(addr)
         .map(|(d, a)| preferences::endpoint(d, a).with_file_name("commands.json"));
@@ -491,6 +496,7 @@ unsafe extern "C" fn dictionary_change(
 pub struct Listener {
     scope: (u64, usize, usize),
     pending: std::collections::VecDeque<String>,
+    surfaces: std::collections::VecDeque<(u16, String)>,
     worker: Option<Service>,
     used: Option<Instant>,
 }
@@ -505,8 +511,10 @@ impl Listener {
         translating: bool,
         chat: Option<&mut Service>,
     ) {
-        let st = STATE.lock().unwrap();
+        let mut st = STATE.lock().unwrap();
+        sources::configure(st.book.enabled.then_some(page));
         if !st.book.enabled {
+            st.sources = sources::Sources::default();
             drop(st);
             if self.scope.0 != 0 {
                 *self = Self::default();
@@ -515,6 +523,7 @@ impl Listener {
         }
         let epoch = st.epoch;
         let fallback = st.book.engine;
+        let incoming = st.sources.take(epoch, Instant::now());
         drop(st);
         // Mode zero has no translation worker but the default menu pair is route one.
         let mode = mode.max(1);
@@ -538,6 +547,15 @@ impl Listener {
             return;
         }
         let now = Instant::now();
+        for source in incoming {
+            let Some(text) = source.text() else { continue };
+            let st = STATE.lock().unwrap();
+            if st.epoch != epoch || !names(std::slice::from_ref(&text)).iter().any(|k| st.needed(k, now)) {
+                continue;
+            }
+            if self.surfaces.len() >= crate::client::KEEP { self.surfaces.pop_front(); }
+            self.surfaces.push_back((source.surface, text));
+        }
         if rows != previous {
             let from = crate::client::retained(previous, rows);
             for row in &rows[from..] {
@@ -561,10 +579,10 @@ impl Listener {
                 self.worker = None;
             }
         }
-        if self.pending.is_empty() {
+        if self.pending.is_empty() && self.surfaces.is_empty() {
             return;
         }
-        if shared.is_some() {
+        if !self.pending.is_empty() && shared.is_some() {
             if chat.is_some_and(|s| s.collecting_chat(epoch, self.pending.make_contiguous())) {
                 return;
             }
@@ -577,7 +595,7 @@ impl Listener {
                     .any(|k| st.needed(k, now));
             if !missing {
                 self.pending.clear();
-                return;
+                if self.surfaces.is_empty() { return; }
             }
         }
         if self.worker.is_none() {
@@ -594,9 +612,16 @@ impl Listener {
         }
         let Some(worker) = &mut self.worker else {
             self.pending.clear();
+            self.surfaces.clear();
             return;
         };
-        if worker.ready {
+        if worker.ready && !worker.busy() {
+            // Keep unrelated UI and chat out of each other's collection window.
+            if self.pending.is_empty() && let Some(&(surface, _)) = self.surfaces.front() {
+                while let Some((_, text)) = self.surfaces.pop_front_if(|(kind, _)| *kind == surface) {
+                    worker.request(&text);
+                }
+            }
             for text in self.pending.drain(..) {
                 worker.request(&text);
             }

@@ -1071,6 +1071,31 @@ fn command_only_rows_need_no_translation_and_remain_dictionary_context() {
 }
 
 #[test]
+fn all_incoming_display_routes_can_stream_their_translation_before_the_dictionary() {
+    let route = Route {
+        profile: fixture(2), pair: "es-ru".into(), probe: false, catalog: false,
+        fallback: None, cpu: false,
+    };
+    for surface in [1, 2, 4, 8, 16, 32, 256] {
+        let response = json!({
+            "translations":{"0":"Введи","1":"для получения лицензии."},
+            "vocabulary":{"category":"Документы","commands":{"/adquirirlicencia":"Получить лицензию"}}
+        });
+        let (addr, request) = server(200, chat(&response.to_string()).to_string());
+        let result = batch::translate(&Client::new(addr), &route, Batch {
+            id: 50, surface, retry: PartialRows::new(), command: None, fields: vec![], context: vec![],
+            items: vec!["Usa /adquirirlicencia para obtener la licencia.".into()],
+            categories: vec!["Документы".into()], dictionary: vec!["/adquirirlicencia".into()],
+        });
+        let (_, body) = request.join().unwrap();
+        assert_eq!(body["stream"], true);
+        assert_eq!(model_input(&body)["context"]["dictionary"], json!(["/adquirirlicencia"]));
+        assert_eq!(result.replies[0].text, "Введи /adquirirlicencia для получения лицензии.");
+        assert_eq!(result.commands[0], ["/adquirirlicencia","Документы","Получить лицензию"]);
+    }
+}
+
+#[test]
 fn command_dictionary_uses_the_translation_request() {
     let response = chat(r#"{
         "translations":{"0":"Transport help","1":"Cars:"},

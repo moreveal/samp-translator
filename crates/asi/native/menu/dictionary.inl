@@ -113,13 +113,13 @@ const char *insertLabel() {
               "Натисніть команду, щоб вставити її в чат","点击命令填入聊天框");
 }
 const char *learnLabel() {
-    return tr("Пополнять из чата","Learn from chat","Додавати з чату","从聊天中收集");
+    return tr("Автосбор","Auto-collect","Автозбір","自动收集");
 }
 const char *learnHelp() {
-    return tr("Если есть новая команда, LLM получит всю пачку строк даже при выключенном переводе чата. Возможна плата.",
-              "An LLM receives the whole chat batch when it contains a new command, even with chat translation off. Charges may apply.",
-              "Якщо є нова команда, LLM отримає всю групу рядків навіть без перекладу чату. Можлива оплата.",
-              "即使关闭聊天翻译，含新命令的整批聊天内容也会发送给语言模型，可能收费。");
+    return tr("Новые команды из чата, диалогов и надписей отправляются в LLM вместе с текстом вокруг них. Работает и без перевода. Возможна плата.",
+              "New commands from chat, dialogs and on-screen text go to an LLM with surrounding text, even when translation is off. Charges may apply.",
+              "Нові команди з чату, діалогів і написів надходять до LLM разом із контекстом, навіть без перекладу. Можлива оплата.",
+              "聊天、对话框和屏幕上的新命令及其上下文会发送给语言模型，即使关闭翻译也会收集。可能收费。");
 }
 void insert(const std::string &name) {
     auto &s = state;

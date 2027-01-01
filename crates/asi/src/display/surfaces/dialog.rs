@@ -121,6 +121,9 @@ impl Window {
 
 impl Queue {
     fn list(&mut self, id: i32, style: i32, body: &[u8], now: Instant) {
+        if matches!(style, 2 | 4 | 5) {
+            crate::dictionary::observe(2, body, Page::ALL.get(self.page as usize).copied());
+        }
         if self.flags & 2 == 0 {
             return;
         }

@@ -255,7 +255,8 @@ impl Queue {
         let missing = retry.and_then(|r| r.dictionary.as_ref());
         let dictionary = if let Some(claim) = missing {
             claim.pending()
-        } else if self.is_llm() && (self.is_chat() || self.surface == 2) && attempt == Attempt::Incoming {
+        } else if self.is_llm() && (crate::contract::incoming_surface(self.surface) || self.surface == 512)
+            && attempt == Attempt::Incoming {
             crate::dictionary::request(&keys, self.observed.as_ref())
         } else { None };
         let dictionary_only = self.surface == 512 || retry.is_some_and(|r| r.dictionary_only);
@@ -523,7 +524,7 @@ impl Service {
         let queue = self.llm.as_ref().unwrap();
         let Some(job) = queue.sent.get(&row.id) else { return false };
         if job.obsolete || job.published.contains(&row.index) { return true; }
-        if !queue.is_llm() || !matches!(queue.surface, 1 | 2)
+        if !queue.is_llm() || !crate::contract::incoming_surface(queue.surface)
             || job.dictionary_only || job.attempt == Attempt::Draft
         {
             return false;
@@ -792,6 +793,29 @@ mod tests {
         assert!(chat.llm.as_ref().unwrap().chat_deadline.is_some());
         chat.reset_decoder();
         assert!(chat.llm.as_ref().unwrap().chat_deadline.is_none());
+    }
+
+    #[test]
+    fn dictionary_claims_all_incoming_surfaces_but_never_outgoing_fields() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap_or_else(|| "target".into()))
+            .join(format!("book-surfaces-{}", std::process::id()));
+        for surface in [1, 2, 4, 8, 16, 32, 256, 64, 128, 0] {
+            crate::dictionary::preview(&root, 70, || {
+                let (mut service, requests, _replies) = super::super::tests::ready_llm(surface);
+                service.request("Usa /adquirirlicencia, /pagardeposito o /registrarveh");
+                service.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+                assert!(service.poll());
+                let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
+                if matches!(surface, 0 | 64 | 128) {
+                    assert!(batch.dictionary.is_empty());
+                } else {
+                    assert_eq!(batch.dictionary, ["/adquirirlicencia", "/pagardeposito", "/registrarveh"]);
+                    assert!(batch.categories.iter().any(|name| name == "Транспорт"));
+                }
+                1
+            });
+        }
     }
 
     #[test]

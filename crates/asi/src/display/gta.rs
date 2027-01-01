@@ -319,6 +319,8 @@ pub(crate) fn replacement(
     until: Option<Instant>,
     out: &mut [u8],
 ) -> bool {
+    let page = matches!(field, Field::MenuLabel(_)).then_some(Page::Utf8);
+    crate::dictionary::observe(16, bytes, page);
     let Ok(mut draws) = DRAWS.try_lock() else {
         return false;
     };

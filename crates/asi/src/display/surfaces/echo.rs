@@ -212,6 +212,9 @@ impl Queue {
         base: u32,
         now: Instant,
     ) -> Option<String> {
+        if let Some(&page) = Page::ALL.get(self.page as usize) {
+            crate::dictionary::observe(kind.route(), bytes, Some(kind.encoding(page)));
+        }
         if self.flags & kind.settings_bit() == 0 {
             return None;
         }
