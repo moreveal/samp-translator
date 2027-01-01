@@ -151,6 +151,17 @@ For four seconds after you send a message, the plugin shows your original wordin
 
 [Player guide](docs/USAGE.md) · [Translation models](docs/MODELS.md)
 
+**Translation cache** · Disk caching is on by default for incoming text. Press **Ctrl + Alt + T** and select **Translation cache** under **Incoming translation** to see saved translations, hits since connecting and disk usage. You can turn it off for this server without erasing saved entries or disabling reuse in memory. To delete saved translations, choose **This server** or **All servers** under **Clear cache** and confirm.
+
+<details>
+<summary>When translations are saved and what stays on disk</summary>
+
+The plugin can reuse an answer from memory immediately. It saves the answer to disk after three appearances at least 10 seconds apart, or when the text returns in a later game launch. Redrawing the same line doesn't count. If a line appears once per launch, the third launch can reuse the saved translation. Language model results also require matching context, such as recent chat or dialog headings.
+
+The files in `%LOCALAPPDATA%/SAMPTranslator/v1/servers/<ip_port>/cache` are compressed and encrypted. The plugin keeps no separate log of source messages. Saved translations can still contain personal information.
+
+</details>
+
 **Command dictionary** · Hover over **Dictionary** to see how many commands are saved for this server. Search by command, category or description. Click a row to open chat and fill the empty input. Add any arguments and press Enter to send. The pencil edits an entry and the bin asks before deleting it. Use **Add** to create an entry. Pick a category or type a new one and click its icon to change it. The pencil in a category header changes its name and icon for every command in that category, including entries outside the search results.
 
 **Auto-collect** is off by default for each server. It looks for new commands in chat, dialogs, speech bubbles, 3D labels, screen text, browser interfaces and object text. The LLM can describe commands in the same request as the translation. A separate dictionary model can collect them even when translation is local or off. The provider can receive the full batch with headings, nearby text and the server's category names. Drafts and password fields are excluded. The model is asked to reuse matching categories. New categories start with a capital letter. Renaming a category preserves your spelling. Services without streaming may receive a separate dictionary request. Charges may apply. Saved entries take priority over suggestions. Chat keeps the original command spelling. The dictionary lists compact alternatives separately. For example, `/(open)(close)door` gives `/opendoor` and `/closedoor`. The model is asked to skip commands the server rejects and meanings it cannot establish.

@@ -327,14 +327,15 @@ static int checkUiFonts(IDirect3DDevice9 *d, HWND window, Frame frame, const wch
 }
 
 // Use a real render target at each test size without moving the client window.
-static int dictionaryCapture(IDirect3DDevice9 *d, const Frame &f, int check, const wchar_t *image) {
+static int panelCapture(IDirect3DDevice9 *d, const Frame &f, int check, const wchar_t *image) {
     IDirect3DSurface9 *previous = nullptr, *target = nullptr;
     Frame sample = f;
-    // dictionary::preview owns an isolated book under the fixture profile.
+    // Both the sample dictionary and cache statistics use an isolated profile.
     sample.profile = 0;
     sample.status = 0;
     const bool compact = check == 64;
-    const bool shortPanel = check == 62 || check == 63 || check == 65 || check == 66 || check == 68 || check == 73;
+    const bool shortPanel = check == 62 || check == 63 || check == 65 || check == 66 || check == 68 ||
+                            check == 73 || check == 74 || check == 75;
     const unsigned width = compact ? 448 : shortPanel ? 680 : 740;
     const unsigned height = compact ? 360 : shortPanel ? 442 : 674;
     if (FAILED(d->GetRenderTarget(0, &previous))) return -__LINE__;
@@ -382,8 +383,8 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     auto f = current();
     if (!f)
         return check ? -__LINE__ : 0;
-    if ((check >= 60 && check <= 71) || check == 73)
-        return dictionaryCapture(d, *f, check, image);
+    if ((check >= 60 && check <= 71) || (check >= 73 && check <= 75))
+        return panelCapture(d, *f, check, image);
     if (check == 58)
         return checkUiFonts(d, window, *f, image);
     if (check == 59) {

@@ -42,9 +42,43 @@ struct ChatViewState {
     status: i32,
     answer_revision: u64,
     routed_revision: u64,
+    memory_revision: u64,
     replacement_history: bool,
     visible: bool,
     flags: u32,
+}
+
+// A server change does not necessarily empty the native chat ring. Leave
+// retained rows on the native path until new arrivals move them off the ring.
+fn appended_rows<'a>(
+    previous: &[client::Row],
+    rows: &'a [client::Row],
+    inherited: &mut usize,
+) -> &'a [client::Row] {
+    let retained = client::retained(previous, rows);
+    *inherited = inherited.saturating_sub(previous.len() - retained);
+    &rows[retained..]
+}
+
+#[test]
+fn previous_server_rows_never_enter_a_new_translation_window() {
+    let row = |slot, stamp| client::Row {
+        slot, stamp, prefix: vec![], body: b"repeated text".to_vec(),
+        prefix_color: 0, color: 0,
+    };
+    let old = [row(0, 1), row(1, 2), row(2, 3)];
+    let mut inherited = old.len();
+    assert!(appended_rows(&old, &old, &mut inherited).is_empty());
+    assert_eq!(inherited, 3);
+    let first = [row(0, 2), row(1, 3), row(2, 4)];
+    assert_eq!(appended_rows(&old, &first, &mut inherited), &first[2..]);
+    assert_eq!(&first[inherited..], &first[2..]);
+    let next = [row(0, 4), row(1, 5), row(2, 6)];
+    assert_eq!(appended_rows(&first, &next, &mut inherited), &next[1..]);
+    assert_eq!(inherited, 0);
+    inherited = next.len();
+    assert!(appended_rows(&next, &[], &mut inherited).is_empty());
+    assert_eq!(inherited, 0);
 }
 
 pub(crate) fn session(
@@ -74,6 +108,7 @@ pub(crate) fn session(
     let mut resolver = client::Resolver::default();
     let mut connection = resolver.connection(source.server());
     let mut profile = next_profile();
+    let mut memory = crate::memory::connect(prefs.as_deref(), connection.address.filter(|_| !demo));
     crate::dictionary::connect(prefs.as_deref(), connection.address.filter(|_| !demo), profile);
     if !demo {
         (mode, flags) = preferences::load(prefs.as_deref(), connection.address, legacy);
@@ -107,6 +142,7 @@ pub(crate) fn session(
                 status: 0,
                 answer_revision: 0,
                 routed_revision: 0,
+                memory_revision: 0,
                 replacement_history: false,
                 visible: true,
                 flags: features.select(mode, flags).frame,
@@ -131,6 +167,7 @@ pub(crate) fn session(
     let mut start = true;
     let mut last = None;
     let mut previous = Vec::new();
+    let mut inherited = 0;
     let mut echoes = crate::surfaces::ChatRows::default();
     let mut router = language::Router::default();
     let mut gta = crate::gta::Worker::default();
@@ -167,9 +204,14 @@ pub(crate) fn session(
         let events = diagnostics.record(&root, demo);
         let current = resolver.connection(source.server());
         if current != connection {
+            if !current.same_session(connection) {
+                inherited = previous.len();
+            }
             connection = current;
             gta = crate::gta::Worker::default();
             profile = next_profile();
+            drop(memory);
+            memory = crate::memory::connect(prefs.as_deref(), current.address.filter(|_| !demo));
             crate::dictionary::connect(prefs.as_deref(), current.address.filter(|_| !demo), profile);
             (mode, flags) = preferences::load(prefs.as_deref(), current.address, legacy);
             replacement::reset();
@@ -180,6 +222,7 @@ pub(crate) fn session(
             crate::surfaces::configure(0, page as u32);
             start = true;
         }
+        crate::memory::tick();
         dictionary_translation.tick(&root);
         let action = take_settings();
         if preview_checked
@@ -227,9 +270,9 @@ pub(crate) fn session(
         let language = server_language(mode);
         // Both CChat and the replacement SDK producers expose original bytes.
         // Keep the previous tail across reconnect to exclude retained old rows.
+        let previous_chat = &previous[inherited..];
         if !demo && rows != previous {
-            let retained = client::retained(&previous, &rows);
-            for row in &rows[retained..] {
+            for row in appended_rows(&previous, &rows, &mut inherited) {
                 detector.observe(&row.body, language);
             }
             let trusted = detector.trusted();
@@ -240,6 +283,7 @@ pub(crate) fn session(
                 saved_page = trusted;
             }
         }
+        let current_chat = &rows[inherited..];
         let codec = detector.active(language);
         if !demo {
             let state = if detector.trusted().is_some() {
@@ -332,6 +376,7 @@ pub(crate) fn session(
             status,
             answer_revision: service.as_ref().map_or(0, |s| s.revision),
             routed_revision: router.poll(),
+            memory_revision: crate::memory::revision(),
             replacement_history: external,
             visible,
             flags: selected.frame,
@@ -349,17 +394,17 @@ pub(crate) fn session(
         let chat_paths = CHAT_TRANSLATION | OUTGOING_INPUT;
         if last.is_none() || previous != rows || routes.outgoing() || toggled & chat_paths != 0 {
             let include = active && !demo && effective & chat_paths != 0;
-            crate::online::update_chat_history(if include { &rows } else { &[] }, codec);
+            crate::online::update_chat_history(if include { current_chat } else { &[] }, codec);
         }
-        let mut fresh_from = rows.len();
+        let mut fresh_from = current_chat.len();
         if refresh && !demo && visible {
             // Start a fresh observation when the history provider changes.
             let old = if last.is_some_and(|s| !s.visible || s.replacement_history != external) {
                 &[][..]
             } else {
-                &previous[..]
+                previous_chat
             };
-            fresh_from = echoes.update(old, &rows, codec);
+            fresh_from = echoes.update(old, current_chat, codec);
         }
         let mut items: Vec<Prepared> = Vec::new();
         crate::scheduler::Cycle {
@@ -373,7 +418,7 @@ pub(crate) fn session(
         }
         .dispatch(&mut scheduler, |mut service, router| {
             if refresh {
-                items = rows
+                items = current_chat
                     .iter()
                     .enumerate()
                     .rev()
@@ -396,7 +441,12 @@ pub(crate) fn session(
                             } else {
                                 None
                             };
-                        if let Some(s) = &mut worker { s.fresh = i >= fresh_from; }
+                        if let Some(s) = &mut worker {
+                            s.fresh = i >= fresh_from;
+                            if s.fresh && echo.is_none() {
+                                crate::memory::renew(1, &doc);
+                            }
+                        }
                         let item = prepare(r.clone(), &doc, echo, worker.as_deref_mut(), demo);
                         if let Some(s) = worker { s.fresh = false; }
                         item
@@ -405,7 +455,7 @@ pub(crate) fn session(
             }
         });
         if !demo {
-            listener.tick(&root, mode, &rows, &previous, codec,
+            listener.tick(&root, mode, current_chat, previous_chat, codec,
                 active && visible && effective & CHAT_TRANSLATION != 0, service.as_deref_mut());
         }
         if refresh {

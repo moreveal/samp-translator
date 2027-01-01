@@ -5,10 +5,12 @@ pub(crate) fn ready_llm(surface: u16) -> (Service, Receiver<(String, bool, bool)
     let (mut service, requests, replies) = ready_service(false);
     service.remote = Some(2);
     service.selected = surface;
-    service.llm = batch::Queue::new(&crate::contract::Route {
+    let route = crate::contract::Route {
         profile: crate::contract::Profile::preset(2),
         pair: "es-ru".into(), probe: false, catalog: false, cpu: false, fallback: None,
-    });
+    };
+    service.memory_route = memory_fingerprint(&route.pair, false, false, Some(&route));
+    service.llm = batch::Queue::new(&route);
     (service, requests, replies)
 }
 
@@ -23,6 +25,8 @@ pub(crate) fn ready_service(
     let (replies, rx) = mpsc::channel();
     let service = Service {
         languages: ("", ""),
+        memory_route: memory_fingerprint("es-ru", false, shared, None),
+        memory_answer: String::new(),
         llm: None,
         cpu: None,
         fresh: false,
@@ -60,6 +64,65 @@ pub(crate) fn ready_service(
         started: Instant::now(),
     };
     (service, requests, replies)
+}
+
+#[test]
+fn memory_routes_follow_decoder_and_both_cpu_packs() {
+    let cpu = memory_fingerprint("es-ru", false, false, None);
+    assert_ne!(cpu, [0; 32]);
+    assert_ne!(cpu, memory_fingerprint("ru-es", false, false, None));
+    assert_ne!(cpu, memory_fingerprint("es-ru", true, false, None));
+    assert_ne!(cpu, memory_fingerprint("es-ru", false, true, None));
+    assert_eq!(memory_fingerprint("xx-ru", false, false, None), [0; 32]);
+
+    let packs = "es-en m a\nes-en v b\nen-ru m c\nen-ru v d\n";
+    let pivot = cpu_revision("es-ru", packs).unwrap();
+    let direct = cpu_revision("en-ru", packs).unwrap();
+    let first = packs.replace("es-en m a", "es-en m z");
+    let second = packs.replace("en-ru v d", "en-ru v z");
+    assert_ne!(cpu_revision("es-ru", &first).unwrap(), pivot);
+    assert_ne!(cpu_revision("es-ru", &second).unwrap(), pivot);
+    assert_eq!(cpu_revision("en-ru", &first).unwrap(), direct);
+    assert!(cpu_revision("es-ru", "es-en m a\nes-en v b").is_none());
+}
+
+#[test]
+fn memory_routes_isolate_providers_without_binding_credentials() {
+    use crate::contract::{Profile, Route};
+    let mut route = Route {
+        profile: Profile::preset(10),
+        pair: "es-ru".into(),
+        probe: false,
+        catalog: false,
+        cpu: false,
+        fallback: None,
+    };
+    let digest = |route: &Route| memory_fingerprint(&route.pair, false, false, Some(route));
+    route.profile.model = "model".into();
+    route.profile.url = "https://example.invalid/v1".into();
+    let original = digest(&route);
+    assert_ne!(original, [0; 32]);
+    assert_ne!(original, memory_fingerprint("es-ru", false, false, None));
+    route.profile.key = "rotated".into();
+    route.profile.url.push('/');
+    assert_eq!(original, digest(&route));
+    let mut changed = route.clone();
+    changed.profile.model.push('2');
+    assert_ne!(original, digest(&changed));
+    changed = route.clone();
+    changed.profile.url.push('2');
+    assert_ne!(original, digest(&changed));
+    changed = route.clone();
+    changed.pair = "ru-es".into();
+    assert_ne!(original, digest(&changed));
+    changed = route.clone();
+    changed.profile.id = 7;
+    assert_ne!(original, digest(&changed));
+    route.fallback = Some(Profile::preset(1));
+    assert_eq!(digest(&route), [0; 32]);
+    route.fallback = None;
+    route.cpu = true;
+    assert_eq!(digest(&route), [0; 32]);
 }
 
 #[test]

@@ -98,17 +98,47 @@ impl Engine for Service {
         if self.failed.contains(key) {
             return Answer::Failed;
         }
+        let ticket = if !live && self.memory_route != [0; 32] {
+            crate::memory::ticket(&self.memory_route, self.memory_llm(), self.field, key)
+        } else { None };
+        if let Some(t) = ticket && !self.cache.contains_key(key) {
+            match t.lookup() {
+                crate::memory::Lookup::Pending => return Answer::Pending,
+                crate::memory::Lookup::Hit(value) if self.accept(key, &value) => {
+                    self.cached_heading(key);
+                    t.record(&value, true);
+                    // This answer is scoped to the current document. Do not
+                    // insert it into the shared, text-only session map.
+                    self.memory_answer = value;
+                    return Answer::Final(&self.memory_answer);
+                }
+                crate::memory::Lookup::Hit(_) => t.reject(),
+                crate::memory::Lookup::Miss => {}
+            }
+        }
         if live {
             if let Some(value) = self.draft(key) {
                 return Answer::Preview(value);
             }
         } else {
+            let before = self.admitted;
             self.request(key);
+            if self.admitted != before && let Some(t) = ticket {
+                self.bind_memory(key, t);
+            }
+            if ticket.is_some() && self.selected == 2 && self.cache.contains_key(key) {
+                self.cached_heading(key);
+            }
         }
         match self.cache.get(key) {
             Some(value) if self.paths.get(&self.selected).is_some_and(|p| p.supports_runs())
                 && !crate::alignment::validate_llm(key, value) => Answer::Failed,
-            Some(value) => Answer::Final(value),
+            Some(value) => {
+                if let Some(t) = ticket && self.confirmed_memory(key, &t) {
+                    t.record(value, false);
+                }
+                Answer::Final(value)
+            }
             None => Answer::Pending,
         }
     }
@@ -185,6 +215,27 @@ fn field_break(kind: Kind, value: &str) -> bool {
     matches!(kind, Kind::Tab | Kind::Newline) || kind == Kind::Control && value.eq_ignore_ascii_case("~n~")
 }
 
+// A numeric value filling the rest of a labelled field is independent of
+// the label. Keep the actual token on the native side, including its paint
+// and punctuation. Never infer this boundary inside a sentence.
+pub(crate) fn numeric_fields(doc: &Document) -> Vec<usize> {
+    let mut ids = Vec::new();
+    let mut label = false;
+    let mut value = None;
+    for (i,(kind,text)) in doc.spans().enumerate() {
+        if field_break(kind,text) {
+            ids.extend(value.take());
+            label = false;
+        } else if !matches!(kind,Kind::Color(_)) && !text.trim().is_empty() {
+            value = (label && kind == Kind::Number).then_some(i);
+            label = kind == Kind::Text && text.trim_end().ends_with([':', '：', '='])
+                && text.chars().any(char::is_alphabetic);
+        }
+    }
+    ids.extend(value);
+    ids
+}
+
 pub fn render(doc: &Document, engine: &mut impl Engine, source: u16, live: bool) -> Output {
     engine.surface(if live && source == 0 { 64 } else { source });
     let saved = engine.field();
@@ -200,6 +251,7 @@ pub fn render(doc: &Document, engine: &mut impl Engine, source: u16, live: bool)
             role: crate::contract::Role::Body, row: 0, column: 0,
         }));
     }
+    let _frame = crate::memory::frame(source, doc, engine.field(), live);
     let result = render_with(doc, engine, source, live, None).finish(doc, engine);
     engine.set_field(saved);
     result
@@ -263,11 +315,12 @@ fn render_with(
     let dialog = mode == Alignment::Llm && source == 2 && !live;
     let mut spans: Vec<(Kind, &str)> = Vec::new();
     let mut offset = 0;
-    for (kind, text) in doc.spans() {
+    let values = if incoming && source != 16 { numeric_fields(doc) } else { Vec::new() };
+    for (i, (kind, text)) in doc.spans().enumerate() {
         offset += text.len();
         // A model sees one phrase per style, including authored numeric tokens.
         // Keep the source document typed for local translation and validation.
-        let phrase = matches!(kind, Kind::Text | Kind::Number)
+        let phrase = kind == Kind::Text || (kind == Kind::Number && values.binary_search(&i).is_err())
             || kind == Kind::Literal && matches!(text, "[" | "]");
         if (llm && source != 16 && phrase)
             || (incoming && matches!(kind, Kind::Text | Kind::Command | Kind::Name | Kind::Literal))

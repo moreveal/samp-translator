@@ -92,6 +92,13 @@ pub(crate) struct Connection {
     pub(crate) address: Option<SocketAddr>,
 }
 
+impl Connection {
+    // Resolving a hostname can fill the address after chat has already arrived.
+    pub(crate) fn same_session(self, previous: Self) -> bool {
+        self.generation == previous.generation
+    }
+}
+
 impl Resolver {
     pub(crate) fn connection(&mut self, server: Option<Server>) -> Connection {
         let address = self.poll(server, Instant::now(), lookup);
@@ -163,6 +170,18 @@ mod tests {
     }
     fn unexpected(_: &str) -> Option<Reply> {
         panic!("unexpected lookup")
+    }
+
+    #[test]
+    fn late_dns_keeps_current_chat_but_a_new_connection_does_not() {
+        let pending = Connection { generation: 1, address: None };
+        let resolved = Connection {
+            address: Some("192.0.2.1:7777".parse().unwrap()),
+            ..pending
+        };
+        assert!(resolved != pending && resolved.same_session(pending));
+        let reconnect = Connection { generation: 2, ..resolved };
+        assert!(!reconnect.same_session(resolved));
     }
 
     #[test]

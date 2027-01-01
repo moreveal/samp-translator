@@ -181,8 +181,16 @@ impl SavedSettings {
 
 // Encrypt the complete endpoint/key binding for the current Windows user.
 fn protect(bytes: &[u8], encrypt: bool) -> Option<Vec<u8>> {
+    protect_bounded(bytes, encrypt, 131072)
+}
+
+pub(crate) fn protect_cache(bytes: &[u8], encrypt: bool) -> Option<Vec<u8>> {
+    protect_bounded(bytes, encrypt, 8 << 20)
+}
+
+fn protect_bounded(bytes: &[u8], encrypt: bool, limit: usize) -> Option<Vec<u8>> {
     use std::ptr::{null, null_mut};
-    if bytes.is_empty() || bytes.len() > 131072 {
+    if bytes.is_empty() || bytes.len() > limit {
         return None;
     }
     let bytes = if encrypt {
@@ -221,7 +229,12 @@ fn protect(bytes: &[u8], encrypt: bool) -> Option<Vec<u8>> {
                 &mut dst,
             )
         };
-        if ok == 0 {
+        if ok == 0 || dst.pbData.is_null() {
+            return None;
+        }
+        let payload_limit = if encrypt { limit - 32 } else { limit };
+        if dst.cbData == 0 || dst.cbData as usize > payload_limit {
+            LocalFree(dst.pbData.cast());
             return None;
         }
         let out = std::slice::from_raw_parts(dst.pbData, dst.cbData as usize).to_vec();
@@ -756,6 +769,16 @@ impl Session {
     }
 }
 #[test]
+fn cache_capacity_does_not_expand_encrypted_profile_limits() {
+    let bytes = vec![b'x'; 150_000];
+    assert!(protect(&bytes, true).is_none());
+    let sealed = protect_cache(&bytes, true).unwrap();
+    assert!(protect(&sealed, false).is_none());
+    assert_eq!(protect_cache(&sealed, false).unwrap(), bytes);
+    assert!(protect_cache(&vec![0; (8 << 20) + 1], true).is_none());
+}
+
+#[test]
 fn encrypted_profiles_reject_damage() {
     let mut cfg = Settings::default();
     cfg.profiles[2].key = "fixture-key".into();
@@ -870,6 +893,7 @@ pub(crate) fn visible_document(doc: &samp_text::Document) -> Option<String> {
 // Read original chat bodies before the display pass. Editor submissions and
 // translated display runs are not history sources.
 pub(crate) fn update_chat_history(rows: &[crate::client::Row], page: samp_text::Page) {
+    crate::memory::reset_history();
     CHAT_HISTORY.with_borrow_mut(|chat| {
         chat.clear();
         if rows.is_empty() || !PATH_CONTEXT.with_borrow(|path| {
@@ -898,6 +922,10 @@ pub(crate) fn visible_key(key: &str) -> std::borrow::Cow<'_, str> {
         Some(runs) => Cow::Owned(runs.replace('\x1f', "")),
         None => Cow::Borrowed(key),
     }
+}
+
+pub(crate) fn with_chat_history<T>(f: impl FnOnce(&[Reference]) -> T) -> T {
+    CHAT_HISTORY.with_borrow(|chat| f(chat))
 }
 
 pub(crate) fn chat_context(targets: &[String]) -> Vec<Reference> {

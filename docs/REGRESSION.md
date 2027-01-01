@@ -1,5 +1,13 @@
 # Regression checklist
 
+## Translation cache
+
+Run the ASI tests under `memory::` and the route fingerprint tests. The release script requires the independent-process test, a cold 8,000-byte answer, 10,000 price changes, a rejected streamed answer, numeric and command validation, partial dialog reuse and the two clear actions. All disk fixtures use isolated roots under `target/`. Inspect DX9 cases 74 and 75 in `translation-cache.bmp` and `translation-cache-clear.bmp`. Case 74 clicks **Translation cache** in the incoming section. Both captures use example data. The confirmation must keep Cancel under the pointer.
+
+On a private client, open the same help window in three separate processes on the same server and route. Check the original on hover and compare model admissions on the third launch. Change one item, then the heading. Check that unseen cells still see the heading. Repeat with local translation, a streaming connection and a non-streaming provider. Change the model, reverse direction and switch ports. Confirm that cached incoming translations never become outgoing drafts. Disable saving and restart, then clear the server and verify the dictionary remains. Test a read-only cache, an interrupted save and a damaged partition. See [storage and admission](CACHE.md).
+
+## Client checks
+
 For unavailable incoming features, inspect fixture cases 51 and 52 (`disabled-label` in English and `disabled-bubble` in Russian). Hover the label and switch. Check that the tooltip identifies the unavailable feature and explains where to look for details. Save another setting while a route is missing. Restore the route and check that the previous switch choice returns.
 
 For replacement chat fonts, run room_font_refresh_preserves_selected_face_and_icons, room_profile and previous_room_image with the current and historical images. Verify full and limited faces, a changed glyph index, a missing replacement, preserved color tags and non-Latin input. On a private client switch fonts while the same translated message is visible. Check row widths, tabs, settings, icons, original text on hover and unchanged outgoing Unicode.

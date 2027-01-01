@@ -26,16 +26,16 @@ impl Answers {
             + size_of::<(String, (String, u64, std::cell::Cell<u64>, usize))>()
             + 24
     }
-    pub(super) fn remove(&mut self, key: &str) {
+    pub(crate) fn remove(&mut self, key: &str) {
         if let Some((_, (_, _, _, charge))) = self.items.remove_entry(key) {
             self.bytes -= charge;
         }
     }
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.items.clear();
         self.bytes = 0;
     }
-    pub(super) fn insert(&mut self, key: String, value: String) -> Vec<String> {
+    pub(crate) fn insert(&mut self, key: String, value: String) -> Vec<String> {
         self.remove(&key);
         let charge = Self::charge(&key, &value);
         let mut removed = Vec::new();

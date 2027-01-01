@@ -731,6 +731,7 @@ pub fn tick(
     };
     outgoing::tick_draft(mode, svc.as_deref(), root, reverse, draft);
     let Some(svc) = svc else { return };
+    if reset_dialog { crate::memory::reset_dialog(); }
     if reset_dialog && let Some(path) = svc.paths.get_mut(&Surface::Dialog.route()) {
         path.reset_decoder();
     }

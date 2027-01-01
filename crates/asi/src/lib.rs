@@ -38,6 +38,8 @@ mod world;
 mod alignment;
 #[path = "translation/language.rs"]
 mod language;
+#[path = "translation/memory.rs"]
+mod memory;
 #[path = "translation/pipeline.rs"]
 mod pipeline;
 #[path = "translation/scheduler.rs"]

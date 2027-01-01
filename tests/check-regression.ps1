@@ -58,6 +58,16 @@ if ($versions['1.4'] -notmatch 'DX9 checks 18[–-]35' -or $versions['1.9'] -not
 }
 # st_check_editor is a native callback. Only a completed DX9 run covers it.
 $required.Remove('st_check_editor')
+foreach ($test in @('independent_processes_promote_then_reuse_the_same_translation',
+                     'large_answers_fill_and_reopen_all_partitions',
+                     'a_large_cold_answer_wakes_the_session_without_issuing_a_translation',
+                     'a_retracted_streamed_row_never_becomes_a_disk_candidate',
+                     'restored_answers_replay_live_values_and_cpu_never_sends_a_warm_query',
+                     'llm_only_detaches_complete_numeric_fields_and_never_uses_changed_commands',
+                     'warm_dialog_sends_only_new_cells_with_the_original_heading',
+                     'opt_out_and_clear_isolate_servers_and_reject_late_results')) {
+    $required[$test] = "memory::tests::$test"
+}
 if ($ListCases) { return ($required.Values | Sort-Object) }
 
 # Cargo writes suite names to stderr, outside the tee'd release log. Identify
@@ -132,6 +142,7 @@ $captures = @('preview','menu','paused','draft','command-draft','command-id','wa
               'dictionary','dictionary-ru','dictionary-edit','dictionary-translate',
               'dictionary-compact','dictionary-search','dictionary-empty','dictionary-remove',
               'dictionary-menu','dictionary-use','dictionary-settings','dictionary-clear','dictionary-rename','dialog-draft',
+              'translation-cache','translation-cache-clear',
               'disabled-label','disabled-bubble','paused-chat','enabled-chat','chat-before','chat-after')
 foreach ($language in 'ru','en','uk') {
     foreach ($tip in 'power','swap','model','paused','screen') { $captures += "tip-$language-$tip" }
@@ -174,7 +185,8 @@ foreach ($capture in $captures) {
         }
     } finally { $reader.Dispose() }
 }
-foreach ($pair in @(@('paused-chat','enabled-chat'), @('chat-before','chat-after'))) {
+foreach ($pair in @(@('paused-chat','enabled-chat'), @('chat-before','chat-after'),
+                     @('translation-cache','translation-cache-clear'))) {
     $before = Get-FileHash -LiteralPath (Get-CurrentPreviewFile "$($pair[0]).bmp").FullName
     $after = Get-FileHash -LiteralPath (Get-CurrentPreviewFile "$($pair[1]).bmp").FullName
     if ($before.Hash -eq $after.Hash) { throw "No visible change between $($pair[0]) and $($pair[1])" }

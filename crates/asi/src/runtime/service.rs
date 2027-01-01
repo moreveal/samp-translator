@@ -39,7 +39,7 @@ pub(crate) fn valid_translation(value: &str) -> bool {
     true
 }
 #[path = "service/cache.rs"]
-mod cache;
+pub(crate) mod cache;
 pub(crate) use cache::ANSWER_COUNT;
 use cache::Answers;
 #[cfg(test)]
@@ -55,6 +55,8 @@ pub(crate) use recovery::Retry;
 
 pub struct Service {
     pub(crate) languages: (&'static str, &'static str),
+    pub(crate) memory_route: [u8; 32],
+    pub(crate) memory_answer: String,
     llm: Option<batch::Queue>,
     cpu: Option<local::Local>,
     pub(crate) fresh: bool,
@@ -169,6 +171,87 @@ fn game_storage_is_shared_but_demos_are_isolated() {
     std::fs::remove_dir(base).unwrap();
 }
 
+// Match the exact CPU model legs verified by worker::cpu::open_backend. Ignore
+// download mirrors and pack sizes. Only the active weights and vocabularies
+// contribute to a route, including both legs of a translation via English.
+fn cpu_revision(pair: &str, manifest: &str) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let (src, dst) = pair.split_once('-')?;
+    if src == dst {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let mut leg = |name: &str| {
+        let mut count = 0;
+        for line in manifest.lines() {
+            let mut fields = line.split_whitespace();
+            if fields.next() != Some(name) {
+                continue;
+            }
+            let id = fields.nth(1)?;
+            hash.update(id.as_bytes());
+            count += 1;
+        }
+        matches!(count, 2 | 3).then_some(())
+    };
+    if src == "en" || dst == "en" {
+        leg(pair)?;
+    } else {
+        leg(&format!("{src}-en"))?;
+        leg(&format!("en-{dst}"))?;
+    }
+    Some(hash.finalize().into())
+}
+
+// Bump the relevant revision for changes to model inputs or decoder behavior.
+// Neither the connection slot nor its credentials identify a translation model.
+fn memory_fingerprint(
+    pair: &str,
+    beam: bool,
+    shared_gpu: bool,
+    network: Option<&crate::contract::Route>,
+) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(pair.as_bytes());
+    hash.update([0]);
+    if let Some(route) = network {
+        let p = &route.profile;
+        // A probe, routing owner or worker with an implicit fallback cannot
+        // attest to a single provider. Explicit fallback has its own Service.
+        if route.probe
+            || route.catalog
+            || route.cpu
+            || route.fallback.is_some()
+            || !matches!(p.id, 1..=14 | 16)
+            || route.pair != pair
+        {
+            return [0; 32];
+        }
+        hash.update(b"online-v1");
+        hash.update([p.id as u8]);
+        let endpoint = p.url.trim_end_matches('/');
+        hash.update((endpoint.len() as u32).to_le_bytes());
+        hash.update(endpoint.as_bytes());
+        hash.update(p.model.as_bytes());
+    } else if shared_gpu {
+        hash.update(b"madlad-v1");
+        for line in include_str!("../../../worker/gpu/files.txt").lines() {
+            if let Some(id) = line.split_whitespace().nth(2) {
+                hash.update(id.as_bytes());
+            }
+        }
+    } else {
+        hash.update(b"firefox-v1");
+        hash.update([u8::from(beam)]);
+        let Some(revision) = cpu_revision(pair, include_str!("../../../worker/models.txt")) else {
+            return [0; 32];
+        };
+        hash.update(revision);
+    }
+    hash.finalize().into()
+}
+
 impl Service {
     pub fn launch(root: PathBuf, pair: &'static str, beam_search: bool) -> Option<Self> {
         Self::spawn(root, pair, beam_search, None, false, None).map(|p| p.0)
@@ -202,6 +285,7 @@ impl Service {
     ) -> Option<(Self, Option<Self>)> {
         let (src, dst) = pair.split_once('-')?;
         let shared = gpu.is_some();
+        let memory_route = memory_fingerprint(pair, beam_search, shared, network.as_ref());
         let remote = network.as_ref().map(|n| n.profile.id);
         let mut llm = network.as_ref().and_then(batch::Queue::new);
         if let Some(queue) = &mut llm {
@@ -385,6 +469,12 @@ impl Service {
         let mut restart = restart;
         let mut make = |rx, reverse| Self {
             languages: if reverse { (dst, src) } else { (src, dst) },
+            memory_route: if reverse {
+                memory_fingerprint(&format!("{dst}-{src}"), false, true, None)
+            } else {
+                memory_route
+            },
+            memory_answer: String::new(),
             llm: llm.take(),
             cpu: (!shared && remote.is_none()).then(local::Local::default),
             fresh: false,
@@ -457,6 +547,7 @@ impl Service {
         self.paths.clear();
         self.path_errors.clear();
         self.cache.clear();
+        self.memory_answer.clear();
         self.history = Default::default();
         self.boundaries.clear();
         self.failed.clear();
@@ -466,7 +557,7 @@ impl Service {
             *snapshot = None;
         }
     }
-    fn accept(&mut self, key: &str, value: &str) -> bool {
+    pub(crate) fn accept(&mut self, key: &str, value: &str) -> bool {
         if self.supports_runs() {
             return crate::alignment::validate_llm(key, value);
         }
@@ -668,6 +759,10 @@ impl Service {
     pub(crate) fn supports_runs(&self) -> bool {
         self.llm.as_ref().is_some_and(batch::Queue::is_llm)
     }
+    pub(crate) fn memory_llm(&self) -> bool {
+        // The user-visible connection index can differ from the provider ID.
+        self.supports_runs()
+    }
     pub fn request(&mut self, key: &str) {
         self.enqueue(key, false)
     }
@@ -696,6 +791,7 @@ impl Service {
                 self.boundaries.remove(&full);
             }
         }
+        self.forget_memory(old);
         self.cache.remove(old);
         self.failed.remove(old);
     }

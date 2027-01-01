@@ -63,6 +63,9 @@ struct RetryBatch {
 
 pub(super) struct Queue {
     waiting: VecDeque<(String, bool)>,
+    // Bound a final reply to its original cache scope. Early SSE rows and
+    // out-of-scope uses of a session answer cannot populate disk storage.
+    memory: HashMap<String, crate::memory::Ticket>,
     arrivals: VecDeque<Instant>,
     chat_deadline: Option<Instant>,
     observed: Option<(u64, Vec<String>)>,
@@ -105,6 +108,7 @@ impl Queue {
         }
         Some(Self {
             waiting: Default::default(),
+            memory: Default::default(),
             arrivals: Default::default(),
             chat_deadline: None,
             observed: None,
@@ -124,6 +128,7 @@ impl Queue {
     }
 
     pub fn reset(&mut self) {
+        self.memory.clear();
         self.waiting.clear();
         self.arrivals.clear();
         self.chat_deadline = None;
@@ -301,22 +306,17 @@ impl Queue {
             batch.surface, batch.items.len(), batch.dictionary.len(),
             batch.retry.values().flatten().filter(|v| v.is_some()).count()
         ));
+        if !dictionary_only {
+            for key in &batch.items {
+                if self.memory.get(key).is_some_and(|ticket| !ticket.current()) {
+                    self.memory.remove(key);
+                }
+            }
+        }
         // Only split dialogs need references from an earlier request.
         if self.surface == 2 && attempt == Attempt::Incoming && self.is_llm() {
             for key in &batch.items {
-                use crate::contract::Role;
-                let field = self.fields.get(key).copied();
-                if !field.is_some_and(|f| matches!(f.role, Role::Title | Role::Header)) {
-                    continue;
-                }
-                self.references.retain(|(old, _)| *old != field);
-                let plain = key.trim_start_matches('\x1e').replace('\x1f', "");
-                if plain.len() <= 256 {
-                    self.references.push_back((field, plain));
-                    if self.references.len() > crate::online::CHAT_LIMIT {
-                        self.references.pop_front();
-                    }
-                }
+                self.remember_heading(self.fields.get(key).copied(), key);
             }
         }
         self.sent.insert(
@@ -410,6 +410,17 @@ impl Queue {
         }
     }
 
+    fn remember_heading(&mut self, field: Option<crate::contract::Field>, key: &str) {
+        use crate::contract::Role;
+        if !field.is_some_and(|f| matches!(f.role, Role::Title | Role::Header)) { return; }
+        self.references.retain(|(old, _)| *old != field);
+        let plain = crate::online::visible_key(key);
+        if plain.len() <= 256 {
+            self.references.push_back((field, plain.into_owned()));
+            if self.references.len() > crate::online::CHAT_LIMIT { self.references.pop_front(); }
+        }
+    }
+
     fn blocked(&self) -> bool {
         let now = Instant::now();
         self.limit
@@ -422,6 +433,28 @@ impl Queue {
 }
 
 impl Service {
+    pub(crate) fn forget_memory(&mut self, key: &str) {
+        if let Some(q) = &mut self.llm { q.memory.remove(key); }
+    }
+
+    pub(crate) fn bind_memory(&mut self, key: &str, ticket: crate::memory::Ticket) {
+        if let Some(q) = &mut self.llm && q.memory.len() < ANSWER_COUNT * 2 {
+            q.memory.insert(key.to_owned(), ticket);
+        }
+    }
+
+    pub(crate) fn confirmed_memory(&self, key: &str, ticket: &crate::memory::Ticket) -> bool {
+        self.llm.as_ref().is_none_or(|q| q.memory.get(key).is_some_and(|v| v.matches(ticket))
+            && !q.contains(key))
+    }
+
+    pub(crate) fn cached_heading(&mut self, key: &str) {
+        if self.selected == 2 && let Some(q) = &mut self.llm && q.is_llm() {
+            if q.surface == 0 { q.surface = 2; }
+            if q.surface == 2 { q.remember_heading(self.field, key); }
+        }
+    }
+
     // Let the real chat queue claim the names before a cache hit or a skipped
     // translation falls back to dictionary-only collection.
     pub(crate) fn collecting_chat(&mut self, epoch: u64, rows: &[String]) -> bool {
@@ -622,6 +655,10 @@ impl Service {
                 }
                 if report.status == 2 {
                     accepted += 1;
+                    if job.attempt != Attempt::Draft
+                        && let Some(ticket) = self.llm.as_ref().unwrap().memory.get(&key) {
+                        ticket.record(&text, false);
+                    }
                     if !published || self.cache.get(&key) != Some(&text) {
                         self.store_row(key, text);
                     }

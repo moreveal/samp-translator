@@ -189,6 +189,8 @@ pub(super) fn check_preview(
         (70, "dictionary-settings.bmp"),
         (71, "dictionary-clear.bmp"),
         (73, "dictionary-rename.bmp"),
+        (74, "translation-cache.bmp"),
+        (75, "translation-cache-clear.bmp"),
     ] {
         let path: Vec<_> = root
             .join(file)

@@ -37,6 +37,13 @@ Choose **On this PC** to use Firefox Translations. The Russian-to-English pack u
 - Enable dialog replies separately. Password fields are excluded. Use Enter if another plugin handles the confirmation button.
 - Server limits still apply. Confirm each part of a long outgoing message separately. The mod avoids replacing unsupported characters with question marks.
 
+## Translation cache
+
+The plugin can reuse incoming translations from memory immediately. By default it also saves translations to disk per server after three appearances at least 10 seconds apart or a repeat in another game launch. Redrawing a line doesn't count. A line seen once per launch can use its saved answer on the third launch. Language model results require matching context.
+
+Press **Ctrl + Alt + T** and select **Translation cache** under **Incoming translation** for saved counts, hits since connecting and disk usage. Turning off disk caching for this server keeps existing files and allows reuse in memory. To remove saved translations, choose **This server** or **All servers** under **Clear cache** and confirm.
+
+Compressed, encrypted files live in `%LOCALAPPDATA%/SAMPTranslator/v1/servers/<ip_port>/cache`. The plugin keeps no separate source message log. Saved translations may contain personal information.
 
 ## Compatibility and support
 

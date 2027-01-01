@@ -28,6 +28,8 @@ pub(super) fn render_window(
     if svc.alignment() != Alignment::Llm {
         return;
     }
+    let _scope = crate::memory::dialog(tasks.iter().filter(|(task, _)| task.kind == kind)
+        .map(|(task, field)| (*field, task.raw.as_ref())));
     let mut completed = Vec::new();
     let mut pending = false;
     let saved = svc.field;

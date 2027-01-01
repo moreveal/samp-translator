@@ -514,6 +514,166 @@ void featureTip(unsigned bit, bool available, bool toggle, const char *help) {
     EndTooltip();
 }
 
+extern "C" unsigned translation_cache(unsigned action, unsigned *out);
+namespace diskCache {
+enum Action : unsigned { Query, Enable, Disable, ClearServer, ClearAll };
+enum Status : unsigned { Unavailable, Loading, Ready, Error };
+struct Page {
+    bool open = false;
+    Action pending = Query;
+    unsigned sample[6] = {1, 847120, 3870208, 126, 918, Ready};
+};
+Page page;
+const char *title() {
+    return tr("Кэш переводов","Translation cache","Кеш перекладів","翻译缓存");
+}
+ImVec2 linkCenter;
+void link(float width) {
+    using namespace ImGui;
+    const auto at = GetCursorScreenPos();
+    if (InvisibleButton("##cache",{width,24})) {
+        panel = false;
+        page.open = true;
+    }
+    const auto end = GetItemRectMax();
+    linkCenter = {at.x+width*.5f,at.y+12};
+    const bool hot = IsItemHovered() || IsItemActive();
+    auto draw = GetWindowDrawList();
+    if (hot)
+        draw->AddRectFilled({at.x-6,at.y},end,book::tint(book::lilac,30),6);
+    const auto color = hot ? book::white : book::lilac;
+    draw->AddText({at.x,at.y+3},color,title());
+    book::symbol(book::Icon::Right,end.x-16,at.y+12,color);
+    book::tip(tr("Сохранённые переводы и место на диске","Saved translations and disk usage",
+                 "Збережені переклади та місце на диску","已保存的翻译和磁盘用量"));
+}
+void back() {
+    if (page.pending != Query) page.pending = Query;
+    else page = {};
+}
+void sizeLabel(char (&out)[32], unsigned bytes) {
+    constexpr const char *units[] = {"B","KiB","MiB","GiB"};
+    double value = bytes;
+    int unit = 0;
+    while (value >= 1024 && unit < 3) { value /= 1024; ++unit; }
+    snprintf(out,sizeof out,"%.*f %s",unit && value < 100 ? 1 : 0,value,units[unit]);
+}
+void draw(bool demo) {
+    using namespace ImGui;
+    using book::Icon;
+    using book::Tone;
+    unsigned stats[6]{};
+    auto apply = [&](Action action) {
+        if (!demo) return translation_cache(action,stats) != 0;
+        auto &data = page.sample;
+        if (action == Enable || action == Disable) data[0] = action == Enable;
+        if (action == ClearServer || action == ClearAll) {
+            data[2] = action == ClearAll ? 0 : data[2] - data[1];
+            data[1] = data[4] = 0;
+        }
+        std::copy_n(data,6,stats);
+        return true;
+    };
+    const bool attached = apply(Query);
+    const bool error = attached && stats[5] == Error;
+    const bool ready = error || (attached && stats[5] == Ready);
+    if (!ready) page.pending = Query;
+    const auto size = GetIO().DisplaySize;
+    constexpr float width = 448;
+    const float height = error ? 356.f : 328.f;
+    SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Always,{.5f,.5f});
+    SetNextWindowSize({width,height});
+    PushStyleVar(ImGuiStyleVar_WindowRounding,16);
+    PushStyleVar(ImGuiStyleVar_WindowPadding,{18,14});
+    PushStyleColor(ImGuiCol_WindowBg,IM_COL32(22,18,33,255));
+    PushStyleColor(ImGuiCol_Border,IM_COL32(79,65,112,255));
+    Begin("###translation-cache",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse);
+    const auto top = GetWindowPos();
+    const float x = top.x+18, w = width-36;
+    float y = top.y;
+    auto d = GetWindowDrawList();
+    book::gradient({top.x+1,y+1},{top.x+width-1,y+56},IM_COL32(52,36,82,255),IM_COL32(32,26,49,255),
+                   15,ImDrawFlags_RoundCornersTop);
+    d->AddLine({top.x+1,y+56},{top.x+width-1,y+56},book::line);
+    const bool leave = book::action("##back",{x-5,y+13},30,30,Icon::Back,nullptr,Tone::Plain,book::backLabel());
+    book::label(x+34,y+28,book::white,title());
+    if (!ready) {
+        const bool loading = attached && stats[5] == Loading;
+        book::emptyState(x,y+56,w,height-56,
+            loading ? tr("Загрузка кэша…","Loading cache…","Завантаження кешу…","正在加载缓存…") :
+                      tr("Кэш недоступен","Cache unavailable","Кеш недоступний","缓存不可用"),
+            loading ? "" : tr("Подключитесь к серверу.","Connect to a server.","Підключіться до сервера.","请连接服务器。"),
+            Icon::Folder);
+    } else {
+        if (error) {
+            book::label(x,y+79,book::red,tr("Ошибка диска. Проверьте доступ или очистите кэш.",
+                "Disk error. Check access or clear the cache.",
+                "Помилка диска. Перевірте доступ або очистіть кеш.","磁盘错误。请检查访问权限或清除缓存。"));
+            y += 28;
+        }
+        unsigned on = stats[0];
+        SetCursorScreenPos({x,y+69});
+        BeginDisabled(page.pending != Query);
+        toggleRow(tr("Сохранять переводы этого сервера","Save translations for this server",
+                     "Зберігати переклади цього сервера","保存此服务器的翻译"),256,w,&on);
+        EndDisabled();
+        if (on != stats[0]) apply(on ? Enable : Disable);
+        char local[32],total[32],hits[32],stored[32];
+        sizeLabel(local,stats[1]);
+        sizeLabel(total,stats[2]);
+        snprintf(hits,sizeof hits,"%u",stats[3]);
+        snprintf(stored,sizeof stored,"%u",stats[4]);
+        d->AddRectFilled({x,y+106},{x+w,y+237},book::paper,10);
+        auto row = [&](int i, const char *name, const char *value) {
+            const float mid = y+124+32*i;
+            if (i) d->AddLine({x+13,mid-16},{x+w-13,mid-16},book::line);
+            book::label(x+13,mid,book::soft,name);
+            book::label(x+w-13-book::textWidth(value),mid,i == 1 ? book::palette[1] : book::white,value);
+        };
+        row(0,tr("Сохранено переводов","Saved translations","Збережено перекладів","已保存的翻译"),stats[0] ? stored : "—");
+        row(1,tr("Из кэша за сеанс","Cache hits this session","З кешу за сеанс","本次连接命中次数"),hits);
+        row(2,tr("Этот сервер","This server","Цей сервер","此服务器"),local);
+        row(3,tr("Все серверы","All servers","Усі сервери","所有服务器"),total);
+        const float half = (w-10)*.5f;
+        if (page.pending == Query) {
+            book::label(x,y+257,book::soft,tr("Очистить кэш","Clear cache","Очистити кеш","清除缓存"));
+            BeginDisabled(!error && !stats[1] && !stats[4]);
+            if (book::action("##clear-server",{x,y+275},half,36,Icon::Trash,
+                tr("Этот сервер","This server","Цей сервер","此服务器"),Tone::Soft))
+                page.pending = ClearServer;
+            EndDisabled();
+            BeginDisabled(!error && !stats[2] && !stats[4]);
+            if (book::action("##clear-all",{x+half+10,y+275},half,36,Icon::Trash,
+                tr("Все серверы","All servers","Усі сервери","所有服务器"),Tone::Soft))
+                page.pending = ClearAll;
+            EndDisabled();
+        } else {
+            book::label(x,y+257,book::red,page.pending == ClearAll ?
+                tr("Очистить кэш всех серверов?","Clear the cache for all servers?",
+                   "Очистити кеш усіх серверів?","清除所有服务器的缓存？") :
+                tr("Очистить кэш этого сервера?","Clear the cache for this server?",
+                   "Очистити кеш цього сервера?","清除此服务器的缓存？"));
+            // A second click at the original position always cancels.
+            const float cancelX = page.pending == ClearAll ? x+half+10 : x;
+            const float confirmX = page.pending == ClearAll ? x : x+half+10;
+            if (book::action("##confirm",{confirmX,y+275},half,36,Icon::Trash,
+                tr("Очистить","Clear","Очистити","清除"),Tone::Danger)) {
+                apply(page.pending);
+                page.pending = Query;
+            }
+            if (book::action("##cancel",{cancelX,y+275},half,36,Icon::None,
+                tr("Отмена","Cancel","Скасувати","取消"),Tone::Soft))
+                page.pending = Query;
+        }
+    }
+    End();
+    PopStyleColor(2);
+    PopStyleVar(2);
+    if (leave) back();
+}
+} // namespace diskCache
+
 void settings(const Frame &f) {
     using namespace ImGui;
     const int oldSrc = src, oldDst = dst, oldLocale = locale;
@@ -791,6 +951,8 @@ void settings(const Frame &f) {
                "Translate text on signs and other objects. Text embedded in images stays unchanged.",
                "Перекладати текст на вивісках, табличках та інших об’єктах. Написи на зображеннях залишаться без змін.",
                "翻译招牌、告示牌等物体上的文字。图片中的文字保持不变。"));
+    SameLine(pad + cell + gap);
+    diskCache::link(cell);
     section(tr("Перевод при отправке", "Outgoing translation", "Переклад перед надсиланням", "发送时翻译"), true);
     feature(tr("Сообщения в чат", "My chat messages", "Надсилання в чат", "我的聊天消息"), 256, 6,
             tr("Enter — отправить перевод\nRShift+Enter — отправить без перевода",
@@ -1406,8 +1568,10 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
     lateFrame=false;
     static unsigned menuProfile = 0;
     const bool escapeMenu = settingsCloseRequested.exchange(false);
-    if (escapeMenu && !book::state.open)
-        toggle = menu;
+    if (escapeMenu && !book::state.open) {
+        if (diskCache::page.open) diskCache::back();
+        else toggle = menu;
+    }
     if (toggle)
         menu = !menu;
     const bool checkResume = check == 53 || check == 54;
@@ -1428,6 +1592,7 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         (switchChinese && chineseMenuTest < 0) ||
         restoreChinese) {
         book::close();
+        diskCache::page = {};
         menuProfile = f.profile;
         SecureZeroMemory(&form, sizeof form);
         panel = false;
@@ -1475,6 +1640,22 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         book::state = {};
         bookCase = 0;
     }
+    const bool checkCache = demo && (check == 74 || check == 75);
+    static int cacheCase = 0, cachePass = 0;
+    if (checkCache) {
+        if (cacheCase != check) {
+            diskCache::page = {};
+            diskCache::page.open = check == 75;
+            cachePass = 0;
+        }
+        ++cachePass;
+        menu = true;
+        panel = false;
+        hint = {};
+        menuProfile = f.profile;
+        locale = check == 74 ? englishLocale : 0;
+    } else if (cacheCase) diskCache::page = {};
+    cacheCase = checkCache ? check : 0;
     settingsVisible.store(menu);
     updateWheel(menu);
     if (!hint.state)
@@ -1733,6 +1914,14 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
                            (io.DisplaySize.y-height)*.5f+(check==70 ? 29 : check==64 || check==73 ? 132 : 168)};
         io.MouseDown[0] = bookPass == 3 && click;
     }
+    if (checkCache) {
+        // Case 74 enters through the incoming section. Case 75 stops at confirmation.
+        const bool point = cachePass >= 2 && cachePass <= 4;
+        const ImVec2 target = check == 74 ? diskCache::linkCenter :
+                              ImVec2(io.DisplaySize.x*.5f+104,io.DisplaySize.y*.5f+129);
+        io.MousePos = point ? target : ImVec2(2,2);
+        io.MouseDown[0] = point && cachePass == 3;
+    }
     if (menu && (panel || pathOpen || book::state.open) && listWheel)
         io.AddMouseWheelEvent(0, float(listWheel) / 120.f);
     pathOpen = false;
@@ -1850,7 +2039,9 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         enabled = true;
         menu = true;
         settings(sample);
-    } else if (menu && book::state.open)
+    } else if (menu && diskCache::page.open)
+        diskCache::draw(demo);
+    else if (menu && book::state.open)
         book::draw();
     else if (menu)
         settings(f);
@@ -1893,6 +2084,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         menu = false;
     settingsVisible.store(menu);
     updateWheel(menu);
+    if (checkCache) return diskCache::page.open && diskCache::page.sample[4] == 918 &&
+        diskCache::page.pending == (check == 75 ? diskCache::ClearAll : diskCache::Query);
     if (checkBook) {
         const auto &s = book::state;
         if (check == 68) return !s.open && dictionary_count(f.profile) == 8;
