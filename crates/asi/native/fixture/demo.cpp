@@ -184,6 +184,14 @@ extern "C" bool st_check_grid(const wchar_t *path, const char *const *original, 
     }, true);
 }
 
+bool previewBindings(IDirect3DDevice9 *, const char *, const char *, const char *const *, char *);
+extern "C" bool st_check_bindings(const wchar_t *path, const char *raw, const char *translated,
+                                  const char *const *caps, char *visible) {
+    return checkCapture(path, 560, 340, [&](IDirect3DDevice9 *device) {
+        return previewBindings(device, raw, translated, caps, visible);
+    }, true);
+}
+
 bool previewPage(IDirect3DDevice9 *, const char *const *, const char *const *, bool);
 extern "C" bool st_check_page(const wchar_t *path, const char *const *source, const char *const *visible,
                               bool fractional) {

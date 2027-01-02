@@ -19,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "key_labels.rs"]
+mod key_labels;
+
 #[path = "gta_trace.rs"]
 pub(crate) mod trace;
 

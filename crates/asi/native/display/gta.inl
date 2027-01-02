@@ -20,6 +20,7 @@ Draw gta_pool_original = nullptr;
 PrintString gta_print_original = nullptr;
 // Returns 0 to pass through, 1 for stock ASCII or 2 for shaped UTF-8.
 unsigned st_gta_text(unsigned, unsigned, unsigned, const char *, unsigned, char *);
+unsigned st_gta_key_utf8(const char *, unsigned, char *, unsigned);
 }
 
 static void __fastcall drawPool(void *self, void *) {
@@ -59,7 +60,7 @@ int findField(PoolScope &scope, const char *text, unsigned &style, unsigned &len
 // Give the native resolver one protected control at a time. Never feed an
 // entire server string to its fixed-size temporary buffer.
 template <size_t Size>
-bool resolve(const char *src, char (&out)[Size], Expand expand) {
+bool resolve(const char *src, char (&out)[Size], Expand expand, bool unicode = false) {
     size_t used = 0;
     while (*src) {
         const char *part = src;
@@ -88,6 +89,16 @@ bool resolve(const char *src, char (&out)[Size], Expand expand) {
             n = strnlen_s(key, sizeof key);
             if (!n || n == sizeof key)
                 return false;
+            // Keep the native expansion byte-exact for ownership checks.
+            // Convert only a live binding that is joining a Unicode run.
+            if (unicode) {
+                const auto room = unsigned(Size - used - 1);
+                const auto written = st_gta_key_utf8(key, unsigned(n), out + used, room);
+                if (!written || written > room)
+                    return false;
+                used += written;
+                continue;
+            }
         }
         if (used + n >= sizeof out)
             return false;
@@ -129,11 +140,11 @@ bool scanLine(const char *&s, Advance advance, float &width, bool &more) {
 template <size_t Size>
 bool prepareDraw(const char *raw, const char *current, const char *translated,
                  Expand expand, char (&out)[Size], Advance advance = nullptr,
-                 float centeredWidth = 0.f) {
+                 float centeredWidth = 0.f, bool unicode = false) {
     if (strcmp(raw, current) != 0 &&
         (!expand || !resolve(raw, out, expand) || strcmp(out, current) != 0))
         return false;
-    if (!resolve(translated, out, expand))
+    if (!resolve(translated, out, expand, unicode))
         return false;
     const char *candidate = out;
     bool a, b;
@@ -160,7 +171,7 @@ static void __cdecl printGta(float x, float y, char *text) {
             auto expand = gta_expand && raw[0x9c0] ? gta_expand : nullptr;
             const std::string_view input(raw, length);
             const unsigned rows = input.find("~n~") != input.npos || input.find("~N~") != input.npos;
-            if (kind && !prepareDraw(raw, text, translated, expand, replacement)) {
+            if (kind && !prepareDraw(raw, text, translated, expand, replacement, nullptr, 0.f, kind == 2)) {
                 st_screen_probe(style, rows, 3);
             } else if (kind) {
                 if (kind == 1) {
@@ -187,7 +198,7 @@ extern "C" void *st_gta_print() { return reinterpret_cast<void *>(&printGta); }
 extern "C" int st_hud_unicode(const char *raw, const char *current, const char *translated,
                               Expand expand, float x, float y, unsigned mode) {
     char candidate[4097];
-    if (!prepareDraw(raw, current, translated, expand, candidate))
+    if (!prepareDraw(raw, current, translated, expand, candidate, nullptr, 0.f, true))
         return 0;
     return renderGta(candidate, unsigned(strlen(candidate)), x, y, mode, 1, 0.f);
 }

@@ -166,25 +166,78 @@ pub(crate) fn render_page(root: PathBuf, mut service: Service, tag: &str) {
         // Keep a key binding, arrow, color and price in the same live field.
         // The resolver expands the key only at the subsequent native draw.
         let raw = b"~g~Agua ~u~ ~k~~PED_SPRINT~~n~$815";
-        let start = Instant::now();
-        let value = loop {
-            frame += 1;
-            assert!(service.poll() && start.elapsed() < Duration::from_secs(30));
-            router.poll();
-            let mut out = [0; 4097];
-            let code = unsafe {
-                st_gta_text(2049, frame, 1, raw.as_ptr(), raw.len() as u32, out.as_mut_ptr())
-            };
-            if code != 0 {
-                assert_eq!(code, 2);
-                break CStr::from_bytes_until_nul(&out).unwrap().to_str().unwrap().to_owned();
+        let mut translate = |id, raw: &[u8]| {
+            let start = Instant::now();
+            loop {
+                frame += 1;
+                assert!(service.poll() && start.elapsed() < Duration::from_secs(30));
+                router.poll();
+                let mut out = [0; 4097];
+                let code = unsafe {
+                    st_gta_text(
+                        id,
+                        frame,
+                        1,
+                        raw.as_ptr(),
+                        raw.len() as u32,
+                        out.as_mut_ptr(),
+                    )
+                };
+                if code != 0 {
+                    assert_eq!(code, 2);
+                    return CStr::from_bytes_until_nul(&out)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_owned();
+                }
+                worker.tick(Page::Cp1252, mode, &root, &mut router, &mut service);
+                std::thread::sleep(Duration::from_millis(4));
             }
-            worker.tick(Page::Cp1252, mode, &root, &mut router, &mut service);
-            std::thread::sleep(Duration::from_millis(4));
         };
+        let value = translate(2049, raw);
         println!("CPU control fixture {value}");
         assert!(value.starts_with("~g~") && value.ends_with("~u~ ~k~~PED_SPRINT~~n~$815"));
         assert!(value.chars().any(|c| ('А'..='я').contains(&c)));
+
+        let raw = b"Flechas ~k~~GO_FORWARD~ y ~k~~GO_BACK~ mueven, ~k~~GO_LEFT~ y ~k~~GO_RIGHT~ cambian de pesta\xf1a. ~k~~PED_SPRINT~ selecciona y cierra.";
+        let value = translate(2050, raw);
+        println!("CPU navigation control fixture {value}");
+        assert!(value.chars().any(|c| ('А'..='я').contains(&c)));
+        for key in ["GO_FORWARD", "GO_BACK", "GO_LEFT", "GO_RIGHT", "PED_SPRINT"] {
+            assert_eq!(value.matches(&format!("~k~~{key}~")).count(), 1);
+        }
+        let source = CString::new(raw.as_slice()).unwrap();
+        let translated = CString::new(value).unwrap();
+        super::key_labels::exercise_tables(|index, caps| {
+            unsafe extern "C" {
+                fn st_check_bindings(
+                    path: *const u16,
+                    raw: *const i8,
+                    translated: *const i8,
+                    caps: *const *const i8,
+                    visible: *mut u8,
+                ) -> bool;
+            }
+            let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../target/preview/cpu-binding-{index}.bmp"));
+            let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+            let labels = caps.map(|v| CString::new(v).unwrap());
+            let ptrs = labels.each_ref().map(|s| s.as_ptr());
+            let mut out = [0; 4097];
+            assert!(unsafe {
+                st_check_bindings(
+                    path.as_ptr(),
+                    source.as_ptr(),
+                    translated.as_ptr(),
+                    ptrs.as_ptr(),
+                    out.as_mut_ptr(),
+                )
+            });
+            let visible = CStr::from_bytes_until_nul(&out).unwrap().to_str().unwrap();
+            assert!(!visible.contains('~'));
+            println!("Navigation {index} {visible}");
+        });
     }
     if tag == "online" {
         // Reuse a personal TextDraw while its previous value is in the

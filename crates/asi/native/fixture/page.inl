@@ -62,7 +62,7 @@ bool paintPage(IDirect3DDevice9 *device, const char *const *source, const char *
                 memcpy(key, "LSHIFT", 7);
         };
         if (!prepareDraw("~g~Agua ~u~ ~k~~PED_SPRINT~~n~$815", "~g~Agua ~u~ LSHIFT~n~$815",
-                         u8"~g~Вода ~u~ ~k~~PED_SPRINT~~n~$815", expand, resolved) ||
+                         u8"~g~Вода ~u~ ~k~~PED_SPRINT~~n~$815", expand, resolved, nullptr, 0.f, true) ||
             strcmp(resolved, u8"~g~Вода ~u~ LSHIFT~n~$815") ||
             paintGta(font, resolved, unsigned(strlen(resolved)), 600, 350, 2, 0, 0.f) != 2)
             return false;
@@ -96,6 +96,50 @@ bool paintPage(IDirect3DDevice9 *device, const char *const *source, const char *
     return label(16, 636.f, 665.f, 3, 1.15f, 1.83f, 410.f, 1, 1);
 }
 }
+bool previewBindings(IDirect3DDevice9 *device, const char *raw, const char *translated,
+                     const char *const *caps, char *visible) {
+    static thread_local const char *const *bindings;
+    bindings = caps;
+    Expand expand = [](char *key) {
+        constexpr const char *names[] = {"~k~~GO_FORWARD~", "~k~~GO_BACK~", "~k~~GO_LEFT~",
+                                         "~k~~GO_RIGHT~", "~k~~PED_SPRINT~"};
+        for (unsigned i = 0; i < 5; ++i) {
+            if (!strcmp(key, names[i]) && strlen(bindings[i]) < 128) {
+                memcpy(key, bindings[i], strlen(bindings[i]) + 1);
+                return;
+            }
+        }
+        key[0] = 0;
+    };
+    char current[4097], candidate[4097];
+    const bool ready = resolve(raw, current, expand) &&
+        !prepareDraw(raw, "stale", translated, expand, candidate, nullptr, 0.f, true) &&
+        prepareDraw(raw, current, translated, expand, candidate, nullptr, 0.f, true);
+    bindings = nullptr;
+    if (!ready)
+        return false;
+    const auto len = unsigned(strlen(candidate));
+    memcpy(visible, candidate, len + 1);
+    PreviewFonts fonts;
+    probeFont = {};
+    std::array<unsigned char, 64> details{};
+    unsigned palette[12]{};
+    auto set = [&](size_t offset, auto v) { memcpy(details.data() + offset, &v, sizeof(v)); };
+    set(0, 0xffe1e1e1u);
+    set(4, 1.35f);
+    set(8, 2.1f);
+    set(40, 545.f);
+    details[29] = details[52] = 1;
+    const FontCall font{details.data(), palette, device, 1920, 1080, fontFlush};
+    const int lines = fonts.ready(device, -24) ?
+        paintGta(font, candidate, len, 12.f, 10.f, 0, 0, 0.f) : 0;
+    const bool ok = lines > 0 && lines <= 8 && !probeFont.flushes &&
+        paintGta(font, candidate, len, 12.f, 10.f, 2, 0, 0.f) == lines && probeFont.flushes == 1;
+    fonts.reset();
+    sur::sur_reset(device);
+    return ok;
+}
+
 bool previewPage(IDirect3DDevice9 *device, const char *const *source, const char *const *visible,
                bool fractional) {
     PreviewFonts fonts;
