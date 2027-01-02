@@ -11,7 +11,7 @@ The patch number identifies a build. It never changes the visual identity. Use *
 
 ## Release from a Windows checkout
 
-Use the [build prerequisites](BUILD.md), Node.js 24, PowerShell 7.3 or later and GitHub CLI signed in with release access. Start from a clean branch containing the latest origin/main. Push any renderer commits to its main branch first. The client DLLs, GTA samples, models and interactive DX9 device stay on the build machine.
+Use the [build prerequisites](BUILD.md), Node.js 24, PowerShell 7.4 or later and GitHub CLI signed in with release access. Start from a clean branch containing the latest origin/main. Push any renderer commits to its main branch first. The client DLLs, GTA samples, models and interactive DX9 device stay on the build machine.
 
 ```powershell
 ./release.ps1 2.5.3 -Publish -Notes target/notes.md
@@ -26,5 +26,5 @@ Check the [workflow](https://github.com/moreveal/samp-translator/actions/workflo
 ## Recovery
 
 - A failed build never pushes. Review the local changes and correct the failure before rebuilding.
-- If upload or push fails after the commit, keep the same files. Inspect the draft and use `-Resume -Publish`. Incomplete or conflicting drafts require review. The script never overwrites an asset or tag.
+- If upload or push fails after the commit, keep the same files. Use `-Resume -Publish` to retry missing uploads. A partially written or conflicting asset requires review. The script never overwrites an asset or tag.
 - If the push succeeded, rerun the failed jobs for that commit. If only deployment failed, manually run Pages after verifying the published release. A newer main commit blocks publishing an older draft. Use a higher version for corrections to a published build.
