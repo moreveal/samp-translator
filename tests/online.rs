@@ -52,6 +52,56 @@ fn interface_instruction_survives_single_and_batch_formatting() {
     assert_eq!(api["targetLanguageCode"], "ru");
 }
 
+#[test]
+fn interface_schema_binds_ids_to_integer_properties_and_rejects_malformed_rows() {
+    let mut profile = fixture(10);
+    profile.format = 0;
+    let items = ["Clock".to_owned(), "Open".to_owned(), "Close".to_owned()];
+    let ui = Prompt { interface: Some(("English", "Russian")), ..Prompt::default() };
+    let schema = |p: &Profile, input: &[String], options: Prompt<'_>| {
+        let mut body = request(p, "en-ru", "unused", false, options.interface).unwrap().body;
+        batch::configure(&mut body, p, "en-ru", input, options);
+        body
+    };
+    let row = |v: &Value| v["response_format"]["json_schema"]["schema"]["properties"]["translations"]["items"].clone();
+    let body = schema(&profile, &items, ui);
+    let entry = row(&body);
+    assert_eq!(entry["type"], "object");
+    assert_eq!(entry["additionalProperties"], false);
+    assert_eq!(entry["required"], json!(["id","translation"]));
+    assert_eq!(entry["properties"]["id"]["type"], "integer");
+    assert_eq!(entry["properties"]["translation"]["type"], "string");
+    assert!(body["messages"][0]["content"].as_str().unwrap().contains("original integer id"));
+    let response = r#"{"translations":[{"id":2,"translation":"Закрыть"},{"id":"1","translation":"Открыть"},{"id":0,"translation":"Часы"}]}"#;
+    let decoded = batch::parse(response, &items).unwrap();
+    assert_eq!(decoded, [Some("Часы".into()), None, Some("Закрыть".into())]);
+
+    let mut wire = String::new();
+    for ch in response.chars() {
+        let frame = json!({"choices":[{"delta":{"content":ch.to_string()}}]});
+        wire.push_str(&format!("data: {frame}\n\n"));
+    }
+    wire.push_str("data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}]}\n\ndata: [DONE]\n\n");
+    let early = std::cell::RefCell::new(Vec::new());
+    let output = batch::stream::read(wire.as_bytes(), &items, &|i, s| early.borrow_mut().push((i, s))).unwrap();
+    assert_eq!(early.into_inner(), [(2, "Закрыть".into()), (0, "Часы".into())]);
+    assert_eq!(batch::parse(batch::content(&output).unwrap(), &items).unwrap(), decoded);
+
+    // Do not change unrelated prompts, mixed run lists or command dictionaries.
+    assert_eq!(row(&schema(&profile, &items, Prompt::default()))["type"], "array");
+    assert_eq!(row(&schema(&profile, &["\x1eA\x1fB".to_owned()], ui))["type"], "array");
+    let keyed = schema(&profile, &items, Prompt { keyed: true, ..ui });
+    let props = &keyed["response_format"]["json_schema"]["schema"]["properties"]["translations"];
+    assert_eq!(props["type"], "object");
+    assert_eq!(props["required"], json!(["0","1","2"]));
+    for format in [1, 2] {
+        profile.format = format;
+        let plain = schema(&profile, &items, ui);
+        assert!(plain["response_format"]["json_schema"].is_null());
+        assert!(plain["messages"][0]["content"].as_str().unwrap().contains("pairs in input order"));
+    }
+}
+
 fn server(code: u16, response: String) -> (SocketAddr, std::thread::JoinHandle<(String, Value)>) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = socket.local_addr().unwrap();

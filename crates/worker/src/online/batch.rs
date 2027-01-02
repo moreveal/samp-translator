@@ -21,12 +21,16 @@ pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[Stri
     let keyed = options.keyed;
     let (from, to) = pair.split_once('-').unwrap();
     let styled = items.iter().any(|s| s.starts_with('\x1e'));
+    let named = p.format == 0 && options.interface.is_some() && !keyed && !styled;
     let output = if keyed {
         "Return JSON with translations first, an object with exactly the same keys as target. Translate each string to a string, even short fragments. Never merge keys."
+    } else if named {
+        "Read fields sharing field.document as one interface. Return JSON with translations first, an array of objects in input order. Each object must have the original integer id and the complete translation string as translation."
     } else {
         "Read fields sharing field.document as one interface. Return JSON with translations first, an array of [id,translation] pairs in input order. Return each integer id exactly once."
     };
     let format = match (keyed, styled) {
+        _ if named => "",
         (true, false) => "",
         (false, false) => " Each translation is a string.",
         (true, true) => " Only for inputs with runs, return an array of {source, text} spans in target order. Translate the whole line. Use the zero-based source run index for each span. Keep spaces.",
@@ -51,6 +55,11 @@ pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[Stri
             keys.push(i.to_string());
         }
         json!({"type":"object","additionalProperties":false,"required":keys,"properties":properties})
+    } else if named {
+        // A pair's shared item schema allows quoted IDs. Give each field its own
+        // type so a constrained decoder can enforce the same contract as Entry.
+        json!({"type":"array","items":{"type":"object","additionalProperties":false,
+            "required":["id","translation"],"properties":{"id":{"type":"integer"},"translation":plain}}})
     } else {
         let types = [json!({"type":"integer"}), if styled { runs } else { plain }];
         // The decoder enforces the order and types of both elements.
