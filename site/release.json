@@ -1,10 +1,10 @@
 {
-  "version": "2.5.1",
-  "dateModified": "2027-01-01",
-  "downloadUrl": "https://github.com/moreveal/samp-translator/releases/download/v2.5.1/SAMPTranslator.zip",
-  "zipBytes": 3410455,
+  "version": "2.5.2",
+  "dateModified": "2027-01-02",
+  "downloadUrl": "https://github.com/moreveal/samp-translator/releases/download/v2.5.2/SAMPTranslator.zip",
+  "zipBytes": 4415748,
   "digests": {
-    "SAMPTranslator.asi": "sha256:d809dd034115ca9ab61328ca3667b0a699ff12da0fa72a3e22a0788a8327bb86",
-    "SAMPTranslator.zip": "sha256:cf9daa70027033d41976b73a25ee20c7d6e8a9342862aa2275fbd125a393a6c5"
+    "SAMPTranslator.asi": "sha256:948ad3becb143a64e5c6e181ce8d56b4cafec8c2fc5dc94e888f95a4ab65270d",
+    "SAMPTranslator.zip": "sha256:c76b4819e3ef3021fbc9ae7d81784df51ed1cfdac82e97f689a3df7a8e4fab88"
   }
 }

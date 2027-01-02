@@ -8,7 +8,7 @@
 
 Translate SA-MP chat, dialog text, speech bubbles and 3D labels locally on Windows. The original stays visible while the translation runs.
 
-**Unicode development builds** download the [SAMP Unicode font archive](https://github.com/moreveal/samp-unicode/releases/tag/fonts-v1) once in the background. The shared file uses 54.09 MiB in `%LOCALAPPDATA%\SAMPUnicode\fonts\`. Chat keeps working during the download. No extra ASI or font installation is needed.
+The plugin downloads the [SAMP Unicode font archive](https://github.com/moreveal/samp-unicode/releases/tag/fonts-v1) once in the background. The shared file uses 54.09 MiB in `%LOCALAPPDATA%\SAMPUnicode\fonts\`. Chat keeps working during the download. No extra ASI or font installation is needed.
 
 On compatible replacement chats, **On-screen text** also translates settings labels, list options and task rows. If chat limits the character set, the translator requests extra letters from your chosen font. Only the built-in font can also borrow missing letters from Windows. In-game verification is pending.
 

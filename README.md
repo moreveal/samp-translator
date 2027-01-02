@@ -8,7 +8,7 @@ Read chat and dialogs in your language. Preview your reply in the server’s lan
 
 **Translate locally without an API key or connect a model that follows the conversation.**
 
-<a href="https://github.com/moreveal/samp-translator/releases/download/v2.5.1/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.5-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.5"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/en.html#demo"><img src="https://img.shields.io/badge/Try%20the%20demo-34314B?style=for-the-badge" alt="Try the demo"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
+<a href="https://github.com/moreveal/samp-translator/releases/download/v2.5.2/SAMPTranslator.zip"><img src="https://img.shields.io/badge/Download%202.5-7448D8?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download 2.5"></a>&nbsp; <a href="https://moreveal.github.io/samp-translator/en.html#demo"><img src="https://img.shields.io/badge/Try%20the%20demo-34314B?style=for-the-badge" alt="Try the demo"></a>&nbsp; <a href="https://godonate.ru/s/moreveal"><img src="https://img.shields.io/badge/Support-A63869?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Support"></a>
 
 [Quick start](#getting-started) · [How context works](#how-context-works) · [Translation modes](#translation-modes) · [Connect an API](#online-and-api) · [Controls](#controls) · [Compatibility](#compatibility)
 
@@ -20,11 +20,11 @@ Read chat and dialogs in your language. Preview your reply in the server’s lan
 
 ## Getting started
 
-1. Close GTA San Andreas. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.5.1/SAMPTranslator.zip) and remove any older copy of the plugin.
+1. Close GTA San Andreas. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.5.2/SAMPTranslator.zip) and remove any older copy of the plugin.
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`. You need an ASI loader on Windows. The game and loader are separate.
 3. Open SA-MP and press **Ctrl + Alt + T**. Set **Server language** and **Your language**, then turn on translation at the top. The plugin detects the server encoding and remembers it for that server.
 
-**Unicode development builds** download the [SAMP Unicode font archive](https://github.com/moreveal/samp-unicode/releases/tag/fonts-v1) once in the background. The shared file uses 54.09 MiB in `%LOCALAPPDATA%\SAMPUnicode\fonts\`. Chat keeps working during the download. No extra ASI or font installation is needed.
+The plugin downloads the [SAMP Unicode font archive](https://github.com/moreveal/samp-unicode/releases/tag/fonts-v1) once in the background. The shared file uses 54.09 MiB in `%LOCALAPPDATA%\SAMPUnicode\fonts\`. Chat keeps working during the download. No extra ASI or font installation is needed.
 
 **Firefox Translations is the default offline translator.** The plugin downloads each language pack on first use. The Russian → English pack takes about 31 MiB on disk. Replies may need a second pack.
 
