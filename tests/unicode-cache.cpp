@@ -2,6 +2,7 @@
 // No GTA client, client image, UI or private Translator entry point is used.
 #define NOMINMAX
 #include "engine.h"
+#include "unicode-captions.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -15,7 +16,7 @@ using Clock = std::chrono::steady_clock;
 static_assert(sizeof(void *) == 4);
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc != 3 || !SetEnvironmentVariableW(L"LOCALAPPDATA", argv[2])) return 1;
+    if (argc < 3 || !SetEnvironmentVariableW(L"LOCALAPPDATA", argv[2])) return 1;
     auto module = LoadLibraryW(argv[1]);
     if (!module) return 2;
     auto prepare = reinterpret_cast<decltype(&sur::sur_prepare)>(GetProcAddress(module, "sur_prepare"));
@@ -106,5 +107,7 @@ int wmain(int argc, wchar_t **argv) {
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count();
     std::printf("Verified stock ink across %u draws during %lld ms, then mixed GTA, chat and sign ink\n",
                 frames, static_cast<long long>(ms));
+    for (int i = 3; i < argc; ++i)
+        if (!page_test::check(argv[i], raster, release)) return 13;
     return 0;
 }

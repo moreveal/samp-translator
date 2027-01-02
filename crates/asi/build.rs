@@ -1,10 +1,13 @@
 use std::{collections::BTreeSet, env, fmt::Write, fs, path::PathBuf};
+#[path = "../languages.rs"]
+mod languages;
+
 fn routes(out: &std::path::Path) {
     println!("cargo:rerun-if-changed=../worker/models.txt");
-    let codes = [
-        "en", "ru", "uk", "be", "it", "bg", "es", "de", "pl", "sr", "fr", "ro", "pt", "ko", "zh",
-        "ar", "he",
-    ];
+    println!("cargo:rerun-if-changed=../languages.rs");
+    let codes = languages::LANGUAGES.map(|(code, _)| code);
+    let english = languages::LANGUAGES.map(|(_, name)| format!("{name:?}"));
+    fs::write(out.join("english_languages.inc"), english.join(", ")).unwrap();
     let bytes = |pair: String| -> u64 {
         if pair == "en-en" {
             return 0;

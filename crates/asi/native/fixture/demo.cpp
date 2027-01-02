@@ -184,6 +184,14 @@ extern "C" bool st_check_grid(const wchar_t *path, const char *const *original, 
     }, true);
 }
 
+bool previewPage(IDirect3DDevice9 *, const char *const *, const char *const *, bool);
+extern "C" bool st_check_page(const wchar_t *path, const char *const *source, const char *const *visible,
+                              bool fractional) {
+    return checkCapture(path, 1272, 720, [&](IDirect3DDevice9 *device) {
+        return previewPage(device, source, visible, fractional);
+    }, true);
+}
+
 bool previewUnicode(IDirect3DDevice9 *);
 extern "C" bool st_check_unicode_surface(const wchar_t *path) {
     return checkCapture(path, 1024, 540, previewUnicode, true);

@@ -9,6 +9,8 @@ use std::io::{self, BufRead, Write};
 #[path = "../../online.rs"]
 mod contract;
 mod online;
+#[path = "../../languages.rs"]
+mod languages;
 
 // The parent opts into empty preview frames. Only completed inference steps
 // may emit them. A timer thread would keep a deadlocked decoder alive.

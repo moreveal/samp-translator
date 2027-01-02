@@ -1,9 +1,19 @@
 # Run in a Win32 Visual Studio developer shell. The default uses only a
 # preverified local copy. -Resume explicitly tests the public release URL.
-param([switch]$Resume)
+param(
+    [switch]$Resume,
+    [ValidateSet('cpu','gpu','online')][string[]]$Captions
+)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $module = (Resolve-Path "$root/target/preview/SAMPTranslator.asi").Path
+$pages = @(
+    foreach ($tag in $Captions) {
+        foreach ($page in 'food','drinks','return') {
+            (Resolve-Path -LiteralPath "$root/target/preview/$page-$tag.txt").Path
+        }
+    }
+)
 $unicode = "$root/third_party/samp-unicode-renderer"
 $source = "$unicode/target/assets/fonts.bin"
 if (!(Test-Path -LiteralPath $source)) {
@@ -36,7 +46,7 @@ Push-Location -LiteralPath $dir
 try {
     & cl.exe /nologo /std:c++17 /utf-8 /EHsc /O2 /MT "/I$unicode/native" "$PSScriptRoot/unicode-cache.cpp" /Fe:unicode-cache.exe
     if ($LASTEXITCODE) { throw 'Could not build the packaged font test' }
-    & .\unicode-cache.exe $module $dir
+    & .\unicode-cache.exe $module $dir @pages
     if ($LASTEXITCODE) { throw "Packaged font check failed at step $LASTEXITCODE" }
     if ((Get-FileHash -LiteralPath $pack).Hash -ne $hash -or
         @(Get-ChildItem -LiteralPath $cache -File -Force).Count -ne 1) {

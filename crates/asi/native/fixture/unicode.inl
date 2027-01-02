@@ -108,6 +108,7 @@ bool checkClientText(IDirect3DDevice9 *d, PreviewFonts &f) {
 } // namespace
 
 #include "grid.inl"
+#include "page.inl"
 
 bool previewUnicode(IDirect3DDevice9 *d) {
     PreviewFonts f;

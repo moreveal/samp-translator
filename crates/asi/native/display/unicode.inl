@@ -58,6 +58,13 @@ static std::string_view nativeContinuation(std::string_view current, std::string
     return row.substr(3);
 }
 
+// The byte values in CFontDetails are sign-extended by the game. A
+// negative edge tightens the pen advance and only reverses the order of
+// the eight outline passes. A drop shadow has one directional offset.
+static float fontDistance(unsigned char value) {
+    return float(value < 128 ? int(value) : int(value) - 256);
+}
+
 static int paintGta(const FontCall &font, const char *text, unsigned len, float x, float y, unsigned mode,
                     unsigned source, float budget, FontPrint print = nullptr,
                     std::string_view current = {}) {
@@ -77,7 +84,7 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
     float sx = field<float>(d, 4), sy = field<float>(d, 8);
     if (!std::isfinite(wrap) || sx <= 0 || sy <= 0)
         return 0;
-    float amount = d[54] ? float(d[54]) : float(d[59]);
+    const float amount = d[54] ? fontDistance(d[54]) : std::abs(fontDistance(d[59]));
     sur::Paint paint{0,
                      role,
                      align,
@@ -89,18 +96,19 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
                      sx,
                      sy,
                      std::clamp(wrap, 0.f, 65536.f),
-                     float(d[60]),
+                     fontDistance(d[60]),
                      amount * font.width / 640.f,
-                     amount * font.height / 480.f};
+                     amount * font.height / 448.f};
     // The host owns explicit TextDraw rows. A translated label should not
     // push its following rows down when a small horizontal adjustment fits.
     const std::string_view value(text, len);
     const bool rows = value.find("~n~") != value.npos || value.find("~N~") != value.npos;
-    if (source == 0 && rows && paint.wrap > 2 * paint.dx + 4.f) {
-        paint.multiline = 2;
+    const float inset = 2 * std::abs(paint.dx) + 4.f;
+    if (source == 0 && rows && paint.wrap > inset) {
+        paint.multiline = align == 1 && !d[27] ? 3 : 2;
         // The layout width is pen advance. Leave space for the actual ink
         // on both sides before constraining the changed row.
-        paint.wrap -= 2 * paint.dx + 4.f;
+        paint.wrap -= inset;
     }
     const auto native = source == 0 && mode == 2 && print && !d[27] && align == 1 && rows
                             ? nativeContinuation(current, value) : std::string_view{};

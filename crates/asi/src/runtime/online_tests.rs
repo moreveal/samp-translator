@@ -1291,3 +1291,45 @@ fn grid_screen_online_preserves_caption_ownership() {
     let _ = stop.send(());
     assert!(task.join().unwrap() >= 16);
 }
+
+#[test]
+#[ignore = "optional real loopback chat-completion server and a Direct3D 9 device"]
+fn signed_page_online_worker_and_dx9() {
+    let Some(endpoint) = std::env::var_os("SAMP_TEST_PAGE_LLM_PORT") else {
+        println!("Optional live page check requires SAMP_TEST_PAGE_LLM_PORT");
+        return;
+    };
+    let _guard = crate::service::MODEL_FIXTURE.lock().unwrap();
+    let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/preview")
+        .join(format!("page-llm-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut profile = crate::contract::Profile::preset(10);
+    let port = endpoint.to_str().unwrap().parse::<u16>().unwrap();
+    profile.url = format!("http://127.0.0.1:{port}/v1");
+    profile.model = "test-local".into();
+    let mut settings = Settings::default();
+    settings.saved.push(10);
+    settings.paths[4] = 10;
+    settings.local_backup[4] = false;
+    settings.profiles[10] = profile;
+    assert!(settings.valid());
+    // Export this fresh, keyless test profile for an optional loopback scene.
+    // No installed settings, credentials or application data are accessed.
+    let saved = SavedSettings::from_settings(settings);
+    let sealed = protect(&serde_json::to_vec(&saved).unwrap(), true).unwrap();
+    preferences::save(&root.join("online-v1.dpapi"), &serde_json::to_string(&sealed).unwrap()).unwrap();
+    let old = std::mem::take(&mut *STATE.lock().unwrap());
+    let session = Session::new(Some(&root));
+    *STATE.lock().unwrap() = old;
+    let id = session.cfg.selected(4);
+    assert_eq!(id, 10);
+    assert_eq!(session.cfg.path(4), (10, false));
+    let route = session.cfg.route(id, "es-ru", false);
+    assert!(route.fallback.is_none() && !route.cpu);
+    let mut service = Service::network(root.clone(), "es-ru", route).unwrap();
+    service.remote = Some(id);
+    service.selected = 16;
+    crate::gta::page_tests::render_page(root, service, "online");
+}

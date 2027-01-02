@@ -14,6 +14,9 @@ struct Limit {
 
 const MIN_CHAT_WINDOW: Duration = Duration::from_millis(50);
 const CHAT_WINDOW: Duration = Duration::from_millis(300);
+// A UI redraw can span several 250 us admission ticks. Allow one 60 Hz
+// frame for related fields without extending the first field's deadline.
+const INTERFACE_WINDOW: Duration = Duration::from_millis(16);
 const ROW_OVERHEAD: usize = 16;
 
 // Share a budget across directions and surfaces without retaining credentials.
@@ -76,7 +79,7 @@ pub(super) struct Queue {
     dispatched: HashMap<String, crate::memory::Ticket>,
     restored: Vec<(String,String)>,
     arrivals: VecDeque<Instant>,
-    chat_deadline: Option<Instant>,
+    collect_until: Option<Instant>,
     observed: Option<(u64, Vec<String>)>,
     draft_revision: Option<(u32,u16)>,
     command: Option<crate::contract::CommandBudget>,
@@ -162,7 +165,7 @@ impl Queue {
             dispatched: Default::default(),
             restored: vec![],
             arrivals: Default::default(),
-            chat_deadline: None,
+            collect_until: None,
             observed: None,
             draft_revision: None,
             command: None,
@@ -186,7 +189,7 @@ impl Queue {
         self.restored.clear();
         self.waiting.clear();
         self.arrivals.clear();
-        self.chat_deadline = None;
+        self.collect_until = None;
         self.observed = None;
         self.fields.clear();
         self.references.clear();
@@ -437,7 +440,7 @@ impl Queue {
         }
         if self.waiting.is_empty() {
             let delay = Duration::from_millis(30 * self.arrivals.len() as u64).clamp(MIN_CHAT_WINDOW, CHAT_WINDOW);
-            self.chat_deadline = Some(now + delay);
+            self.collect_until = Some(now + delay);
         }
         if self.arrivals.len() == 10 {
             self.arrivals.pop_front();
@@ -470,7 +473,7 @@ impl Queue {
             // A full batch of history can leave immediately. Never extend
             // the first row's deadline when another frame adds a message.
             if !full
-                && self.chat_deadline.is_some_and(|until| Instant::now() < until)
+                && self.collect_until.is_some_and(|until| Instant::now() < until)
             {
                 break;
             }
@@ -485,7 +488,7 @@ impl Queue {
             }
             self.waiting.drain(..count);
             self.observed = None;
-            self.chat_deadline = None;
+            self.collect_until = None;
         }
     }
 
@@ -649,7 +652,7 @@ impl Service {
             queue.surface = self.selected;
             queue.arrivals.clear();
             queue.observed = None;
-            queue.chat_deadline = None;
+            queue.collect_until = None;
         }
         if queue.contains(key) {
             if self.fresh
@@ -674,8 +677,12 @@ impl Service {
             < ANSWER_COUNT
         {
             self.admitted = self.admitted.wrapping_add(1);
-            if queue.is_chat() && queue.is_llm() {
-                queue.chat_arrival(Instant::now());
+            if queue.is_llm() {
+                if queue.is_chat() {
+                    queue.chat_arrival(Instant::now());
+                } else if queue.surface == 16 && queue.waiting.is_empty() {
+                    queue.collect_until = Some(Instant::now() + INTERFACE_WINDOW);
+                }
             }
             queue.reserve_foreground = self.selected != 0;
             if let Some(field) = self.field {
@@ -958,6 +965,46 @@ mod tests {
     }
 
     #[test]
+    fn interface_fields_share_a_bounded_window_without_delaying_other_surfaces() {
+        let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let (mut ui, sent, _replies) = super::super::tests::ready_llm(16);
+        let before = Instant::now();
+        ui.request("Heading");
+        let first = ui.llm.as_ref().unwrap().collect_until.unwrap();
+        assert!(first >= before + INTERFACE_WINDOW && first <= Instant::now() + INTERFACE_WINDOW);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        ui.llm.as_mut().unwrap().collect_until = Some(deadline);
+        for text in ["First", "Second", "Second", "Third"] {
+            ui.request(text);
+            let queue = ui.llm.as_mut().unwrap();
+            assert_eq!(queue.collect_until, Some(deadline));
+            queue.flush(&ui.tx);
+            assert!(sent.try_recv().is_err());
+        }
+        let queue = ui.llm.as_mut().unwrap();
+        queue.collect_until = Some(Instant::now());
+        queue.flush(&ui.tx);
+        let batch: Batch = serde_json::from_str(&sent.try_recv().unwrap().0).unwrap();
+        assert_eq!(batch.surface, 16);
+        assert_eq!(batch.items, ["Heading", "First", "Second", "Third"]);
+        assert!(queue.collect_until.is_none());
+        ui.request("Updated");
+        assert!(ui.llm.as_ref().unwrap().collect_until.is_some());
+        ui.reset_decoder();
+        assert!(ui.llm.as_ref().unwrap().collect_until.is_none());
+
+        // The extra collection time only applies to native LLM batches.
+        for surface in [2, 4, 8, 32, 256] {
+            let (mut other, sent, _answers) = super::super::tests::ready_llm(surface);
+            other.request("Title");
+            let q = other.llm.as_mut().unwrap();
+            assert!(q.collect_until.is_none());
+            q.flush(&other.tx);
+            assert!(sent.try_recv().is_ok());
+        }
+    }
+
+    #[test]
     fn chat_waits_at_least_50_ms_unless_the_batch_is_full() {
         let mut config = route();
         config.profile.url = "https://adaptive.invalid/v1".into();
@@ -966,10 +1013,10 @@ mod tests {
         let now = Instant::now();
         for n in 0..=12 {
             queue.chat_arrival(now);
-            assert_eq!(queue.chat_deadline, Some(now + Duration::from_millis((30 * n).clamp(50, 300))));
+            assert_eq!(queue.collect_until, Some(now + Duration::from_millis((30 * n).clamp(50, 300))));
         }
         queue.chat_arrival(now + Duration::from_secs(1));
-        assert_eq!(queue.chat_deadline, Some(now + Duration::from_millis(1050)));
+        assert_eq!(queue.collect_until, Some(now + Duration::from_millis(1050)));
         let (tx, rx) = mpsc::sync_channel(2);
         for i in 0..crate::contract::BATCH_SIZE {
             queue.waiting.push_back((i.to_string(), true));
@@ -978,7 +1025,7 @@ mod tests {
         assert!(rx.try_recv().is_ok());
         queue.tokens = ROW_OVERHEAD + 1;
         queue.waiting.push_back(("a".into(), true));
-        queue.chat_deadline = Some(now + Duration::from_secs(2));
+        queue.collect_until = Some(now + Duration::from_secs(2));
         queue.flush(&tx);
         assert!(rx.try_recv().is_ok());
     }
@@ -990,24 +1037,24 @@ mod tests {
         let (mut draft, live, _answers) = super::super::tests::ready_llm(64);
         let before = Instant::now();
         chat.request("First");
-        let until = chat.llm.as_ref().unwrap().chat_deadline.unwrap();
+        let until = chat.llm.as_ref().unwrap().collect_until.unwrap();
         assert!(until >= before + MIN_CHAT_WINDOW);
-        chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now() + Duration::from_secs(30));
-        let deadline = chat.llm.as_ref().unwrap().chat_deadline;
+        chat.llm.as_mut().unwrap().collect_until = Some(Instant::now() + Duration::from_secs(30));
+        let deadline = chat.llm.as_ref().unwrap().collect_until;
         chat.llm.as_mut().unwrap().flush(&chat.tx);
         assert!(requests.try_recv().is_err());
         chat.request("Second");
-        assert_eq!(chat.llm.as_ref().unwrap().chat_deadline, deadline);
+        assert_eq!(chat.llm.as_ref().unwrap().collect_until, deadline);
         draft.draft("Send now");
         assert!(live.try_recv().is_ok());
-        chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+        chat.llm.as_mut().unwrap().collect_until = Some(Instant::now());
         chat.llm.as_mut().unwrap().flush(&chat.tx);
         let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
         assert_eq!(batch.items, ["First", "Second"]);
         chat.request("Next");
-        assert!(chat.llm.as_ref().unwrap().chat_deadline.is_some());
+        assert!(chat.llm.as_ref().unwrap().collect_until.is_some());
         chat.reset_decoder();
-        assert!(chat.llm.as_ref().unwrap().chat_deadline.is_none());
+        assert!(chat.llm.as_ref().unwrap().collect_until.is_none());
     }
 
     #[test]
@@ -1019,7 +1066,7 @@ mod tests {
             crate::dictionary::preview(&root, 70, || {
                 let (mut service, requests, _replies) = super::super::tests::ready_llm(surface);
                 service.request("Usa /adquirirlicencia, /pagardeposito o /registrarveh");
-                service.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+                service.llm.as_mut().unwrap().collect_until = Some(Instant::now());
                 assert!(service.poll());
                 let batch: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
                 if matches!(surface, 0 | 64 | 128) {
@@ -1065,8 +1112,8 @@ mod tests {
                 }
                 chat.request(&rows[0]);
                 let queue = chat.llm.as_mut().unwrap();
-                assert!(queue.chat_deadline.is_some());
-                queue.chat_deadline = Some(Instant::now() + Duration::from_secs(30));
+                assert!(queue.collect_until.is_some());
+                queue.collect_until = Some(Instant::now() + Duration::from_secs(30));
                 for line in &rows[1..] {
                     chat.request(line);
                     assert!(chat.poll());
@@ -1075,7 +1122,7 @@ mod tests {
                 if surface == 1 {
                     assert!(chat.collecting_chat(0, &rows));
                 }
-                chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+                chat.llm.as_mut().unwrap().collect_until = Some(Instant::now());
                 assert!(chat.poll());
                 let next = || -> Batch { serde_json::from_str(&requests.try_recv().unwrap().0).unwrap() };
                 let first = next();
@@ -1122,7 +1169,7 @@ mod tests {
                     for row in &rows {
                         chat.request(row);
                     }
-                    chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+                    chat.llm.as_mut().unwrap().collect_until = Some(Instant::now());
                     assert!(chat.poll());
                     assert!(requests.try_recv().is_err());
                     assert!(!chat.busy());
@@ -1142,7 +1189,7 @@ mod tests {
             chat.request("[Vehicle help]");
             chat.request("/fuel /trunk");
             let next = || -> Batch { serde_json::from_str(&requests.try_recv().unwrap().0).unwrap() };
-            chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+            chat.llm.as_mut().unwrap().collect_until = Some(Instant::now());
             assert!(chat.poll());
             let first = next();
             assert_eq!(first.dictionary, ["/fuel", "/trunk"]);
@@ -1246,7 +1293,7 @@ mod tests {
         let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
         let (mut chat, requests, replies) = super::super::tests::ready_llm(1);
         chat.request("Hello");
-        chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+        chat.llm.as_mut().unwrap().collect_until = Some(Instant::now());
         assert!(chat.poll());
         let job: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
         let row = ReadyRow { id: job.id, index: 0, text: "Welcome".into() };
@@ -1268,7 +1315,7 @@ mod tests {
         chat.remote = Some(10);
         chat.selected = 1;
         for i in 0..8 { chat.request(&format!("row{i}")); }
-        chat.llm.as_mut().unwrap().chat_deadline = Some(Instant::now());
+        chat.llm.as_mut().unwrap().collect_until = Some(Instant::now());
         assert!(chat.poll());
         let job: Batch = serde_json::from_str(&requests.try_recv().unwrap().0).unwrap();
         let publish = |index, text: &str| {

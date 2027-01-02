@@ -947,6 +947,10 @@ pub fn check_layout(base: usize, p: crate::profiles::Screen) {
 mod screen_tests;
 
 #[cfg(test)]
+#[path = "gta_page_tests.rs"]
+pub(crate) mod page_tests;
+
+#[cfg(test)]
 #[path = "gta_grid_tests.rs"]
 pub(crate) mod grid_tests;
 

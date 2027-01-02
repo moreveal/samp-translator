@@ -5,17 +5,17 @@ use std::net::{SocketAddr, TcpListener};
 #[test]
 fn game_translation_rules_survive_batch_formatting() {
     let profile = fixture(2);
-    let mut body = request(&profile, "en-ru", "KEEP it low", false)
+    let mut body = request(&profile, "en-ru", "KEEP it low", false, None)
         .unwrap()
         .body;
     for batch in [false, true] {
         if batch {
-            batch::configure(&mut body, &profile, "en-ru", &["KEEP it low".into()], false);
+            batch::configure(&mut body, &profile, "en-ru", &["KEEP it low".into()], Prompt::default());
         }
         let system = &body["messages"][0];
         assert_eq!(system["role"], "system");
         let prompt = system["content"].as_str().unwrap();
-        assert!(prompt.starts_with(&translation_prompt("en", "ru")));
+        assert!(prompt.starts_with(&translation_prompt("en", "ru", None)));
         for rule in [
             "GTA San Andreas",
             "native speaker",
@@ -28,6 +28,28 @@ fn game_translation_rules_survive_batch_formatting() {
         }
         assert!(!prompt.contains("KEEP it low"));
     }
+}
+
+#[test]
+fn interface_instruction_survives_single_and_batch_formatting() {
+    let profile = fixture(2);
+    let options = Prompt { interface: Some(("Spanish", "Russian")), ..Prompt::default() };
+    let input = "Entrada";
+    let mut body = request(&profile, "es-ru", input, false, options.interface).unwrap().body;
+    for batch in [false, true] {
+        if batch {
+            batch::configure(&mut body, &profile, "es-ru", &[input.into()], options);
+        }
+        let prompt = body["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("Spanish user interface text into Russian"));
+        assert!(prompt.contains("repeated nouns"));
+        assert!(prompt.contains(preservation_rules!()));
+        assert!(!prompt.contains(input));
+        assert_eq!(body["messages"][1]["content"], input);
+    }
+    let api = request(&fixture(1), "es-ru", input, false, options.interface).unwrap().body;
+    assert_eq!(api["sourceLanguageCode"], "es");
+    assert_eq!(api["targetLanguageCode"], "ru");
 }
 
 fn server(code: u16, response: String) -> (SocketAddr, std::thread::JoinHandle<(String, Value)>) {
@@ -235,7 +257,7 @@ fn schema_is_closed_and_no_silent_retries() {
     assert!(decode(&p, &v).is_none());
     p.format = 2;
     p.tokens = 32;
-    let b = request(&p, "en-ru", "input", false).unwrap().body;
+    let b = request(&p, "en-ru", "input", false, None).unwrap().body;
     assert!(b.get("response_format").is_none());
     assert_eq!(b["max_completion_tokens"], 32);
     assert_eq!(decode(&p, &chat("ok")).unwrap(), "ok");
@@ -263,7 +285,7 @@ fn probe_has_no_text_or_generation() {
         "file:///tmp",
     ] {
         p.url = bad.into();
-        assert!(request(&p, "en-ru", "input", false).is_err())
+        assert!(request(&p, "en-ru", "input", false, None).is_err())
     }
 }
 #[test]
@@ -328,7 +350,7 @@ fn yandex_free_legacy_contract() {
             "Where is the train station?",
         ),
     ] {
-        let req = request(&p, pair, text, false).unwrap();
+        let req = request(&p, pair, text, false, None).unwrap();
         let u = url::Url::parse(&req.url).unwrap();
         let q: std::collections::HashMap<_, _> = u.query_pairs().collect();
         assert_eq!(u.path(), "/api/v1/tr.json/translate");
@@ -345,7 +367,7 @@ fn yandex_free_legacy_contract() {
         assert!(decode(&p, &json!({"code":403,"text":[answer]})).is_none());
     }
     assert!(
-        request(&p, "en-ru", "", true)
+        request(&p, "en-ru", "", true, None)
             .unwrap()
             .url
             .contains("/getLangs?")
@@ -485,6 +507,10 @@ fn llm_large_dialog_and_native_font_keep_independent_limits() {
     let input = model_input(&body);
     assert_eq!(input["target"], "Hospital");
     assert!(input["context"]["font"].as_str().unwrap().contains("ASCII"));
+    let font = input["context"]["font"].as_str().unwrap();
+    assert!(font.contains("Unicode"));
+    assert!(!font.contains("only"));
+    assert!(body["messages"][0]["content"].as_str().unwrap().contains("Spanish user interface text into Russian"));
 
     // Reject excess target bytes before contacting a provider.
     let oversized = job(2, vec!["x".repeat(LLM_INPUT_BYTES), "y".into()]);
@@ -844,8 +870,8 @@ fn compatible_uses_the_same_contract_and_format_cache_as_openai() {
     compatible.url = openai.url.clone();
     assert_eq!(format_id(&openai), format_id(&compatible));
     for probe in [true, false] {
-        let a = request(&openai, "en-ru", "Hello", probe).unwrap();
-        let b = request(&compatible, "en-ru", "Hello", probe).unwrap();
+        let a = request(&openai, "en-ru", "Hello", probe, None).unwrap();
+        let b = request(&compatible, "en-ru", "Hello", probe, None).unwrap();
         assert_eq!((a.url, a.auth, a.body), (b.url, b.auth, b.body));
     }
 }

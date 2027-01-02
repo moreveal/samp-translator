@@ -1,0 +1,80 @@
+// Translate the visible portion of a 2560 x 1440 viewport to a local capture.
+// Live values are already in device space when the game's CFont is called.
+namespace {
+bool paintPage(IDirect3DDevice9 *device, const char *const *source, const char *const *visible,
+               bool fractional) {
+    std::array<unsigned char, 64> details{};
+    unsigned palette[12]{};
+    palette[4] = 0xffe1e1e1;
+    auto set = [&](size_t offset, auto v) { memcpy(details.data() + offset, &v, sizeof(v)); };
+    set(0, palette[4]);
+    set(55, 0xff000000u);
+    details[29] = details[25] = 1;
+    const FontCall font{details.data(), palette, device, 2560, 1440, fontFlush};
+    auto label = [&](unsigned slot, float x, float y, unsigned role, float sx, float sy, float wrap,
+                     unsigned char edge, int lines) {
+        details[52] = role % 2;
+        details[53] = role == 2 ? 2 : role == 3 ? 1 : 0;
+        details[59] = details[60] = edge;
+        set(4, sx);
+        set(8, sy);
+        set(44, wrap);
+        char resolved[4097];
+        if (!prepareDraw(source[slot], source[slot], visible[slot], nullptr, resolved))
+            return false;
+        const auto saved = details;
+        probeFont = {};
+        const auto size = unsigned(strlen(resolved));
+        const int count = paintGta(font, resolved, size, x, y, 0, 0, 0.f);
+        if (count != lines || probeFont.flushes || details != saved) {
+            std::fprintf(stderr, "Page slot %u produced %d lines, expected %d\n", slot, count, lines);
+            return false;
+        }
+        return paintGta(font, resolved, size, x, y, 2, 0, 0.f, fontSpacing, source[slot]) == count &&
+               probeFont.flushes == 1 && !probeFont.boxes && details == saved;
+    };
+    // A negative shadow is directional. An outline is symmetric. Both
+    // must fit the normal device budget, including the signed byte limit.
+    for (const int distance : {-2, -1, 1, 2}) {
+        const auto effect = static_cast<unsigned char>(distance);
+        if (fontDistance(effect) != float(distance))
+            return false;
+        details[52] = 1;
+        set(4, .7f);
+        set(8, 1.197321f);
+        set(44, 240.f);
+        for (const bool shadow : {false, true}) {
+            details[54] = shadow ? effect : 0;
+            details[59] = details[60] = shadow ? 0 : effect;
+            const auto saved = details;
+            if (paintGta(font, "A", 1, 12.f, 12.f, 0, 0, 0.f) != 1 || details != saved)
+                return false;
+        }
+    }
+    details[54] = 0;
+    if (!label(0, 636.f, 1.f, 0, 2.4f, 3.95f, 750.f, 1, 1))
+        return false;
+    for (unsigned i = 0; i < 15; ++i) {
+        const LONG x = LONG(i % 5) * 250 + 15, y = 81 + LONG(i / 5) * 193;
+        D3DRECT rect{x, y, x + 242, y + 183};
+        const auto bg = i == 7 ? 0xffb3a936 : 0xffa4a19e;
+        // Both views have the same nearest device pixels. In the second,
+        // keep the fractional phases recorded at the client font boundary.
+        constexpr float offsets[] = {-.31433f, -.45721f, .40002f};
+        const float ax = x + 121.f + (fractional ? -.5f : 0.f);
+        const float ay = y + 125.f + (fractional ? offsets[i / 5] : 0.f);
+        if (FAILED(device->Clear(1, &rect, D3DCLEAR_TARGET, bg, 1, 0)) ||
+            !label(i + 1, ax, ay, 1, .7f, 1.197321f, 240.f, 0xff, 2))
+            return false;
+    }
+    return label(16, 636.f, 665.f, 3, 1.15f, 1.83f, 410.f, 1, 1);
+}
+}
+bool previewPage(IDirect3DDevice9 *device, const char *const *source, const char *const *visible,
+               bool fractional) {
+    PreviewFonts fonts;
+    const bool ok = fonts.ready(device, -24) && paintPage(device, source, visible, fractional);
+    fonts.reset();
+    sur::sur_reset(device);
+    return ok;
+}

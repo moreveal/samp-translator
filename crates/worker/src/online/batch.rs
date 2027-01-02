@@ -17,7 +17,8 @@ pub(super) fn content(v: &Value) -> Option<&str> {
     message["content"].as_str()
 }
 
-pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[String], keyed: bool) {
+pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[String], options: Prompt<'_>) {
+    let keyed = options.keyed;
     let (from, to) = pair.split_once('-').unwrap();
     let styled = items.iter().any(|s| s.starts_with('\x1e'));
     let output = if keyed {
@@ -31,7 +32,7 @@ pub(super) fn configure(body: &mut Value, p: &Profile, pair: &str, items: &[Stri
         (true, true) => " Only for inputs with runs, return an array of {source, text} spans in target order. Translate the whole line. Use the zero-based source run index for each span. Keep spaces.",
         (false, true) => " Each translation is an array of {source, text} runs in target order. Translate each item as a whole. For each translated span, source is the zero-based index of the corresponding input run. Keep spaces in text. For plain input use one run with source 0.",
     };
-    let prompt = translation_prompt(from, to);
+    let prompt = translation_prompt(from, to, options.interface);
     body["messages"][0]["content"] = json!(format!(
         "{prompt}\nTranslate only the words in each target fragment. Never complete a sentence from context. Never output slash commands in translations. The game supplies them. Translate headings even in capitals or brackets. {output}{format}"
     ));
@@ -337,6 +338,40 @@ pub(super) fn translate(client: &Client, route: &Route, batch: Batch) -> BatchRe
     })
 }
 
+// Short direction codes can be ambiguous in an instruction to a language
+// model. Keep the route and provider API codes intact. Only the natural
+// language prompt for the native interface needs the full names.
+fn interface_direction(provider: usize, surface: u16, pair: &str) -> Option<InterfaceDirection> {
+    if surface != 16 || !(2..=10).contains(&provider) {
+        return None;
+    }
+    let (from, to) = pair.split_once('-')?;
+    let name = |code: &str| {
+        crate::languages::LANGUAGES.iter()
+            .find_map(|&(id, name)| (id == code).then_some(name))
+    };
+    Some((name(from)?, name(to)?))
+}
+
+#[test]
+fn full_names_are_only_used_for_interface_llm_instructions() {
+    for &(source, from) in &crate::languages::LANGUAGES {
+        for &(destination, to) in &crate::languages::LANGUAGES {
+            if source == destination { continue; }
+            let codes = format!("{source}-{destination}");
+            assert_eq!(interface_direction(10, 16, &codes), Some((from, to)));
+            assert!(interface_direction(1, 16, &codes).is_none());
+            assert!(interface_direction(11, 16, &codes).is_none());
+            for other in [1, 2, 4, 8, 32, 64, 128, 256, 512] {
+                assert!(interface_direction(10, other, &codes).is_none());
+            }
+        }
+    }
+    assert!(interface_direction(10, 16, "unknown-es").is_none());
+    assert!(interface_direction(10, 16, "es-unknown").is_none());
+    assert!(interface_direction(10, 16, "ru").is_none());
+}
+
 pub(super) fn translate_with(
     client: &Client, route: &Route, batch: Batch, publish: &dyn Fn(ReadyRow),
 ) -> BatchResult {
@@ -396,6 +431,7 @@ pub(super) fn translate_with(
     };
     let budget = command.filter(|c| surface == 64 && c.compact);
     let prompt = Prompt {
+        interface: interface_direction(p.id, surface, pair),
         example,
         input: None,
         keyed,
@@ -429,6 +465,9 @@ pub(super) fn translate_with(
         };
         let field = single.then(|| fields.first()).flatten();
         let mut metadata = json!({"surface":source, "references":context, "field":field});
+        if surface == 16 {
+            metadata["font"] = json!("Unicode GTA font. Preserve ASCII punctuation and key labels exactly as written.");
+        }
         if plan.has_commands() {
             metadata["originals"] = plan.originals()
                 .map(|(ids, text)| json!({"keys":ids.collect::<Vec<_>>(), "text":text}))
@@ -444,9 +483,6 @@ pub(super) fn translate_with(
                 "code_page": limit.page,
                 "previous_translation_too_long": limit.compact,
             });
-        }
-        if surface == 16 && pair.ends_with("-ru") {
-            metadata["font"] = json!("Russian GTA font. Use Russian letters and ASCII punctuation only. Keep HUD text short.");
         }
         encode_input(metadata, target)
     };
