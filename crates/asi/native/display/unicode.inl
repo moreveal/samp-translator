@@ -3,9 +3,11 @@
 #include <cmath>
 #include <memory>
 #include <new>
+#include <string_view>
 #include "engine.h"
 extern "C" bool st_gta_backend_available();
 extern "C" void st_unicode_drawn(unsigned);
+extern "C" void st_screen_probe(unsigned, unsigned, int);
 namespace {
 int bundledWide(void *font, void *sprite, const wchar_t *s, int n, RECT *rect, DWORD flags, DWORD colour,
                 bool uniformInk = false) {
@@ -36,13 +38,34 @@ struct FontCall {
     float width, height;
     void(__cdecl *flush)();
 };
+// Only a byte-identical continuation with no inherited paint can be sent
+// straight to the original CFont. The already resolved scratch is the
+// authority. No field contents or role-specific vocabulary are inferred.
+static std::string_view nativeContinuation(std::string_view current, std::string_view value) {
+    auto suffix = [](std::string_view s) {
+        const auto first = s.find('~');
+        if (first == s.npos || first == 0 || first + 3 >= s.size())
+            return std::string_view{};
+        s.remove_prefix(first);
+        return (s.substr(0, 3) == "~n~" || s.substr(0, 3) == "~N~") ? s : std::string_view{};
+    };
+    const auto row = suffix(current);
+    if (row.empty() || row.size() > 255 || row != suffix(value) || row[3] == '*' ||
+        row.find(' ', 3) != row.npos ||
+        row.find("~n~", 3) != row.npos || row.find("~N~", 3) != row.npos ||
+        !std::all_of(row.begin(), row.end(), [](unsigned char ch) { return ch >= 32 && ch < 127; }))
+        return {};
+    return row.substr(3);
+}
+
 static int paintGta(const FontCall &font, const char *text, unsigned len, float x, float y, unsigned mode,
-                    unsigned source, float budget, FontPrint print = nullptr) {
+                    unsigned source, float budget, FontPrint print = nullptr,
+                    std::string_view current = {}) {
     if (!text || !len || len > 4096 || mode > 3 || source > 2 || !font.details || !font.device ||
         !(font.width >= 1 && font.width <= 65536 && font.height >= 1 && font.height <= 65536))
         return 0;
     const auto d = font.details;
-    if (d[52] > 1 || d[53] > 2 || field<float>(d, 12) != 0 || d[24])
+    if (d[52] > 1 || d[53] > 2 || field<float>(d, 12) != 0 || (d[24] && !d[25]))
         return 0;
     if (mode >= 2 && d[27] && !print)
         return 0;
@@ -65,10 +88,29 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
                      1,
                      sx,
                      sy,
-                     (std::max)(wrap, 0.f),
+                     std::clamp(wrap, 0.f, 65536.f),
                      float(d[60]),
                      amount * font.width / 640.f,
                      amount * font.height / 480.f};
+    // The host owns explicit TextDraw rows. A translated label should not
+    // push its following rows down when a small horizontal adjustment fits.
+    const std::string_view value(text, len);
+    const bool rows = value.find("~n~") != value.npos || value.find("~N~") != value.npos;
+    if (source == 0 && rows && paint.wrap > 2 * paint.dx + 4.f) {
+        paint.multiline = 2;
+        // The layout width is pen advance. Leave space for the actual ink
+        // on both sides before constraining the changed row.
+        paint.wrap -= 2 * paint.dx + 4.f;
+    }
+    const auto native = source == 0 && mode == 2 && print && !d[27] && align == 1 && rows
+                            ? nativeContinuation(current, value) : std::string_view{};
+    // Take a copy before calling out to a renderer, which may flush client state.
+    char continuation[256];
+    if (!native.empty()) {
+        std::memcpy(continuation, native.data(), native.size());
+        continuation[native.size()] = 0;
+    }
+    bool delegate = false;
     if (std::memchr(text, '~', len)) {
         if (!font.palette)
             return 0;
@@ -79,12 +121,25 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
     }
     sur::Draw draw{font.device, nullptr, x, y, nullptr, font.flush, true};
     sur::Result result{};
+    auto submit = [&]() {
+        auto status = sur::sur_draw_checked(text, len, &paint, &draw, &result);
+        // Prefer a single surface for all ordinary rows. Only an unsupported
+        // control in a byte-identical continuation needs the native font.
+        if (status == sur::DrawStatus::Unsupported && draw.measure && !delegate && !native.empty()) {
+            delegate = true;
+            len -= unsigned(native.size()) + 3;
+            status = sur::sur_draw_checked(text, len, &paint, &draw, &result);
+        }
+        if (status != sur::DrawStatus::Ok && !source)
+            st_screen_probe(role, rows, int(status));
+        return status == sur::DrawStatus::Ok;
+    };
     if (source == 2) {
         if (!std::isfinite(budget) || budget <= 0.f)
             return 0;
         paint.wrap = 0.f;
     }
-    if (!sur::sur_draw(text, len, &paint, &draw, &result))
+    if (!submit())
         return 0;
     if (source == 2) {
         const float unit = font.width / 640.f;
@@ -94,7 +149,7 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
         // Match the menu's horizontal scale steps. The row height and anchors stay live.
         for (int i = 0; result.advance > limit && i < 11; ++i) {
             paint.sx -= .05f * unit;
-            if (paint.sx <= 0.f || !sur::sur_draw(text, len, &paint, &draw, &result))
+            if (paint.sx <= 0.f || !submit())
                 return 0;
         }
         if (result.advance > limit)
@@ -113,7 +168,7 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
         paint.bounds[1] = -draw.y;
         paint.bounds[2] = screenW - draw.x;
         paint.bounds[3] = screenH - draw.y;
-        if (!sur::sur_draw(text, len, &paint, &draw, &result))
+        if (!submit())
             return 0;
     }
     if (mode >= 2 && d[27]) {
@@ -128,22 +183,34 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
         print(x, draw.y, spacing);
     }
     draw.measure = false;
-    if (!sur::sur_draw(text, len, &paint, &draw, &result))
+    if (!submit())
         return 0;
+    if (delegate) {
+        print(x, draw.y + result.height, continuation);
+        st_screen_probe(role, 1, 15);
+        return int(result.lines) + 1;
+    }
     return int(result.lines);
 }
 
 static int renderGta(const char *text, unsigned len, float x, float y, unsigned mode, unsigned source,
-                     float budget, FontPrint print = nullptr) {
-    if (!sur::sur_ready() || !st_gta_backend_available())
+                     float budget, FontPrint print = nullptr, unsigned role = 0, unsigned rows = 0,
+                     std::string_view current = {}) {
+    const bool ready = sur::sur_ready();
+    if (!ready || !st_gta_backend_available()) {
+        if (!source)
+            st_screen_probe(role, rows, ready ? 6 : 5);
         return 0;
+    }
     const FontCall font{
         reinterpret_cast<const unsigned char *>(0xc71a60), reinterpret_cast<const unsigned *>(0xbab22c),
         *reinterpret_cast<IDirect3DDevice9 **>(0xc97c28),  float(*reinterpret_cast<int *>(0xc17044)),
         float(*reinterpret_cast<int *>(0xc17048)),         reinterpret_cast<void(__cdecl *)()>(0x719840)};
-    const int lines = paintGta(font, text, len, x, y, mode, source, budget, print);
+    const int lines = paintGta(font, text, len, x, y, mode, source, budget, print, current);
     if (lines && mode != 0)
         st_unicode_drawn(source);
+    if (!lines && !source)
+        st_screen_probe(role, rows, 4);
     return lines;
 }
 

@@ -5,6 +5,7 @@ pub(super) struct Diagnostics {
     last_size: u32,
     recorded: u32,
     recorded_display: u64,
+    textdraw: [u32; 8],
     selection: Option<(bool, u32)>,
     decoding: Option<(Page, &'static str)>,
 }
@@ -43,7 +44,8 @@ impl Diagnostics {
     pub(super) fn record(&mut self, root: &std::path::Path, demo: bool) -> u32 {
         let events = CHAT_EVENTS.load(Ordering::Relaxed);
         let display = DISPLAY_EVENTS.load(Ordering::Relaxed);
-        if !demo && (events != self.recorded || display != self.recorded_display) {
+        let textdraw = crate::gta::trace::snapshot();
+        if !demo && (events != self.recorded || display != self.recorded_display || textdraw != self.textdraw) {
             use std::io::Write;
             if let Ok(mut log) = std::fs::OpenOptions::new()
                 .append(true)
@@ -74,6 +76,8 @@ impl Diagnostics {
                         let _ = writeln!(log, "display: {stage:?}");
                     }
                 }
+                crate::gta::trace::write(&mut log, self.textdraw, textdraw);
+                self.textdraw = textdraw;
                 self.recorded_display = display;
                 for (i, label) in [
                     "font observer attached",

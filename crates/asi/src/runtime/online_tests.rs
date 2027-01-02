@@ -44,7 +44,9 @@ fn respond(listener: &std::net::TcpListener, code: u16, content: serde_json::Val
     target.as_str().map(str::to_owned).unwrap_or_else(|| target.to_string())
 }
 fn accept_request(listener: &std::net::TcpListener) -> (std::net::TcpStream, serde_json::Value) {
-    let (socket, _) = listener.accept().unwrap();
+    read_request(listener.accept().unwrap().0)
+}
+fn read_request(socket: std::net::TcpStream) -> (std::net::TcpStream, serde_json::Value) {
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -1225,4 +1227,67 @@ fn per_path_api_and_local_fallback() {
         assert!(crate::pipeline::local_draft(&doc, &mut local, source)
             .tagged(0xffffff).unwrap().contains("аэропорт"));
     }
+}
+
+#[test]
+#[ignore = "requires the embedded worker and a loopback endpoint"]
+fn grid_screen_online_preserves_caption_ownership() {
+    use serde_json::json;
+    let _guard = crate::surfaces::tests::FIXTURE.lock().unwrap();
+    let root = PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap())
+        .join(format!("online-grid-{}", std::process::id()));
+    let (profile, listener) = local_profile();
+    listener.set_nonblocking(true).unwrap();
+    let (stop, term) = std::sync::mpsc::channel::<()>();
+    let task = std::thread::spawn(move || {
+        let start = Instant::now();
+        let mut count = 0;
+        while term.try_recv().is_err() && start.elapsed() < Duration::from_secs(30) {
+            let Ok((sock, _)) = listener.accept() else {
+                if term.recv_timeout(Duration::from_millis(8)).is_ok() {
+                    break;
+                }
+                continue;
+            };
+            sock.set_nonblocking(false).unwrap();
+            let (mut socket, body) = read_request(sock);
+            let input: serde_json::Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            let target = &input["target"];
+            use crate::gta::grid_tests::reply;
+            let content = if let Some(entries) = target.as_array() {
+                count += entries.len();
+                // Deliberately return the fields in reverse order.
+                let fields = entries
+                    .iter()
+                    .rev()
+                    .map(|value| {
+                        let source = value["text"].as_str().unwrap();
+                        json!({"id": value["id"], "translation": reply(source)})
+                    })
+                    .collect::<Vec<_>>();
+                json!({"translations": fields})
+            } else {
+                count += 1;
+                json!({"translation": reply(target.as_str().unwrap())})
+            };
+            let data=json!({"choices":[{"finish_reason":"stop","message":{"content":content.to_string()}}]}).to_string();
+            write!(socket,"HTTP/1.1 200 Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
+        }
+        count
+    });
+    let route = Route {
+        profile,
+        pair: "es-ru".into(),
+        fallback: None,
+        probe: false,
+        catalog: false,
+        cpu: false,
+    };
+    let mut service = Service::network(root.clone(), "es-ru", route).unwrap();
+    service.remote = Some(10);
+    service.selected = 16;
+    crate::gta::grid_tests::check_grid(root, service, true);
+    let _ = stop.send(());
+    assert!(task.join().unwrap() >= 16);
 }

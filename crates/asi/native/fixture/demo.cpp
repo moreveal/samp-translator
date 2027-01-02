@@ -177,6 +177,13 @@ extern "C" int st_check_first_sign(const wchar_t *path, bool (*step)(unsigned)) 
     return ok ? 1 : result < 0 ? result : 0;
 }
 
+bool previewGrid(IDirect3DDevice9 *, const char *const *, const char *const *);
+extern "C" bool st_check_grid(const wchar_t *path, const char *const *original, const char *const *cells) {
+    return checkCapture(path, 1272, 700, [&](IDirect3DDevice9 *device) {
+        return previewGrid(device, original, cells);
+    }, true);
+}
+
 bool previewUnicode(IDirect3DDevice9 *);
 extern "C" bool st_check_unicode_surface(const wchar_t *path) {
     return checkCapture(path, 1024, 540, previewUnicode, true);

@@ -19,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "gta_trace.rs"]
+pub(crate) mod trace;
+
 struct Source {
     field: Field,
     surface: Surface,
@@ -566,6 +569,12 @@ impl Worker {
                 draws.finish(&source, result);
             }
         };
+        let record = |status| {
+            if let Surface::TextDraw { font } = source.surface {
+                let rows = source.raw.windows(3).any(|s| s.eq_ignore_ascii_case(b"~n~"));
+                trace::st_screen_probe(font.into(), rows.into(), status);
+            }
+        };
         let label = matches!(source.field, Field::MenuLabel(_));
         let page = if label { Page::Utf8 } else { page };
         if !self
@@ -596,8 +605,10 @@ impl Worker {
                 return;
             }
             let Ok(Some(request)) = request else {
+                record(8);
                 return finish(None);
             };
+            record(7);
             let view = crate::surfaces::incoming_view(request.document());
             if view.is_none() && russian && request.document().text().is_ascii() {
                 return finish(None);
@@ -618,7 +629,10 @@ impl Worker {
                 result
             }
             Route::Translate(worker) => render(doc, worker, 16, false),
-            Route::Original => return finish(None),
+            Route::Original => {
+                record(9);
+                return finish(None);
+            }
             Route::RetryAt(deadline) => {
                 if let Ok(mut draws) = DRAWS.lock() {
                     draws.retry_after(&source, deadline);
@@ -636,10 +650,12 @@ impl Worker {
             return;
         }
         let Some(text) = result.tagged(0xffffff) else {
+            record(10);
             return finish(None);
         };
         let now = Instant::now();
         if !self.display.complete(request, text, now) {
+            record(11);
             return finish(None);
         }
         // Keep the legacy byte-buffer interface available to byte-only clients.
@@ -648,6 +664,13 @@ impl Worker {
         let (bytes, unicode) = self.display.replacement(source.field, now, |_| true)
             .and_then(|s| outputs(source.field, request.document(), s, output))
             .unwrap_or_default();
+        if unicode.is_some() {
+            record(13);
+        } else if let Some(value) = bytes.as_ref().filter(|v| v.is_ascii()) {
+            if value.as_slice() != source.raw.as_ref() { record(14); }
+        } else {
+            record(12);
+        }
         if let Ok(mut draws) = DRAWS.lock() {
             draws.finish(&source, bytes);
             if let Some(live) = draws.fields.get_mut(&source.field)
@@ -922,6 +945,10 @@ pub fn check_layout(base: usize, p: crate::profiles::Screen) {
 #[cfg(test)]
 #[path = "screen_tests.rs"]
 mod screen_tests;
+
+#[cfg(test)]
+#[path = "gta_grid_tests.rs"]
+pub(crate) mod grid_tests;
 
 #[cfg(test)]
 mod tests {

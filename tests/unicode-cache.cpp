@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include "engine.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -38,6 +39,42 @@ int wmain(int argc, wchar_t **argv) {
         }
         return result;
     };
+    // Check the actual PE export, including the case where the external
+    // archive has never been opened. Use a non-white color to catch tinting
+    // or a red/blue swap as well as a mismatched sheet opacity.
+    auto heading = [&](unsigned role, const char *text, unsigned ink) {
+        sur::Paint style{};
+        style.role = role;
+        style.sx = 2.4f;
+        style.sy = 3.95f;
+        style.color = ink;
+        style.align = 1;
+        style.multiline = 1;
+        style.wrap = 1024.f;
+        sur::Result image{};
+        std::vector<uint32_t> result;
+        if (raster(text, unsigned(strlen(text)), &style, &image) == 1) {
+            if (image.token && image.pixels && image.lines == 1 && image.w > 0 && image.h > 0)
+                result.assign(image.pixels, image.pixels + size_t(image.w) * image.h);
+            release(image.token);
+        }
+        return result;
+    };
+    constexpr unsigned ink = 0xffc5835a;
+    constexpr char translated[] = u8"Напитки";
+    std::array<std::vector<uint32_t>, 4> titles;
+    for (unsigned role = 0; role < titles.size(); ++role) {
+        for (auto *sample : {"Bebidas", translated, u8"Café 42"}) {
+            auto pixels = heading(role, sample, ink);
+            if (std::count(pixels.begin(), pixels.end(), ink) < 32)
+                return 9;
+        }
+        titles[role] = heading(role, translated, ink);
+        if (heading(role, u8"é", ink) != heading(role, u8"e\u0301", ink))
+            return 10;
+        for (unsigned prior = 0; prior < role; ++prior)
+            if (titles[prior] == titles[role]) return 11;
+    }
     constexpr char original[] = "Station ~g~42";
     constexpr char mixed[] = u8"Вокзал ~g~车站";
     const auto reference = run(original, 0);
@@ -63,6 +100,9 @@ int wmain(int argc, wchar_t **argv) {
     if (!success || !ready() || !same || !prepare() || run(original, 0) != reference) return 6;
     if (run(mixed, 0).empty() || run(u8"سلام {F4CC00}车站 👩‍🚀", 1).empty() || !drawSign()) return 7;
     if (std::none_of(sign.begin(), sign.end(), [](auto c) { return c >> 24; })) return 8;
+    for (unsigned role = 0; role < titles.size(); ++role)
+        if (titles[role] != heading(role, translated, ink)) return 12;
+    std::puts("Four distinct GTA roles, twelve live color samples and identical lettering after activation");
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count();
     std::printf("Verified stock ink across %u draws during %lld ms, then mixed GTA, chat and sign ink\n",
                 frames, static_cast<long long>(ms));

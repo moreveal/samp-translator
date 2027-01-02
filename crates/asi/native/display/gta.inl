@@ -158,14 +158,21 @@ static void __cdecl printGta(float x, float y, char *text) {
             char translated[4097]{}, replacement[4097];
             unsigned kind = st_gta_text(unsigned(id), owner->frame, style, raw, length, translated);
             auto expand = gta_expand && raw[0x9c0] ? gta_expand : nullptr;
-            if (kind && prepareDraw(raw, text, translated, expand, replacement)) {
+            const std::string_view input(raw, length);
+            const unsigned rows = input.find("~n~") != input.npos || input.find("~N~") != input.npos;
+            if (kind && !prepareDraw(raw, text, translated, expand, replacement)) {
+                st_screen_probe(style, rows, 3);
+            } else if (kind) {
                 if (kind == 1) {
+                    st_screen_probe(style, rows, 2);
                     gta_print_original(x, y, replacement);
                     return;
                 }
                 if (kind == 2 && renderGta(replacement, unsigned(strlen(replacement)), x, y,
-                                           2, 0, 0.f, gta_print_original))
+                                           2, 0, 0.f, gta_print_original, style, rows, text)) {
+                    st_screen_probe(style, rows, 1);
                     return;
+                }
                 st_unicode_drawn(4);
             }
         }

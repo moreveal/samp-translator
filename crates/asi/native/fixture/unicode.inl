@@ -107,6 +107,8 @@ bool checkClientText(IDirect3DDevice9 *d, PreviewFonts &f) {
 }
 } // namespace
 
+#include "grid.inl"
+
 bool previewUnicode(IDirect3DDevice9 *d) {
     PreviewFonts f;
     // The real client already owns D3DX before its first text submission.
