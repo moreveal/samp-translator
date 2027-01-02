@@ -316,13 +316,18 @@ pub(crate) fn session(
             unsafe { room_font_language(name.as_ptr()) };
         }
         if start || decoder_changed {
-            crate::surfaces::configure(if active { effective } else { 0 }, page as u32);
+            crate::surfaces::configure_session(
+                if active { effective } else { 0 },
+                page as u32,
+                detector.trusted(),
+            );
             echoes = Default::default();
             scheduler = crate::scheduler::Scheduler::default();
             gta.reset_translation();
             router = language::Router::default();
             last = None;
         } else {
+            crate::surfaces::set_material_input(detector.trusted());
             if toggled != 0 {
                 crate::surfaces::update_flags(if active { effective } else { 0 });
             }
@@ -360,7 +365,10 @@ pub(crate) fn session(
             }
         }
         if !demo {
-            crate::gta::configure(selected.enabled & SCREEN_TEXT_OFF != 0);
+            crate::gta::configure_input(
+                selected.enabled & SCREEN_TEXT_OFF != 0,
+                detector.trusted() == Some(Page::Utf8),
+            );
             crate::cef::configure(selected.enabled & crate::compat::CEF_OFF != 0);
         }
         let workers = translators.active_workers();

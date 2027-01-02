@@ -6,7 +6,7 @@ use crate::native::DisplayEvent::*;
 use minhook::MinHook;
 use samp_text::{glyphs::Surface, presentation::Field};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::c_void,
     sync::atomic::{AtomicPtr, AtomicU32, Ordering},
 };
@@ -21,6 +21,149 @@ thread_local! {
     // Two consecutive lookups can both be live in the same render pass.
     // One stable, NUL-terminated buffer per field avoids aliasing their text.
     static TEXT: [Cell<[u8; 33]>; SLOTS] = const { [const { Cell::new([0; 33]) }; SLOTS] };
+}
+
+// Header/title pointers reach CFont unchanged. DisplayStandardMenu copies
+// cells through InsertNumberInString into the same local array on each row.
+// Only propagate identity through a verified copy. A matching string alone
+// cannot establish ownership.
+const FRAME: usize = 0xb7cb4c;
+const INSERT: usize = 0x69de90;
+static INSERT_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+type Insert = unsafe extern "C" fn(*const u8, i32, i32, i32, i32, i32, i32, *mut u8);
+
+#[derive(Clone, Copy)]
+struct Pass {
+    address: usize,
+    field: Field,
+    frame: u32,
+    epoch: u32,
+    revision: u32,
+    len: usize,
+    bytes: [u8; 33],
+    budget: f32,
+}
+
+thread_local! {
+    static PASSES: RefCell<[Option<Pass>; SLOTS]> = const { RefCell::new([None; SLOTS]) };
+}
+
+fn pass_index(field: Field) -> Option<usize> {
+    match field {
+        Field::MenuTitle => Some(0),
+        Field::MenuCell { row, column } if row < 12 && column < 2 => {
+            Some(1 + 2 * usize::from(row) + usize::from(column))
+        }
+        Field::MenuHeader(c) if c < 2 => Some(25 + usize::from(c)),
+        _ => None,
+    }
+}
+
+fn remember<const LINE: usize>(
+    address: usize, field: Field, revision: u32, raw: &[u8], frame: u32,
+) -> Option<()> {
+    if !matches!(LINE, 32 | 33) || raw.is_empty() || raw.len() >= LINE || raw.contains(&0) {
+        return None;
+    }
+    let index = pass_index(field)?;
+    let menu = address.checked_sub(1 + index * LINE)?;
+    let [columns] = copy::<1>(menu.checked_add(17 + LINE * SLOTS)?)?;
+    if !(1..=2).contains(&columns) { return None; }
+    let width = |col: u8| {
+        if col >= columns { return None; }
+        let v = f32::from_le_bytes(copy(menu.checked_add(9 + LINE * SLOTS + 4 * usize::from(col))?)?);
+        (v.is_finite() && v > 0. && v <= 640.).then_some(v)
+    };
+    let budget = match field {
+        Field::MenuCell { column, .. } | Field::MenuHeader(column) => width(column)?,
+        Field::MenuTitle => width(0)? + width(1).unwrap_or_default(),
+        _ => return None,
+    };
+    let mut bytes = [0; 33];
+    bytes[..raw.len()].copy_from_slice(raw);
+    let pass = Pass {
+        address, field, revision, frame,
+        epoch: crate::surfaces::display_epoch(), len: raw.len(), bytes, budget,
+    };
+    PASSES.with(|p| {
+        p.try_borrow_mut().ok()?[index] = Some(pass);
+        Some(())
+    })
+}
+
+fn frame_count() -> Option<u32> {
+    Some(u32::from_le_bytes(copy(FRAME)?))
+}
+
+fn current(address: usize, take: bool, frame: impl FnOnce() -> Option<u32>) -> Option<Pass> {
+    if address == 0 { return None; }
+    let item = PASSES.with(|p| {
+        let mut p = p.try_borrow_mut().ok()?;
+        let i = p.iter().position(|v| v.is_some_and(|v| v.address == address))?;
+        if take { p[i].take() } else { p[i] }
+    })?;
+    if item.epoch != crate::surfaces::display_epoch()
+        || item.revision != GENERATION.load(Ordering::Acquire)
+        || item.frame != frame()?
+        || copy::<33>(address)?[..=item.len] != item.bytes[..=item.len] {
+        return None;
+    }
+    Some(item)
+}
+
+unsafe extern "C" fn insert(
+    src: *const u8, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, dst: *mut u8,
+) {
+    let original: Insert = unsafe { std::mem::transmute(INSERT_ORIGINAL.load(Ordering::Acquire)) };
+    unsafe { original(src, a, b, c, d, e, f, dst) };
+    if !dst.is_null() {
+        forward_copy(src as usize, dst as usize, frame_count);
+    }
+}
+
+fn forward_copy(src: usize, dst: usize, frame: impl Fn() -> Option<u32>) {
+    // A scratch buffer is invalidated even if its next contents are identical.
+    let _ = current(dst, true, &frame);
+    if let Some(mut item) = current(src, true, frame)
+        && matches!(item.field, Field::MenuCell { .. })
+        && let Some(index) = pass_index(item.field)
+        && copy::<33>(dst).is_some_and(|v| v[..=item.len] == item.bytes[..=item.len]) {
+        item.address = dst;
+        PASSES.with(|p| {
+            if let Ok(mut slots) = p.try_borrow_mut() { slots[index] = Some(item); }
+        });
+    }
+}
+
+unsafe extern "C" {
+    fn st_menu_unicode(text: *const u8, len: u32, x: f32, y: f32, mode: u32, budget: f32) -> i32;
+}
+
+pub(crate) fn draw(address: usize, x: f32, y: f32, mode: u32) -> Option<i16> {
+    let item = current(address, mode != 0, frame_count)?;
+    let value = crate::gta::unicode(item.field, Surface::Menu, item.revision, &item.bytes[..item.len])?;
+    let count = unsafe {
+        st_menu_unicode(value.as_ptr(), value.len() as u32, x, y, mode, item.budget)
+    };
+    if count <= 0 {
+        UnicodeUnavailable.record();
+        return None;
+    }
+    Some(count as i16)
+}
+
+fn track_row_copy() {
+    if !crate::compat::matches(INSERT, &[0x83,0xec,0x24,0x56,0x8b,0x74,0x24,0x2c,0x85,0xf6,0x75,0x0c]) {
+        return;
+    }
+    let address = INSERT as *mut c_void;
+    unsafe {
+        let Ok(next) = MinHook::create_hook(address, insert as *mut c_void) else { return };
+        INSERT_ORIGINAL.store(next, Ordering::Release);
+        if MinHook::enable_hook(address).is_err() {
+            let _ = MinHook::remove_hook(address);
+        }
+    }
 }
 
 // SA-MP has already stripped "SAMP" from the menu key. The remaining three
@@ -118,8 +261,19 @@ unsafe extern "thiscall" fn lookup<const LINE: usize>(
         text as usize,
         |field, raw, out| {
             MenuOwnedField.record();
-            crate::gta::replacement(field, Surface::Menu, revision, raw, None, out)
-                && GENERATION.load(Ordering::Acquire) == revision
+            use crate::gta::{FontText, present};
+            let text_run = present(field, Surface::Menu, revision, raw, None, out);
+            if GENERATION.load(Ordering::Acquire) != revision { return false; }
+            match text_run {
+                Some(FontText::Native) => true,
+                Some(FontText::Unicode(_)) => {
+                    if let Some(frame) = frame_count() {
+                        let _ = remember::<LINE>(text as usize, field, revision, raw, frame);
+                    }
+                    false
+                }
+                None => false,
+            }
         },
     )
     .inspect(|_| MenuReplacement.record())
@@ -194,6 +348,7 @@ pub unsafe fn install(base: usize, p: crate::profiles::Screen) -> &'static str {
             return "Classic menu unavailable: callback activation failed\n";
         }
     }
+    track_row_copy();
     crate::native::screen_text_available();
     "Classic menu: active field lookup\n"
 }
@@ -234,6 +389,75 @@ mod tests {
         pool[17 * 4..18 * 4].copy_from_slice(&(menu.as_ptr() as usize).to_le_bytes());
         pool[0x200 + 17 * 4] = 1;
         pool
+    }
+
+    #[test]
+    fn unicode_menu_keeps_column_budgets_and_expires_borrowed_row_copies() {
+        let _lock = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        check_borrowed::<32>();
+        check_borrowed::<33>();
+    }
+
+    fn check_borrowed<const LINE: usize>() {
+        PASSES.with(|p| p.replace([None; SLOTS]));
+        let revision = GENERATION.load(Ordering::Acquire);
+        let mut menu = [0; 978];
+        let first = 9 + LINE * SLOTS;
+        menu[first..first + 4].copy_from_slice(&138f32.to_le_bytes());
+        menu[first + 4..first + 8].copy_from_slice(&79f32.to_le_bytes());
+        menu[first + 8] = 2;
+        let raw = "Ticket 车站".as_bytes();
+        for row in menu[1..1+SLOTS*LINE].chunks_exact_mut(LINE) {
+            row[..raw.len()].copy_from_slice(raw);
+        }
+        let original = menu;
+        let mut copy = [0; 33];
+        copy[..raw.len()].copy_from_slice(raw);
+        let scratch = copy.as_ptr() as usize;
+        let at = |i| menu.as_ptr() as usize + 1 + LINE * i;
+        let now = || Some(81);
+        for i in 0..SLOTS {
+            let field = match i {
+                0 => Field::MenuTitle,
+                25 | 26 => Field::MenuHeader((i - 25) as u8),
+                _ => Field::MenuCell { row: ((i - 1) / 2) as u8, column: ((i - 1) % 2) as u8 },
+            };
+            let address = at(i);
+            remember::<LINE>(address, field, revision, raw, 81).unwrap();
+            let pass = current(address, false, now).unwrap();
+            assert_eq!(pass.field, field);
+            assert_eq!(pass.budget, if i == 0 { 217. } else if i % 2 == 1 { 138. } else { 79. });
+            assert!(current(address, false, || Some(82)).is_none());
+            assert!(current(scratch, false, now).is_none());
+            if !matches!(field, Field::MenuCell { .. }) {
+                assert!(current(address, true, now).is_some());
+                continue;
+            }
+            forward_copy(address, scratch, now);
+            assert!(current(address, false, now).is_none());
+            assert_eq!(current(scratch, false, now).unwrap().field, field);
+            forward_copy(0, scratch, now);
+            assert!(current(scratch, true, now).is_none());
+        }
+        assert_eq!(menu, original);
+        let row = Field::MenuCell { row: 1, column: 0 };
+        remember::<LINE>(at(3), row, revision, raw, 81).unwrap();
+        copy[0] = b'Z';
+        std::hint::black_box(&copy);
+        forward_copy(at(3), scratch, now);
+        assert!(current(scratch, false, now).is_none());
+        let title = at(0);
+        menu[first+8] = 1;
+        std::hint::black_box(&menu);
+        remember::<LINE>(title, Field::MenuTitle, revision, raw, 81).unwrap();
+        assert_eq!(current(title, true, now).unwrap().budget, 138.);
+        assert!(current(title, false, now).is_none());
+        assert!(remember::<LINE>(title, Field::MenuTitle, revision, &[b'A'; LINE], 81).is_none());
+        remember::<LINE>(title, Field::MenuTitle, revision.wrapping_add(1), raw, 81).unwrap();
+        assert!(current(title, true, now).is_none());
+        menu[first..first+4].copy_from_slice(&f32::NAN.to_le_bytes());
+        std::hint::black_box(&menu);
+        assert!(remember::<LINE>(title, Field::MenuTitle, revision, raw, 81).is_none());
     }
 
     #[test]

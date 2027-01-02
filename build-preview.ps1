@@ -1,5 +1,12 @@
+param([switch]$PreviewOnly)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
+$fontRoot = 'third_party/samp-unicode-renderer'
+$fontPack = "$fontRoot/target/assets/fonts.bin"
+if (!(Test-Path -LiteralPath $fontPack -PathType Leaf)) {
+    throw 'Prepare the Unicode font pack from the original pair first. See docs/UNICODE.md.'
+}
+$personal = (Get-FileHash -LiteralPath $fontPack).Hash -eq (Get-Content "$fontRoot/assets/personal.sha256" -Raw).Trim()
 if (!(Test-Path third_party/imgui/imgui.cpp) -or !(Test-Path third_party/imgui/backends/imgui_impl_dx9.cpp)) {
     throw 'Dear ImGui is missing. Run git submodule update --init --depth 1 third_party/imgui from the repository root.'
 }
@@ -28,6 +35,11 @@ Invoke-CargoChecked test --locked --release --target $target -p samp-asi -p samp
 
 & ./tests/check-preview.ps1
 & ./tests/check-regression.ps1 -Log $regressionLog -PreviewRoot "$stage/SAMPTranslator"
+
+if ($PreviewOnly -or $personal) {
+    Write-Output 'Preview complete. The ASI stays in target/preview. No player ZIP or dist files were written.'
+    return
+}
 
 $player = @("$stage/SAMPTranslator.asi", 'INSTALL.md', 'THIRD-PARTY.txt')
 Compress-Archive -Path ($player + "$stage/SAMPTranslator-Test.exe") -DestinationPath "$stage/SAMPTranslator-Preview.zip" -Force

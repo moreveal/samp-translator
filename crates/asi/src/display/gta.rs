@@ -62,7 +62,12 @@ struct Replay {
 }
 
 impl Replay {
+    #[cfg(test)]
     fn present(&self, source: &Source, now: Instant) -> Option<Vec<u8>> {
+        self.outputs(source, now)?.0
+    }
+
+    fn outputs(&self, source: &Source, now: Instant) -> Option<ScreenOutputs> {
         let mut display = Display::default();
         if self.request.document().base_paint() != source.base { return None; }
         let request = display.replace_screen(Snapshot {
@@ -76,7 +81,8 @@ impl Replay {
         }
         let text = render(doc, &mut &self.answers, 16, false).tagged(0xffffff)?;
         if !display.complete(&request, text, now) { return None; }
-        screen_bytes(source.field, doc, display.replacement(source.field, now, |_| true)?, self.output)
+        let text = display.replacement(source.field, now, |_| true)?;
+        outputs(source.field, doc, text, self.output)
     }
 }
 
@@ -86,6 +92,7 @@ struct Live {
     seen: Instant,
     source: Arc<Source>,
     result: Option<Vec<u8>>,
+    unicode: Option<Arc<str>>,
     retry: Option<Instant>,
 }
 
@@ -93,6 +100,7 @@ struct Live {
 struct Draws {
     epoch: u32,
     enabled: bool,
+    utf8: bool,
     fields: HashMap<Field, Live>,
     waiting: VecDeque<Arc<Source>>,
 }
@@ -161,11 +169,11 @@ impl Draws {
         });
         if let Some(replay) = previous.filter(|live| live.source.surface == surface)
             .and_then(|live| live.replay)
-            && let Some(bytes) = replay.present(&source, now)
+            && let Some((result, unicode)) = replay.outputs(&source, now)
         {
             let item = self.fields.entry(field).or_insert(Live {
                 replay: Some(replay), frame, seen: now, source,
-                result: Some(bytes), retry: None,
+                result, unicode, retry: None,
             });
             return item.result.as_deref();
         }
@@ -190,6 +198,7 @@ impl Draws {
                 seen: now,
                 source,
                 result: None,
+                unicode: None,
                 retry: None,
             },
         );
@@ -201,6 +210,7 @@ impl Draws {
         for live in self.fields.values_mut() {
             live.replay = None;
             live.result = None;
+            live.unicode = None;
             live.retry = None;
             self.waiting.push_back(live.source.clone());
         }
@@ -247,17 +257,126 @@ impl Draws {
     }
 }
 
+#[cfg(test)]
 pub fn configure(enabled: bool) {
+    configure_input(enabled, false);
+}
+
+pub fn configure_input(enabled: bool, utf8: bool) {
     if let Ok(mut draws) = DRAWS.lock() {
         let epoch = display_epoch();
-        if draws.epoch != epoch || draws.enabled != enabled {
+        if draws.epoch != epoch || draws.enabled != enabled || draws.utf8 != utf8 {
             *draws = Draws {
                 epoch,
-                enabled,
+                enabled, utf8,
                 ..Default::default()
             };
         }
     }
+}
+
+impl Draws {
+    fn current(
+        &self, field: Field, surface: Surface, revision: u32, bytes: &[u8], now: Instant,
+    ) -> Option<&Live> {
+        if !self.enabled || self.epoch != display_epoch() {
+            return None;
+        }
+        let live = self.fields.get(&field)?;
+        (live.frame == revision
+            && live.source.surface == surface
+            && live.source.raw.as_ref() == bytes
+            && live.source.until.is_none_or(|end| now < end))
+            .then_some(live)
+    }
+
+    fn unicode(&self, live: &Live) -> Option<Arc<str>> {
+        if let Some(text) = &live.unicode {
+            return Some(text.clone());
+        }
+        let raw = &live.source.raw;
+        if self.utf8 && live.result.is_none() && !raw.is_ascii() {
+            return std::str::from_utf8(raw).ok().map(Into::into);
+        }
+        None
+    }
+}
+
+// A menu field can travel through native scratch storage between lookup and
+// draw. Recheck that exact observation without reviving an expired field.
+pub(crate) fn unicode(
+    field: Field, surface: Surface, revision: u32, bytes: &[u8],
+) -> Option<Arc<str>> {
+    if matches!(surface, Surface::TextDraw { .. }) && bytes.first() == Some(&b'*') {
+        return None;
+    }
+    let draws = DRAWS.try_lock().ok()?;
+    draws.unicode(draws.current(field, surface, revision, bytes, Instant::now())?)
+}
+
+pub(crate) enum FontText {
+    Native,
+    Unicode(Arc<str>),
+}
+
+// Choose both encoding and payload from one worker observation. Legacy slot
+// bytes must never reach an unmodified font if another thread holds the queue.
+pub(crate) fn present(
+    field: Field, surface: Surface, revision: u32, bytes: &[u8], until: Option<Instant>,
+    out: &mut [u8],
+) -> Option<FontText> {
+    observe_with(field, surface, revision, bytes, until, |draws, live| {
+        if let Some(text) = draws.unicode(live) {
+            return Some(FontText::Unicode(text));
+        }
+        let native = live.result.as_deref()?;
+        (native.is_ascii() && copy_changed(native, bytes, out)).then_some(FontText::Native)
+    })
+}
+
+const NATIVE_TEXT: u32 = 1;
+const UNICODE_TEXT: u32 = 2;
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn st_gta_text(
+    id: u32, frame: u32, font: u32, raw: *const u8, len: u32, out: *mut u8,
+) -> u32 {
+    if font > 3 || raw.is_null() || out.is_null() || !(1..=800).contains(&len) {
+        return 0;
+    }
+    let Some(key) = field(id) else { return 0 };
+    let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+    if bytes.first() == Some(&b'*') {
+        return 0;
+    }
+    let buffer = unsafe { std::slice::from_raw_parts_mut(out, 4097) };
+    let surface = Surface::TextDraw { font: font as u8 };
+    match present(key, surface, frame, bytes, None, buffer) {
+        Some(FontText::Native) => NATIVE_TEXT,
+        Some(FontText::Unicode(text)) if !text.is_empty() && text.len() < buffer.len()
+            && !text.contains('\0') =>
+        {
+            buffer[..text.len()].copy_from_slice(text.as_bytes());
+            buffer[text.len()] = 0;
+            UNICODE_TEXT
+        }
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn st_gta_backend_available() -> bool {
+    static OK: LazyLock<bool> = LazyLock::new(|| {
+        let ok = matches(0x7194e0, &[0x8b, 0x44, 0x24, 4, 0xa3, 0x8c, 0x1a, 0xc7, 0])
+            && matches(0x719442, &[0xa2,0x60,0x1a,0xc7,0])
+            && crate::client::copy::<64>(0xc71a60).is_some()
+            && crate::client::copy::<48>(0xbab22c).is_some()
+            && crate::client::copy::<4>(0xc97c28).is_some()
+            && matches(0x719840, &[0xa1, 0xa8, 0x16, 0xc7, 0, 0x83, 0xec, 0x18]);
+        if !ok { crate::native::DisplayEvent::UnicodeUnavailable.record(); }
+        ok
+    });
+    *OK
 }
 
 fn field(id: u32) -> Option<Field> {
@@ -326,8 +445,19 @@ unsafe extern "C" fn room_control_label(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn room_control_current(epoch: u32) -> bool {
+pub(crate) extern "C" fn room_control_current(epoch: u32) -> bool {
     epoch == display_epoch() && DRAWS.try_lock().is_ok_and(|q| q.enabled && q.epoch == epoch)
+}
+
+type ScreenOutputs = (Option<Vec<u8>>, Option<Arc<str>>);
+
+fn outputs(field: Field, doc: &samp_text::Document, text: &str,
+           output: Option<samp_text::glyphs::Profile>) -> Option<ScreenOutputs> {
+    let native = screen_bytes(field, doc, text, output);
+    let unicode = (!matches!(field, Field::MenuLabel(_)) && !text.is_ascii()
+        && samp_text::glyphs::validate_display(doc, text, 800).is_ok())
+        .then(|| Arc::<str>::from(text));
+    (native.is_some() || unicode.is_some()).then_some((native, unicode))
 }
 
 fn screen_bytes(field: Field, doc: &samp_text::Document, value: &str,
@@ -339,7 +469,32 @@ fn screen_bytes(field: Field, doc: &samp_text::Document, value: &str,
     encode_native(doc, value, output, 800).ok()
 }
 
-// All adapters keep their own native storage. A failed lookup never changes it.
+fn observe_with<T>(
+    field: Field, surface: Surface, revision: u32, bytes: &[u8], until: Option<Instant>,
+    read: impl FnOnce(&Draws, &Live) -> Option<T>,
+) -> Option<T> {
+    let page = matches!(field, Field::MenuLabel(_)).then_some(Page::Utf8);
+    crate::dictionary::observe(16, bytes, page);
+    let mut draws = DRAWS.try_lock().ok()?;
+    if !draws.enabled || draws.epoch != display_epoch() {
+        return None;
+    }
+    let now = Instant::now();
+    draws.observe(field, surface, bytes, revision, now, until);
+    read(&draws, draws.current(field, surface, revision, bytes, now)?)
+}
+
+fn copy_changed(value: &[u8], bytes: &[u8], out: &mut [u8]) -> bool {
+    if value.is_empty() || value.len() >= out.len() || value == bytes || value.contains(&0) {
+        return false;
+    }
+    out[..value.len()].copy_from_slice(value);
+    out[value.len()] = 0;
+    true
+}
+
+// Fixed byte-buffer consumers retain their original contract. The font
+// adapters use present() so an encoded legacy result cannot win over Unicode.
 pub(crate) fn replacement(
     field: Field,
     surface: Surface,
@@ -348,23 +503,9 @@ pub(crate) fn replacement(
     until: Option<Instant>,
     out: &mut [u8],
 ) -> bool {
-    let page = matches!(field, Field::MenuLabel(_)).then_some(Page::Utf8);
-    crate::dictionary::observe(16, bytes, page);
-    let Ok(mut draws) = DRAWS.try_lock() else {
-        return false;
-    };
-    if !draws.enabled || draws.epoch != display_epoch() {
-        return false;
-    }
-    let Some(value) = draws.observe(field, surface, bytes, revision, Instant::now(), until) else {
-        return false;
-    };
-    if value.is_empty() || value.len() >= out.len() || value == bytes {
-        return false;
-    }
-    out[..value.len()].copy_from_slice(value);
-    out[value.len()] = 0;
-    true
+    observe_with(field, surface, revision, bytes, until, |_, live| {
+        Some(copy_changed(live.result.as_deref()?, bytes, out))
+    }).unwrap_or(false)
 }
 
 #[derive(Default)]
@@ -501,23 +642,24 @@ impl Worker {
         if !self.display.complete(request, text, now) {
             return finish(None);
         }
-        // The native GTA font uses display slots independently of the
-        // server page and of any input profile learned for that connection.
+        // Keep the legacy byte-buffer interface available to byte-only clients.
+        // The text draw itself always consumes validated Unicode first.
         let output = MODES[mode].0.ends_with("-ru").then_some(SAN_LTD);
-        let bytes = self
-            .display
-            .replacement(source.field, now, |_| true)
-            .and_then(|s| screen_bytes(source.field, request.document(), s, output));
+        let (bytes, unicode) = self.display.replacement(source.field, now, |_| true)
+            .and_then(|s| outputs(source.field, request.document(), s, output))
+            .unwrap_or_default();
         if let Ok(mut draws) = DRAWS.lock() {
             draws.finish(&source, bytes);
-            if let Some(answers) = answers
-                && let Some(live) = draws.fields.get_mut(&source.field)
-                && Arc::ptr_eq(&live.source, &source) && live.result.is_some()
+            if let Some(live) = draws.fields.get_mut(&source.field)
+                && Arc::ptr_eq(&live.source, &source)
             {
-                live.replay = Some(Box::new(Replay {
-                    request: request.clone(), page, output, answers,
-                    input: MODES[mode].0.starts_with("ru-").then(|| self.fonts.fallback()),
-                }));
+                live.unicode = unicode;
+                if let Some(answers) = answers && (live.result.is_some() || live.unicode.is_some()) {
+                    live.replay = Some(Box::new(Replay {
+                        request: request.clone(), page, output, answers,
+                        input: MODES[mode].0.starts_with("ru-").then(|| self.fonts.fallback()),
+                    }));
+                }
             }
         }
         self.active = None;
@@ -786,6 +928,170 @@ mod tests {
     use super::*;
 
     #[test]
+    fn untouched_pool_entries_never_request_a_second_draw() {
+        let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let verify = |id, frame, font, raw: &[u8]| {
+            let mut native = [0xa5; 801];
+            let mut wide = [0x5a; 4097];
+            let before = raw.to_vec();
+            unsafe {
+                assert!(!st_gta_cell(id, frame, font, raw.as_ptr(), raw.len() as u32, native.as_mut_ptr()));
+                assert_eq!(st_gta_text(id, frame, font, raw.as_ptr(), raw.len() as u32, wide.as_mut_ptr()), 0);
+            }
+            assert_eq!(native, [0xa5; 801]);
+            assert_eq!(wide, [0x5a; 4097]);
+            assert_eq!(raw, before);
+        };
+        let lab = std::env::var_os("SAMP_UNICODE_LAYERS").map(|path| std::fs::read(path).unwrap());
+        for on in [false, true] {
+            configure(false);
+            configure(on);
+            // Exercise every global and player slot including the last one.
+            for id in 0..2304 {
+                verify(id, 1, id%6, b"~g~99 ~k~~PED_SPRINT~~n~$500");
+            }
+            if let Some(data) = &lab {
+                assert_eq!(&data[..4],b"TDL1");
+                let mut total=[0;2];
+                let mut cases=std::collections::BTreeSet::new();
+                let mut p=&data[4..];
+                while !p.is_empty() {
+                    let frame = u16::from_le_bytes([p[0],p[1]]) as u32 + 1;
+                    let id = u16::from_le_bytes([p[2],p[3]]) as u32;
+                    let font = u32::from(p[4]);
+                    let group = usize::from(p[5]);
+                    let len = u16::from_le_bytes([p[6],p[7]]) as usize;
+                    p=&p[8..];
+                    let raw=&p[..len];
+                    assert!(id<256 && font<=5 && len<=800);
+                    verify(id,frame,font,raw);
+                    verify(id+2048,frame,font,raw);
+                    cases.insert(frame);
+                    total[group]+=1;
+                    p=&p[len..];
+                }
+                assert_eq!(total,[2966,346]);
+                assert_eq!(cases.len(),100);
+                println!("Checked {} original cases, {} 2D and {} mixed layers, both pools, enabled={on}",
+                         cases.len(),total[0],total[1]);
+            }
+        }
+        configure(false);
+    }
+
+    #[test]
+    fn font_handoff_is_atomic_and_never_uses_legacy_bytes_as_a_fallback() {
+        let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        configure(false);
+        configure_input(true, true);
+        let run = |raw: &[u8], out: &mut [u8; 4097]| unsafe {
+            st_gta_text(2303, 5, 2, raw.as_ptr(), raw.len() as u32, out.as_mut_ptr())
+        };
+        let mut out = [0x55; 4097];
+        for raw in [&b"English"[..], b"\xff", b"*\xc2\xa3", b"abc\0\xc2\xa3"] {
+            assert_eq!(run(raw, &mut out), 0);
+            assert_eq!(out, [0x55; 4097]);
+        }
+        let raw = "Ticket 车站".as_bytes();
+        assert_eq!(run(raw, &mut out), UNICODE_TEXT);
+        assert_eq!(&out[..raw.len()], raw);
+        assert_eq!(out[raw.len()], 0);
+        out.fill(0x55);
+        let expected = "Διαδρομή 北京";
+        {
+            let mut state = DRAWS.lock().unwrap();
+            let live = state.fields.get_mut(&Field::Personal(255)).unwrap();
+            live.result = Some(vec![0x8b, 0x9e]);
+            live.unicode = Some(expected.into());
+            assert_eq!(run(raw, &mut out), 0);
+            assert_eq!(out, [0x55; 4097]);
+        }
+        assert_eq!(run(raw, &mut out), UNICODE_TEXT);
+        assert_eq!(&out[..expected.len()], expected.as_bytes());
+        assert_eq!(out[expected.len()], 0);
+        DRAWS.lock().unwrap().fields.get_mut(&Field::Personal(255)).unwrap().unicode = None;
+        out.fill(0x55);
+        assert_eq!(run(raw, &mut out), 0);
+        assert_eq!(out, [0x55; 4097]);
+        configure(false);
+    }
+
+    #[test]
+    fn trusted_unicode_requires_exact_live_field_font_and_bytes() {
+        let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let raw = "Ticket 车站".as_bytes();
+        let mut output = [0xa5; 801];
+        let fetch = |id, frame, font, bytes: &[u8]| {
+            field(id).and_then(|key| unicode(key, Surface::TextDraw { font }, frame, bytes))
+                .map(|s| s.as_bytes().to_vec()).unwrap_or_default()
+        };
+        let draw = |font, bytes: &[u8], output: &mut [u8;801]| unsafe {
+            st_gta_cell(2048, 41, font, bytes.as_ptr(), bytes.len() as u32, output.as_mut_ptr())
+        };
+        configure(false);
+        configure(true);
+        assert!(!draw(1,raw,&mut output));
+        assert!(fetch(2048,41,1,raw).is_empty());
+        configure_input(true,true);
+        assert!(!draw(1,raw,&mut output));
+        assert_eq!(fetch(2048,41,1,raw),raw);
+        assert!(fetch(2048,40,1,raw).is_empty());
+        assert!(fetch(2048,41,3,raw).is_empty());
+        assert!(fetch(0,41,1,raw).is_empty());
+        assert!(fetch(2304,41,1,raw).is_empty());
+        assert!(fetch(2048,41,1,b"other").is_empty());
+        assert!(fetch(2048,41,4,raw).is_empty());
+        assert!(!draw(1,b"\xff\x01",&mut output));
+        assert!(fetch(2048,41,1,b"\xff\x01").is_empty());
+        assert!(!draw(1,"*車".as_bytes(),&mut output));
+        assert!(fetch(2048,41,1,"*車".as_bytes()).is_empty());
+        assert!(!draw(1,raw,&mut output));
+        configure(false);
+        assert!(fetch(2048,41,1,raw).is_empty());
+        assert_eq!(output,[0xa5;801]);
+    }
+
+    #[test]
+    #[ignore = "requires installed offline ru-en and en-zh models"]
+    fn sanltd_to_chinese_has_only_a_unicode_display_and_keeps_wire_bytes() {
+        let _model = crate::service::MODEL_FIXTURE.lock().unwrap();
+        let _queue = crate::surfaces::tests::FIXTURE.lock().unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("SAMP_TEST_ROOT").unwrap());
+        let pair = "ru-zh";
+        let mode = MODES.iter().position(|m| m.0 == pair).unwrap();
+        let mut service = Service::installed(root.clone(), pair).unwrap();
+        let mut worker = Worker::default();
+        let mut router = Router::default();
+        let raw = *b"~g~\x8bok\x9fa\x9e";
+        let mut ansi = [0xa5;801];
+        let mut utf8 = [0x5a;4097];
+        configure(false);
+        configure(true);
+        let start = Instant::now();
+        for frame in 1.. {
+            assert!(service.poll() && start.elapsed() < Duration::from_secs(30));
+            assert!(!unsafe {
+                st_gta_cell(7,frame,1,raw.as_ptr(),raw.len() as u32,ansi.as_mut_ptr())
+            });
+            worker.tick(Page::Cp1251, mode, &root, &mut router, &mut service);
+            let kind = unsafe {
+                st_gta_text(7, frame, 1, raw.as_ptr(), raw.len() as u32, utf8.as_mut_ptr())
+            };
+            if kind != 0 {
+                assert_eq!(kind, UNICODE_TEXT);
+                let expected = "~g~车站\0".as_bytes();
+                assert_eq!(&utf8[..expected.len()], expected);
+                assert!(utf8[expected.len()..].iter().all(|&b| b == 0x5a));
+                assert_eq!(ansi,[0xa5;801]);
+                assert_eq!(&raw,b"~g~\x8bok\x9fa\x9e");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        configure(false);
+    }
+
+    #[test]
     fn room_control_labels_share_the_menu_queue_and_keep_unicode() {
         let field = Field::MenuLabel(38);
         let mut draws = Draws::default();
@@ -1030,8 +1336,16 @@ mod tests {
                 };
                 assert_eq!(value, translated);
                 assert_eq!(service.revision, 1);
-                // This is the actual byte-buffer handoff used by printGta.
-                // A rejected replacement must leave every output byte alone.
+                // Exercise both the current font decision and the byte-buffer
+                // contract. A rejected replacement leaves every output byte alone.
+                let mut font_out = [0xa5; 4097];
+                let kind = unsafe {
+                    st_gta_text(0, frame, 1, raw.as_ptr(), raw.len() as u32, font_out.as_mut_ptr())
+                };
+                assert_eq!(kind, if expected.is_ascii() { NATIVE_TEXT } else { UNICODE_TEXT });
+                assert_eq!(&font_out[..translated.len()], translated.as_bytes());
+                assert_eq!(font_out[translated.len()], 0);
+                assert!(font_out[translated.len()+1..].iter().all(|&b| b == 0xa5));
                 if pair == "en-ru" {
                     assert!(draw(frame, &mut out));
                     let slots = b"~g~A \x99\x9ae \x9be a\xaapo\xa3op\xa6?~w~\0";

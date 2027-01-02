@@ -18,7 +18,8 @@ extern "C" {
 Expand gta_expand = nullptr;
 Draw gta_pool_original = nullptr;
 PrintString gta_print_original = nullptr;
-bool st_gta_cell(unsigned, unsigned, unsigned, const char *, unsigned, char *);
+// Returns 0 to pass through, 1 for stock ASCII or 2 for shaped UTF-8.
+unsigned st_gta_text(unsigned, unsigned, unsigned, const char *, unsigned, char *);
 }
 
 static void __fastcall drawPool(void *self, void *) {
@@ -57,7 +58,8 @@ int findField(PoolScope &scope, const char *text, unsigned &style, unsigned &len
 
 // Give the native resolver one protected control at a time. Never feed an
 // entire server string to its fixed-size temporary buffer.
-bool resolve(const char *src, char (&out)[1602], Expand expand) {
+template <size_t Size>
+bool resolve(const char *src, char (&out)[Size], Expand expand) {
     size_t used = 0;
     while (*src) {
         const char *part = src;
@@ -124,8 +126,9 @@ bool scanLine(const char *&s, Advance advance, float &width, bool &more) {
     return std::isfinite(width);
 }
 
+template <size_t Size>
 bool prepareDraw(const char *raw, const char *current, const char *translated,
-                 Expand expand, char (&out)[1602], Advance advance = nullptr,
+                 Expand expand, char (&out)[Size], Advance advance = nullptr,
                  float centeredWidth = 0.f) {
     if (strcmp(raw, current) != 0 &&
         (!expand || !resolve(raw, out, expand) || strcmp(out, current) != 0))
@@ -151,14 +154,19 @@ static void __cdecl printGta(float x, float y, char *text) {
         unsigned style = 0, length = 0;
         int id = findField(*owner, text, style, length);
         if (id >= 0) {
-            char replacement[1602]{};
             auto raw = text - 801;
-            char translated[801];
-            // Keep the client's scale and position even for a wider translation.
-            if (st_gta_cell(unsigned(id), owner->frame, style, raw, length, translated) &&
-                prepareDraw(raw, text, translated, gta_expand && raw[0x9c0] ? gta_expand : nullptr, replacement)) {
-                gta_print_original(x, y, replacement);
-                return;
+            char translated[4097]{}, replacement[4097];
+            unsigned kind = st_gta_text(unsigned(id), owner->frame, style, raw, length, translated);
+            auto expand = gta_expand && raw[0x9c0] ? gta_expand : nullptr;
+            if (kind && prepareDraw(raw, text, translated, expand, replacement)) {
+                if (kind == 1) {
+                    gta_print_original(x, y, replacement);
+                    return;
+                }
+                if (kind == 2 && renderGta(replacement, unsigned(strlen(replacement)), x, y,
+                                           2, 0, 0.f, gta_print_original))
+                    return;
+                st_unicode_drawn(4);
             }
         }
     }
@@ -166,6 +174,16 @@ static void __cdecl printGta(float x, float y, char *text) {
 }
 extern "C" void *st_gta_pool() { return reinterpret_cast<void *>(&drawPool); }
 extern "C" void *st_gta_print() { return reinterpret_cast<void *>(&printGta); }
+
+// The game may have already expanded the key bindings by the time the
+// HUD slot reaches CFont. Require the exact owned snapshot after expansion.
+extern "C" int st_hud_unicode(const char *raw, const char *current, const char *translated,
+                              Expand expand, float x, float y, unsigned mode) {
+    char candidate[4097];
+    if (!prepareDraw(raw, current, translated, expand, candidate))
+        return 0;
+    return renderGta(candidate, unsigned(strlen(candidate)), x, y, mode, 1, 0.f);
+}
 
 // The HUD also asks the font for line counts before bottom-aligned draws.
 // Both calls must use the same fitting rules and retain the original HUD bytes.

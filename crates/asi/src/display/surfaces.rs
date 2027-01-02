@@ -10,7 +10,7 @@ pub(crate) mod dynamic;
 mod echo;
 #[path = "surfaces/materials.rs"]
 mod materials;
-pub(crate) use materials::OBJECT_TEXT;
+pub(crate) use materials::{OBJECT_TEXT, set_material_input};
 pub(crate) use echo::{ChatRows, incoming_utf8, incoming_view};
 #[cfg(test)]
 use outgoing::{outgoing, outgoing_result, outgoing_route};
@@ -437,8 +437,12 @@ extern "C" fn sample_labels(pool: usize) {
 }
 
 pub fn configure(flags: u32, page: u32) {
+    configure_session(flags, page, None);
+}
+
+pub(crate) fn configure_session(flags: u32, page: u32, trusted: Option<Page>) {
     if let Ok(mut q) = QUEUE.lock() {
-        materials::invalidate(flags);
+        materials::configure(flags, trusted.filter(|p| *p as u32 == page));
         EPOCH.fetch_add(1, Ordering::AcqRel);
         DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel);
         refresh_cef();

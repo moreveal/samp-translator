@@ -79,6 +79,7 @@ fn main() {
     println!("cargo:rerun-if-changed=native");
     if env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "x86" {
         menu_han_ranges(&out);
+        println!("cargo:rerun-if-changed=../../third_party/samp-unicode-renderer/native/engine.h");
         let imgui = PathBuf::from("../../third_party/imgui");
         let backends = imgui.join("backends");
         assert!(
@@ -92,6 +93,7 @@ fn main() {
             .cpp(true)
             .include(&imgui)
             .include(&backends)
+            .include("../../third_party/samp-unicode-renderer/native")
             .include(&out)
             .flag("/std:c++17")
             .flag("/utf-8")

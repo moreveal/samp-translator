@@ -2,3 +2,6 @@
 	path = third_party/imgui
 	url = https://github.com/ocornut/imgui.git
 	shallow = true
+[submodule "third_party/samp-unicode-renderer"]
+	path = third_party/samp-unicode-renderer
+	url = ../samp-unicode-renderer

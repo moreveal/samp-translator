@@ -177,6 +177,12 @@ pub fn encode_native(
     confirmed: Option<Profile>,
     max_bytes: usize,
 ) -> Result<Vec<u8>, Error> {
+    let output = validate_display(source, translated, max_bytes)?;
+    encode_checked(&output, translated, confirmed)
+}
+
+/// Validate the complete translated document before choosing either renderer.
+pub fn validate_display(source: &Document, translated: &str, max_bytes: usize) -> Result<Decoded, Error> {
     if translated.len() > 4096 || translated.chars().count() > max_bytes {
         return Err(Error::TooLong);
     }
@@ -197,27 +203,27 @@ pub fn encode_native(
     if !same_layout(source, output.document(), protected) {
         return Err(Error::Control);
     }
+    for (kind, text) in output.document().spans() {
+        if kind != Kind::Text && (!text.is_ascii()
+            || (kind == Kind::Control && (text.bytes().any(|b| b.is_ascii_control())
+                || !text.ends_with('~') || text.len() < 3
+                || (text.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("~k~")) && text.len() < 6))))
+            || (kind == Kind::Text && !text.is_ascii() && text.contains(['/', '{']))
+        {
+            return Err(Error::Control);
+        }
+    }
+    Ok(output)
+}
+
+fn encode_checked(output: &Decoded, translated: &str, confirmed: Option<Profile>) -> Result<Vec<u8>, Error> {
     let confirmed = confirmed.filter(|p| *p == SAN_LTD || *p == ONE_C);
     let mut bytes = Vec::with_capacity(translated.len());
     for (kind, text) in output.document().spans() {
         if kind != Kind::Text {
             // In particular, never map a key name or an incomplete ~k~ code.
-            if !text.is_ascii()
-                || (kind == Kind::Control
-                    && (text.bytes().any(|b| b.is_ascii_control())
-                        || !text.ends_with('~')
-                        || text.len() < 3
-                        || (text[..3].eq_ignore_ascii_case("~k~") && text.len() < 6)))
-            {
-                return Err(Error::Control);
-            }
             bytes.extend_from_slice(text.as_bytes());
             continue;
-        }
-        // A Cyrillic lookalike can become an ASCII letter in a native font.
-        // Do not turn a stray delimiter into a command or a color tag.
-        if !text.is_ascii() && text.contains(['/', '{']) {
-            return Err(Error::Control);
         }
         for letter in text.chars() {
             if letter.is_ascii() {

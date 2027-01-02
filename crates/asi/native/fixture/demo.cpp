@@ -167,6 +167,21 @@ static bool checkCapture(const wchar_t *path, int width, int height, Draw draw, 
     return ok;
 }
 
+int previewFirstSign(IDirect3DDevice9 *, bool (*)(unsigned));
+extern "C" int st_check_first_sign(const wchar_t *path, bool (*step)(unsigned)) {
+    int result = 0;
+    bool ok = checkCapture(path, 568, 256, [&](IDirect3DDevice9 *device) {
+        result = previewFirstSign(device, step);
+        return result == 1;
+    }, true);
+    return ok ? 1 : result < 0 ? result : 0;
+}
+
+bool previewUnicode(IDirect3DDevice9 *);
+extern "C" bool st_check_unicode_surface(const wchar_t *path) {
+    return checkCapture(path, 1024, 540, previewUnicode, true);
+}
+
 bool previewList(IDirect3DDevice9 *, const char *const *, bool);
 extern "C" bool st_check_list(const char *const *cells, const wchar_t *path, bool whole) {
     return checkCapture(path, 442, 346, [&](IDirect3DDevice9 *device) {

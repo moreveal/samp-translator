@@ -158,13 +158,17 @@ The adapter has no argument schema for custom commands. It excludes password dia
 
 Keep the preview and final answer in Unicode until submission. An explicit online request can outlast the local preview grace period. Changing the draft, losing focus or opening settings cancels the queued send. If encoding fails in the editor, retain the text and show the reason so the player can edit it.
 
+## Unicode text
+
+The [Unicode integration](UNICODE.md) shares layout, glyph selection and rasterization across the existing CFont, client font and object material adapters. The host resolves owners and keeps native interaction, geometry and timing. Each adapter supplies a validated, single-use presentation to the library. Unknown fields retain their original draw. Legacy atlas encodings remain an input concern. A Unicode presentation does not need to be re-encoded in the server's byte alphabet to reach the screen.
+
 ## Object material text
 
 The [material adapter](../crates/asi/native/display/material_text.inl) follows the client's object pool to the native texture factory. At the font level the owner is missing. At the device level the source, layout and slot are missing. The client's texture selection function still has the current object and background key. The adapter requires a unique, initialized text slot and copies the source and style for that draw. Ordinary textures and ambiguous matches go through the original function.
 
 The [worker bridge](../crates/asi/src/display/surfaces/materials.rs) shares final translations by source bytes within a language and provider generation. A fresh draw must still match the full sign including its style. No object pointer crosses into asynchronous work. The native cache retains only its own textures. After a successful DX9 presentation on the material device, it polls up to eight visible requests and creates at most one texture outside the game scene. This lets a stationary sign receive its translation when the client only constructs materials during streaming. The construction callback still drives the cache if no presentation has been observed recently. The cache is bounded by 96 entries and 8 MiB of pixel data.
 
-The original texture stays with the client. A disabled switch, missing glyph, unsupported code page, stale request or failed fit leaves it visible. Device loss releases the translated textures. Incoming route index 8 uses mask 256, independent of player setting 4096. Old online profiles retain their eight existing paths. Disable **Object text** before rolling back to a build that accepts only 12 setting bits.
+The original texture stays with the client. A trusted code page and strictly reversible non-ASCII source can supply a readable managed texture at the first bind, even while the translation queue is locked. The render thread only replaces it after the final text fits and its texture is ready. This synchronous first bind uses no scene or render-target switch. ASCII, untrusted or unsupported sources retain the stock texture until a valid result is available. Device loss releases both kinds of cached texture. Incoming route index 8 uses mask 256, independent of player setting 4096. Old online profiles retain their eight existing paths. Disable **Object text** before rolling back to a build that accepts only 12 setting bits.
 
 ## Maintenance boundary
 

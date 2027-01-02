@@ -30,10 +30,13 @@ void *game() { return field<void *>(base, api.game); }
 int cursor(void *g) { return g ? field<int>(g, 0x61) : 0; }
 void setCursor(void *g, int mode) { reinterpret_cast<Cursor>(base + api.setCursor)(g, mode, 0); }
 using DrawTextWide = int(WINAPI *)(void *, void *, const wchar_t *, int, RECT *, DWORD, DWORD);
-DrawTextWide wide(void *font) {
+DrawTextWide nativeWide(void *font) {
     // ID3DXFont::DrawTextW, paired with the DrawTextA slot used by the stock chat.
     return (*static_cast<DrawTextWide **>(font))[15];
 }
+} // namespace
+#include "unicode.inl"
+namespace {
 int paint(void *chat, const Item &item, RECT rect, unsigned color, LONG &width, bool measureOnly = false) {
     auto fm = field<void *>(chat, fonts);
     auto batch = field<void *>(chat, sprite);
@@ -55,23 +58,36 @@ int paint(void *chat, const Item &item, RECT rect, unsigned color, LONG &width, 
     auto dev = field<IDirect3DDevice9 *>(chat, device);
     const bool large = dev && SUCCEEDED(dev->GetViewport(&vp)) && vp.Width > 1280;
     const bool native = originalEntry && !item.native.empty();
+    // A color change can occur inside an RTL phrase or a grapheme. Keep
+    // the field's context intact when the stock font needs help.
+    if (!measureOnly && !item.colored.empty()) {
+        const auto *s = item.colored.data();
+        const int n = int(item.colored.size());
+        const bool outline = field<int>(chat, 8) == 2;
+        const DWORD ink = alpha | (item.parts.front().color & 0x00ffffffu);
+        RECT body{}, drop{};
+        if (bundledWide(font, batch, s, n, &body, flags | DT_CALCRECT, ink) &&
+            (!outline || bundledWide(shadow, batch, s, n, &drop, flags | DT_CALCRECT, alpha, true))) {
+            width = body.right - body.left;
+            rect.right = std::max(rect.right, rect.left + width + 1);
+            if (outline) {
+                for (int radius = 1; radius <= (large ? 2 : 1); ++radius)
+                    for (auto delta : std::array<POINT, 4>{{{0,-1},{0,1},{-1,0},{1,0}}}) {
+                        RECT q = rect;
+                        OffsetRect(&q, radius * delta.x, radius * delta.y);
+                        bundledWide(shadow, batch, s, n, &q, flags, alpha, true);
+                    }
+            }
+            return bundledWide(font, batch, s, n, &rect, flags, ink);
+        }
+    }
     int result = 0;
     LONG x = rect.left;
     for (const auto &part : item.parts) {
         const auto *s = part.text.c_str();
         int n = int(part.text.size());
         RECT box{};
-        // DrawTextW excludes trailing spaces from DT_CALCRECT. Measure
-        // with a sentinel so spacing around colour changes and numbers survives.
-        if (part.text.back() == L' ') {
-            RECT extra{};
-            auto probe = part.text + L"M";
-            if (!text(font, nullptr, probe.c_str(), n + 1, &box, DT_CALCRECT | DT_SINGLELINE, color))
-                return result;
-            text(font, nullptr, L"M", 1, &extra, DT_CALCRECT | DT_SINGLELINE, color);
-            box.right -= extra.right;
-        } else if (!text(font, nullptr, s, n, &box, DT_CALCRECT | DT_SINGLELINE, color))
-            return result;
+        if (!measureWide(font, s, n, box, color)) return result;
         if (native || measureOnly) {
             x += box.right - box.left;
             continue;
@@ -465,6 +481,7 @@ void afterChat() {
         finishChat(chat, 0);
 }
 extern "C" void __fastcall st_lost(void *self, void *) {
+    sur::sur_reset(nullptr);
     releaseFonts();
     chat_event(16);
     expectRecovery = true;
@@ -527,6 +544,7 @@ static int drawRuns(void *font, void *outline, void *sprite, const char *utf8, i
         int x, y, begin, len;
         size_t column;
         unsigned ink;
+        bool joined = false;
     };
     std::vector<Piece> pieces;
     std::vector<int> lines(1, 0);
@@ -535,6 +553,14 @@ static int drawRuns(void *font, void *outline, void *sprite, const char *utf8, i
     int cell = 0;
     int h = 0;
     unsigned ink = color;
+    auto readColor = [&](int i, unsigned &value) {
+        if (str[i] != L'{' || i + 7 >= size || str[i + 7] != L'}' ||
+            !std::all_of(str.begin() + i + 1, str.begin() + i + 7,
+                         [](wchar_t c) { return iswxdigit(c) != 0; }))
+            return false;
+        value = (color & 0xff000000u) | unsigned(wcstoul(str.c_str() + i + 1, nullptr, 16));
+        return true;
+    };
     for (int i = 0; i < size;) {
         if (str[i] == L'\n' || str[i] == L'\r') {
             if (str[i] == L'\r' && i + 1 < size && str[i + 1] == L'\n') ++i;
@@ -552,24 +578,44 @@ static int drawRuns(void *font, void *outline, void *sprite, const char *utf8, i
             ++i;
             continue;
         }
-        if (str[i] == L'{' && i + 7 < size && str[i + 7] == L'}' &&
-            std::all_of(str.begin() + i + 1, str.begin() + i + 7,
-                        [](wchar_t c) { return iswxdigit(c) != 0; })) {
-            ink = (color & 0xff000000u) | unsigned(wcstoul(str.c_str() + i + 1, nullptr, 16));
+        // Keep the existing line and tab planner. Only the cell's shaped
+        // text has to see all its color spans at once.
+        if (i == 0 || str[i-1] == L'\t' || str[i-1] == L'\r' || str[i-1] == L'\n') {
+            int end = i;
+            unsigned lastInk = ink;
+            bool colored = false;
+            while (end < size && str[end] != L'\t' && str[end] != L'\n' && str[end] != L'\r') {
+                if (readColor(end, lastInk)) {
+                    colored = true;
+                    end += 8;
+                } else ++end;
+            }
+            RECT box{}, drop{};
+            constexpr DWORD calc = DT_CALCRECT | DT_SINGLELINE;
+            const auto *s = str.data() + i;
+            if (colored && bundledWide(font, sprite, s, end-i, &box, calc, ink) &&
+                (!shadow || bundledWide(outline, sprite, s, end-i, &drop, calc, color & 0xff000000u, true))) {
+                pieces.push_back({cell, int(lines.size() - 1), i, end-i, column, ink, true});
+                cell += box.right;
+                widths[column] = std::max(widths[column], cell);
+                lines.back() = cell;
+                h = std::max(h, int(box.bottom));
+                ink = lastInk;
+                i = end;
+                continue;
+            }
+        }
+        if (readColor(i, ink)) {
             i += 8;
             continue;
         }
         int begin = i++;
         while (i < size && str[i] != L'{' && str[i] != L'\t' && str[i] != L'\n' && str[i] != L'\r')
             ++i;
-        RECT r{}, extra{};
-        auto probe = str.substr(begin, i - begin) + L"M";
-        if (!wide(font)(font, nullptr, probe.data(), int(probe.size()), &r, DT_CALCRECT | DT_SINGLELINE,
-                        ink) ||
-            !wide(font)(font, nullptr, L"M", 1, &extra, DT_CALCRECT | DT_SINGLELINE, ink))
-            return false;
+        RECT r{};
+        if (!measureWide(font, str.data()+begin, i-begin, r, ink)) return false;
         pieces.push_back({cell, int(lines.size() - 1), begin, i - begin, column, ink});
-        cell += r.right - extra.right;
+        cell += r.right;
         widths[column] = std::max(widths[column], cell);
         lines.back() = cell;
         h = std::max(h, int(r.bottom));
@@ -623,8 +669,12 @@ static int drawRuns(void *font, void *outline, void *sprite, const char *utf8, i
             for (auto delta : std::array<POINT, 4>{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}}) {
                 RECT q = r;
                 OffsetRect(&q, delta.x, delta.y);
-                wide(outline)(outline, sprite, str.data() + p.begin, p.len, &q, DT_NOCLIP | DT_SINGLELINE,
-                              color & 0xff000000u);
+                if (p.joined)
+                    bundledWide(outline, sprite, str.data() + p.begin, p.len, &q, DT_NOCLIP | DT_SINGLELINE,
+                                color & 0xff000000u, true);
+                else
+                    wide(outline)(outline, sprite, str.data() + p.begin, p.len, &q, DT_NOCLIP | DT_SINGLELINE,
+                                  color & 0xff000000u);
             }
         }
         if (!wide(font)(font, sprite, str.data() + p.begin, p.len, &r, DT_NOCLIP | DT_SINGLELINE, p.ink))
@@ -1288,3 +1338,4 @@ extern "C" void st_profile(const size_t *methods, const size_t *globals) {
 }
 
 #include "material_text.inl"
+#include "../fixture/unicode.inl"

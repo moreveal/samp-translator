@@ -35,6 +35,7 @@ struct Part {
 };
 struct Item {
     std::string raw, original, display, native, tagged, joined;
+    std::wstring colored;
     std::vector<Part> parts;
     std::vector<std::pair<unsigned,std::string>> source;
 };

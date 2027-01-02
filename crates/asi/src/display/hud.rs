@@ -3,7 +3,7 @@
 use crate::{
     client::copy,
     compat::{calls, matches},
-    gta::replacement,
+    gta::{FontText, present},
     surfaces::display_epoch,
 };
 use minhook::MinHook;
@@ -18,6 +18,8 @@ const BOTTOM: usize = 0x71a820;
 const MESSAGES: usize = 0xc1a970;
 const CLOCK: usize = 0xb7cb84;
 const HUD: usize = 0xbaacc0;
+const BIG_MESSAGE_X: usize = 0xbaa3dc;
+const FRAME: usize = 0xb7cb4c;
 const STYLES: usize = 7;
 const LINE: usize = 128;
 const STRIDE: usize = 4 * 48;
@@ -36,6 +38,15 @@ static mut EXPAND: usize = 0;
 static mut CENTER_SIZE: usize = 0;
 
 unsafe extern "C" {
+    fn st_hud_unicode(
+        raw: *const u8,
+        current: *const u8,
+        translated: *const u8,
+        expand: usize,
+        x: f32,
+        y: f32,
+        mode: u32,
+    ) -> i32;
     fn st_hud_fit(
         raw: *const u8,
         current: *const u8,
@@ -87,10 +98,41 @@ struct Ticket {
     len: usize,
 }
 
+// CHud can continue painting a previously accepted banner after CMessages
+// has dropped its queue entry. Only reuse pixels already selected while it
+// was live, across consecutive frames of that very same HUD animation.
+#[derive(Clone, Copy)]
+struct Animation {
+    frame: u32,
+    position: f32,
+}
+
+impl Animation {
+    fn read(style: usize) -> Option<Self> {
+        if style > 2 { return None; }
+        let position = f32::from_le_bytes(copy(BIG_MESSAGE_X + style * 4)?);
+        (position.is_finite() && position > 0.0).then_some(Self {
+            frame: u32::from_le_bytes(copy(FRAME)?), position,
+        })
+    }
+
+    fn follows(self, previous: Self) -> bool {
+        self.frame.wrapping_sub(previous.frame) <= 1
+            && self.position >= previous.position && previous.position > 0.0
+    }
+}
+
+struct Painted {
+    animation: Animation,
+    current: [u8; LINE],
+    text: std::ffi::CString,
+}
+
 #[derive(Default)]
 struct Slot {
     revision: u32,
     ticket: Option<Ticket>,
+    painted: Option<Painted>,
 }
 
 thread_local! {
@@ -142,6 +184,7 @@ unsafe extern "thiscall" fn show(game: *mut c_void, text: *const u8, duration: i
             let slot = &mut slots[id];
             slot.revision = slot.revision.wrapping_add(1);
             slot.ticket = ticket;
+            slot.painted = None;
         }
     });
 }
@@ -172,7 +215,12 @@ fn center_size() -> Option<usize> {
     Some(usize::from_le_bytes(read[2..].try_into().ok()?))
 }
 
-fn draw(style: usize, x: f32, out: &mut [u8; LINE]) -> Option<()> {
+enum Render {
+    Native,
+    Unicode(i16),
+}
+
+fn draw(style: usize, x: f32, y: f32, mode: u32, out: &mut [u8; LINE]) -> Option<Render> {
     HudPrint.record();
     if style == 0 {
         HudCenterPrint.record();
@@ -182,31 +230,70 @@ fn draw(style: usize, x: f32, out: &mut [u8; LINE]) -> Option<()> {
         let slot = &mut slots[style];
         let ticket = slot.ticket.as_ref()?;
         let clock = u32::from_le_bytes(copy(CLOCK)?);
-        if ticket.epoch != display_epoch()
-            || !ticket.message.active(Message::read(style)?, clock)
-        {
+        let message = Message::read(style)?;
+        if ticket.epoch != display_epoch() {
             slot.ticket = None;
+            slot.painted = None;
             return None;
         }
         // The client scratch pointer is shared across styles. Compare the owned
         // snapshot with this slot's actual expanded HUD bytes in st_hud_fit.
         let current = copy::<LINE>(HUD + LINE * style)?;
         terminated(&current)?;
+        if !ticket.message.active(message, clock) {
+            // No new requests or late worker results are accepted after expiry.
+            let painted = slot.painted.take()?;
+            if (message.source != 0 && message != ticket.message)
+                || painted.current != current
+                || !crate::gta::room_control_current(ticket.epoch) {
+                return None;
+            }
+            let animation = Animation::read(style)?;
+            if !animation.follows(painted.animation) { return None; }
+            let lines = unsafe {
+                st_hud_unicode(ticket.bytes.as_ptr(), current.as_ptr(), painted.text.as_ptr().cast(),
+                    EXPAND, x, y, mode)
+            };
+            if lines <= 0 { return None; }
+            slot.painted = Some(Painted { animation, ..painted });
+            return Some(Render::Unicode(lines as i16));
+        }
         // Preserve the first observed deadline across later lookups. The
         // engine clock and live record remain authoritative on every draw.
         let remaining = ticket.message.duration - clock.wrapping_sub(ticket.message.start);
         let until = Instant::now().checked_add(Duration::from_millis(remaining.into()))?;
         let mut translated = [0; LINE];
-        if !replacement(
-            Field::GameText(style as u8),
+        let field = Field::GameText(style as u8);
+        let text = present(
+            field,
             Surface::GameText,
             slot.revision,
             &ticket.bytes[..ticket.len],
             Some(until),
             &mut translated,
-        ) {
-            return None;
+        )?;
+        if let FontText::Unicode(value) = text {
+            let utf8 = std::ffi::CString::new(value.as_bytes()).ok()?;
+            let lines = unsafe {
+                st_hud_unicode(
+                    ticket.bytes.as_ptr(), current.as_ptr(), utf8.as_ptr().cast(), EXPAND, x, y, mode,
+                )
+            };
+            if lines <= 0 {
+                UnicodeUnavailable.record();
+                return None;
+            }
+            if mode != 0 {
+                slot.painted = Animation::read(style).map(|animation| Painted {
+                    animation, current, text: utf8,
+                });
+            }
+            HudTranslated.record();
+            HudFit.record();
+            if style == 0 { HudCenterFit.record(); }
+            return Some(Render::Unicode(lines as i16));
         }
+        slot.painted = None;
         HudTranslated.record();
         let fit = unsafe {
             st_hud_fit(
@@ -222,18 +309,23 @@ fn draw(style: usize, x: f32, out: &mut [u8; LINE]) -> Option<()> {
         if style == 0 {
             if fit { HudCenterFit } else { HudCenterRejected }.record();
         }
-        fit.then_some(()).inspect(|_| HudFit.record())
+        fit.then_some(Render::Native).inspect(|_| HudFit.record())
     })
 }
 
 unsafe extern "C" fn process(print: bool, x: f32, y: f32, text: *const u8) -> i16 {
     let original = unsafe { std::mem::transmute::<*mut c_void, Process>(ORIGINAL_PROCESS) };
+    if let Some(count) = crate::menu_bridge::draw(text as usize, x, y, u32::from(print)) {
+        return count;
+    }
     if let Some(style) = style_for(text as usize)
         && (print || style != 0)
     {
         let mut out = [0; LINE];
-        if draw(style, x, &mut out).is_some() {
-            return unsafe { original(print, x, y, out.as_ptr()) };
+        match draw(style, x, y, u32::from(print), &mut out) {
+            Some(Render::Native) => return unsafe { original(print, x, y, out.as_ptr()) },
+            Some(Render::Unicode(lines)) => return lines,
+            None => {}
         }
     }
     unsafe { original(print, x, y, text) }
@@ -257,10 +349,15 @@ unsafe extern "C" fn print<const FROM_BOTTOM: bool>(x: f32, y: f32, text: *const
             ORIGINAL_PRINT
         })
     };
+    if !FROM_BOTTOM && crate::menu_bridge::draw(text as usize, x, y, 2).is_some() {
+        return;
+    }
     if let Some(style) = print_style(FROM_BOTTOM, text as usize) {
         let mut out = [0; LINE];
-        if draw(style, x, &mut out).is_some() {
-            return unsafe { original(x, y, out.as_ptr()) };
+        match draw(style, x, y, if FROM_BOTTOM { 3 } else { 2 }, &mut out) {
+            Some(Render::Native) => return unsafe { original(x, y, out.as_ptr()) },
+            Some(Render::Unicode(_)) => return,
+            None => {}
         }
     }
     unsafe { original(x, y, text) }
@@ -480,6 +577,18 @@ mod tests {
             assert_eq!(print_style(true, slot + 1), None);
             assert_eq!(print_style(false, slot + 1), None);
         }
+    }
+
+    #[test]
+    fn retained_hud_requires_continuous_animation_and_does_not_restart_expired_work() {
+        let start = Animation { frame: u32::MAX, position: 11.0 };
+        let next = Animation { frame: 0, position: 11.0 };
+        assert!(next.follows(start));
+        assert!(next.follows(next));
+        assert!(!Animation { frame: 1, position: 11.0 }.follows(start));
+        assert!(!Animation { frame: 1, position: 1.0 }.follows(next));
+        assert!(!Animation { frame: 1, position: f32::NAN }.follows(next));
+        assert!(!next.follows(Animation { frame: 0, position: 0.0 }));
     }
 
     #[test]

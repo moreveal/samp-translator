@@ -192,6 +192,20 @@ pub(crate) enum DisplayEvent {
     RoomCountedDraw,
     RoomDeliveryRequested,
     RoomDeliveryDrawn,
+    UnicodeTextDraw,
+    UnicodeGameText,
+    UnicodeMenu,
+    UnicodeClient,
+    UnicodeUnavailable,
+    MaterialSourceBound,
+}
+#[unsafe(no_mangle)]
+extern "C" fn st_unicode_drawn(source: u32) {
+    use DisplayEvent::*;
+    match source {
+        0 => UnicodeTextDraw, 1 => UnicodeGameText, 2 => UnicodeMenu,
+        3 => UnicodeClient, _ => UnicodeUnavailable,
+    }.record();
 }
 #[unsafe(no_mangle)]
 extern "C" fn ui_overlay_event(stage: u32) {
@@ -267,6 +281,7 @@ extern "C" fn material_event(stage: u32) {
         1 => MaterialBound,
         2 => MaterialDeviceLost,
         3 => MaterialRejected,
+        4 => MaterialSourceBound,
         _ => return,
     }.record();
 }
@@ -577,6 +592,53 @@ impl Prepared {
             count: self.runs.len() as u32,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a Direct3D 9 device and D3DX9"]
+fn unicode_font_adapters_share_colored_pixels_after_reset() {
+    unsafe extern "C" {
+        fn st_check_unicode_surface(path: *const u16) -> bool;
+    }
+    let _guard = crate::service::MODEL_FIXTURE.lock().unwrap();
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/preview");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("gpu-unicode.bmp");
+    let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+    assert!(unsafe { st_check_unicode_surface(path.as_ptr()) });
+    let bmp = std::fs::read(file).unwrap();
+    assert_eq!(bmp.len(), 54 + 1024 * 540 * 4);
+    // The existing DX9 capture writer uses a top-down DIB.
+    assert_eq!(&bmp[22..26], &(-540i32).to_le_bytes());
+    let background = [0x19, 0x15, 0x16];
+    let row = |y: usize| {
+        let start = 54 + y * 1024 * 4;
+        &bmp[start..start + 1024 * 4]
+    };
+    for (a, b) in [(12, 72), (84, 144), (156, 216), (232, 300), (310, 350)] {
+        let pixels = (a..b).map(|y| {
+            row(y).as_chunks::<4>().0.iter().filter(|c| c[..3] != background).count()
+        }).sum::<usize>();
+        assert!(pixels > 150, "empty text row at {a}");
+    }
+    let mut hits = 0;
+    let mut colored = 0;
+    for y in 360..412 {
+        assert!(row(y) == row(y + 52), "chat and dialog differ on row {y}");
+        let chat = row(y).as_chunks::<4>().0;
+        let uniform = row(y + 104).as_chunks::<4>().0;
+        for (c, u) in chat.iter().zip(uniform) {
+            assert_eq!(c[..3] != background, u[..3] != background, "coverage on row {y}");
+            if c[..3] != background {
+                hits += 1;
+                colored += usize::from(c[2].abs_diff(c[0]) > 50);
+                assert!(u[2].abs_diff(u[0]) <= 4, "a color tag leaked into the outline");
+            }
+        }
+    }
+    assert!(hits > 200 && colored > 10);
+    println!("DX9 chat and dialog matched on {hits} ink pixels including {colored} colored pixels");
 }
 
 #[cfg(test)]

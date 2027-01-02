@@ -16,6 +16,7 @@ iced-x86={version="1.22",default-features=false,features=["std","decoder","instr
 miniz_oxide="0.8"
 [target.'cfg(target_arch = "x86")'.dependencies]
 minhook="0.9"
+samp-unicode-renderer={path="../../third_party/samp-unicode-renderer"}
 [build-dependencies]
 cc="1"
 miniz_oxide="0.8"

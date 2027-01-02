@@ -1466,9 +1466,8 @@ bool testDraftPosition() {
            edge.x + 248 < 800 && edge.y + 60 < 590;
 }
 
-// Build a temporary draw argument only for strings the stock font can reproduce.
-// The client retains its original history, opacity, F7 and resolution-dependent outline.
-static std::string clientString(const Item &item) {
+// Keep colors on the original typed spans while shaping the whole line.
+static std::wstring coloredLine(const Item &item) {
     std::wstring text;
     unsigned previous = ~0u;
     for (const auto &part : item.parts) {
@@ -1480,6 +1479,11 @@ static std::string clientString(const Item &item) {
         }
         text += part.text;
     }
+    return text;
+}
+
+// Only the byte-based draw argument must fit the stock buffer and round-trip.
+static std::string clientString(const std::wstring &text) {
     if (text.empty() || text.size() > 510)
         return {};
     char bytes[511]{};
@@ -1572,8 +1576,14 @@ extern "C" void st_publish(unsigned profile, int page, int mode, int status, uns
             if (r.len > 0)
                 e.parts.push_back({r.color, std::wstring(r.text, r.len)});
         }
-        if (e.original != e.display)
-            e.native = clientString(e);
+        if (e.original != e.display) {
+            auto line = coloredLine(e);
+            e.native = clientString(line);
+            if (std::any_of(line.begin(), line.end(), [](wchar_t c) { return c >= 128; }))
+                e.colored = std::move(line);
+        } else if (e.parts.size() > 1 && f->codePage != GetACP()) {
+            e.colored = coloredLine(e);
+        }
     }
     f->version = chatVersion(current().get(), *f);
     std::atomic_store(&latest, Snapshot(std::move(f)));

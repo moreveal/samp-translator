@@ -2,9 +2,11 @@
 // SA-MP renders object material text to a texture once. The font has no object
 // identity, and a device-wide SetTexture hook has no source or owner. The
 // client's material selection branch still has both. Observe only that branch,
-// and create replacements during the client's own render-to-texture pass.
+// and retain its target size. A managed Unicode source can be prepared
+// before the first sample. The client's ANSI factory runs only outside a scene.
 extern "C" bool room_attach(void *, void *, void **);
 extern "C" unsigned material_epoch();
+extern "C" unsigned material_source(const char *, unsigned, char *, unsigned, unsigned);
 extern "C" void material_event(unsigned);
 extern "C" unsigned material_translate(const char *, unsigned, char *, unsigned, unsigned);
 
@@ -115,6 +117,34 @@ Byte fit(const Sign &s, const char *text, int length) {
     return chosen;
 }
 
+// A managed replacement has the same dimensions and straight-alpha format
+// as the client's material. No render-target, viewport or scene changes.
+Texture *unicodeSign(IDirect3DDevice9 *device, const Sign &s, const char *text, unsigned count,
+                     bool &retry) {
+    retry = false;
+    if (!device || s.width <= 0 || s.width > 512 || s.height <= 0 || s.height > 512) return nullptr;
+    auto pixels = std::unique_ptr<uint32_t[]>(new (std::nothrow) uint32_t[s.width * s.height]);
+    if (!pixels || !sur::sur_material(text, count, s.width, s.height, s.size, s.align,
+                                       s.color, s.background, pixels.get(), s.width * s.height))
+        return nullptr;
+    retry = true;
+    Texture *texture = nullptr;
+    if (FAILED(device->CreateTexture(s.width, s.height, 1, 0, D3DFMT_A8R8G8B8,
+                                     D3DPOOL_MANAGED, &texture, nullptr))) return nullptr;
+    D3DLOCKED_RECT lock{};
+    if (FAILED(texture->LockRect(0, &lock, nullptr, 0))) {
+        texture->Release();
+        return nullptr;
+    }
+    for (int y=0; y<s.height; ++y)
+        std::memcpy(static_cast<Byte*>(lock.pBits)+lock.Pitch*y, pixels.get()+s.width*y, s.width*4);
+    if (FAILED(texture->UnlockRect(0))) {
+        texture->Release();
+        return nullptr;
+    }
+    return texture;
+}
+
 // No COM reference to a game resource is kept. A fresh snapshot is required
 // for every selection, including a reused object ID or a restyled slot.
 struct Store {
@@ -123,7 +153,7 @@ struct Store {
         Sign sign;
         Texture *texture;
         unsigned seen, retry;
-        bool rejected;
+        bool rejected, original;
 
         unsigned bytes() const { return 4 * sign.width * sign.height; }
     };
@@ -137,7 +167,7 @@ struct Store {
             entry.texture = nullptr;
         }
         entry.seen = entry.retry = 0;
-        entry.rejected = false;
+        entry.rejected = entry.original = false;
     }
 
     void reset() {
@@ -153,7 +183,8 @@ struct Store {
         }
     }
 
-    Texture *select(const void *object, Background *background, unsigned epoch, bool *observed = nullptr) {
+    Texture *select(const void *object, Background *background, unsigned epoch, bool *observed = nullptr,
+                    IDirect3DDevice9 *device = nullptr, bool *original = nullptr) {
         sync(epoch);
         if (!epoch) return nullptr;
         // Most binds are ordinary textures. Only copy a matching sign's
@@ -165,6 +196,7 @@ struct Store {
         for (auto &entry : entries) {
             if (entry.seen && entry.sign.same(key)) {
                 entry.seen = frame;
+                if (original) *original = entry.original;
                 return entry.texture;
             }
             if (!slot || entry.seen < slot->seen) slot = &entry;
@@ -173,7 +205,25 @@ struct Store {
         clear(*slot);
         std::memcpy(&slot->sign, &key, offsetof(Sign, text) + key.length + 1);
         slot->seen = frame;
-        return nullptr;
+        if (original) *original = false;
+        if (!device || !(epoch & 1) ||
+            std::all_of(key.text, key.text + key.length, [](Byte c) { return c < 128; }))
+            return nullptr;
+
+        // The first sample happens before Present. Never bind a previous
+        // owner's texture or wait for translation. Only the exact source
+        // decoded by a trusted server page can be shown at this point.
+        char decoded[4097];
+        const auto count = material_source(key.text, key.length, decoded, sizeof(decoded), epoch);
+        if (!count || count >= sizeof(decoded) || !reserve(slot->bytes())) return nullptr;
+        bool retry = false;
+        slot->texture = unicodeSign(device, key, decoded, count, retry);
+        if (slot->texture) {
+            bytes += slot->bytes();
+            slot->original = true;
+            if (original) *original = true;
+        }
+        return slot->texture;
     }
 
     bool reserve(unsigned count) {
@@ -188,7 +238,8 @@ struct Store {
         return true;
     }
 
-    void pump(unsigned epoch, void *manager, Create create, Translate translate) {
+    void pump(unsigned epoch, void *manager, Create create, Translate translate,
+              IDirect3DDevice9 *device = nullptr) {
         sync(epoch);
         if (!epoch || !manager || !create || !translate) return;
         for (auto &entry : entries)
@@ -199,25 +250,39 @@ struct Store {
         for (unsigned n = 0; n < entries.size() && polls < 8; ++n) {
             auto &entry = entries[cursor];
             cursor = (cursor + 1) % entries.size();
-            if (entry.seen != frame || entry.texture || entry.rejected || entry.retry > frame) continue;
+            if (entry.seen != frame || (entry.texture && !entry.original) ||
+                entry.rejected || entry.retry > frame) continue;
             auto &s = entry.sign;
             char text[maxText + 1]{};
             ++polls;
             const auto count = translate(s.text, s.length, text, sizeof(text), s.color & 0xffffff);
             if (!count) continue;
             if (count > maxText || std::memchr(text, 0, count) ||
-                (count == s.length && !std::memcmp(text, s.text, count))) {
+                (count == s.length && !std::memcmp(text, s.text, count) &&
+                 (translate != material_translate ||
+                  std::all_of(text, text + count, [](Byte c) { return c < 128; })))) {
                 entry.rejected = true;
                 continue;
             }
-            if (!reserve(entry.bytes())) continue;
-            const Byte size = fit(s, text, int(count));
-            if (size)
-                entry.texture = create(manager, text, s.font, size, s.width, s.height,
-                                       s.color, s.background, s.bold != 0, s.align);
-            if (entry.texture) bytes += entry.bytes();
-            else {
-                if (size) entry.retry = frame + 120;
+            // Charge a replacement to the same slot. A failed allocation,
+            // fit check or retry must leave the readable original intact.
+            if (!entry.texture && !reserve(entry.bytes())) continue;
+            Texture *next = nullptr;
+            bool retry = false;
+            if (std::any_of(text, text + count, [](Byte c) { return c >= 128; })) {
+                next = unicodeSign(device, s, text, count, retry);
+            } else if (const Byte size = fit(s, text, int(count))) {
+                retry = true;
+                next = create(manager, text, s.font, size, s.width, s.height,
+                              s.color, s.background, s.bold != 0, s.align);
+            }
+            if (next) {
+                if (entry.texture) entry.texture->Release();
+                else bytes += entry.bytes();
+                entry.texture = next;
+                entry.original = false;
+            } else {
+                if (retry) entry.retry = frame + 120;
                 else entry.rejected = true;
                 if (translate == material_translate) material_event(3);
             }
@@ -379,7 +444,7 @@ void pump() {
         return;
     }
     generating = true;
-    store.pump(epoch, manager, layout.create, material_translate);
+    store.pump(epoch, manager, layout.create, material_translate, *layout.device);
     generating = false;
 }
 
@@ -423,15 +488,15 @@ HRESULT WINAPI bind(void *proxy, DWORD stage, Background *background) {
         const auto epoch = material_epoch();
         if (!epoch) return originalBind(proxy, stage, background);
         std::lock_guard<std::recursive_mutex> lock(guard);
-        bool observed = false;
-        auto replacement = store.select(*layout.object, background, epoch, &observed);
+        bool observed = false, original = false;
+        auto replacement = store.select(*layout.object, background, epoch, &observed, *layout.device, &original);
         if (observed && !presentTarget) watchPresent(*layout.device);
         // Dispatch only the verified text branch; do not write through an
         // object pointer or change any other binding on this device.
         if (replacement && epoch == material_epoch()) {
             auto result = (*layout.device)->SetTexture(stage, replacement);
             if (SUCCEEDED(result)) {
-                material_event(1);
+                material_event(original ? 4 : 1);
                 return result;
             }
         }

@@ -94,6 +94,96 @@ unsigned answer(const char *text, unsigned count, char *out, unsigned cap, unsig
 }
 } // namespace material_fixture
 
+// Use a real server-page snapshot and the production queue. Only the time of
+// the worker's final answer is controlled. Check the texture before any pump.
+int previewFirstSign(IDirect3DDevice9 *device, bool (*step)(unsigned)) {
+    using namespace material_fixture;
+    constexpr char bytes[] = "\xc2\xee\xea\xe7\xe0\xeb";
+    constexpr char first[] = u8"Вокзал", finalText[] = u8"车站";
+    if (!step(0)) return -__LINE__;
+    Scene scene{device};
+    if (!scene.type.ready(device, -20) || !(scene.original = scene.texture(L"Native")) ||
+        !(scene.next = scene.texture(L"Next")))
+        return -__LINE__;
+    Sign sign(scene.original, scene.next);
+    sign.put(0x10cb + 4 * index, bytes);
+    struct Guard : material_text::Store {
+        ~Guard() { reset(); }
+    } cache{};
+    auto epoch = material_epoch();
+    bool original = false;
+    auto select = [&] {
+        original = false;
+        return cache.select(sign.data.data(), scene.next, epoch, nullptr, device, &original);
+    };
+    auto pump = [&] {
+        cache.pump(epoch, &scene, reinterpret_cast<material_text::Create>(create), material_translate, device);
+    };
+    auto matches = [](IDirect3DTexture9 *image, const char *utf8, unsigned width, unsigned height,
+                      unsigned size, unsigned color, unsigned bg) {
+        std::vector<uint32_t> expected(width * height);
+        if (!image || !sur::sur_material(utf8, unsigned(strlen(utf8)), width, height, size, 1, color, bg,
+                                         expected.data(), width * height)) return false;
+        D3DSURFACE_DESC info{};
+        D3DLOCKED_RECT lock{};
+        if (FAILED(image->GetLevelDesc(0, &info)) || info.Width != width || info.Height != height ||
+            FAILED(image->LockRect(0, &lock, nullptr, D3DLOCK_READONLY))) return false;
+        bool equal = true;
+        for (unsigned y = 0; y < height; ++y)
+            equal &= !memcmp(static_cast<BYTE *>(lock.pBits) + y * lock.Pitch,
+                             expected.data() + y * width, width * 4);
+        return SUCCEEDED(image->UnlockRect(0)) && equal;
+    };
+    auto start = select();
+    if (!original || !start) return -__LINE__;
+    if (!matches(start, first, 256, 64, 22, ink, paper)) return -__LINE__;
+    if (!scene.row(16, L"First bind", start)) return -__LINE__;
+    for (unsigned i = 0; i < 12; ++i) {
+        pump();
+        if (select() != start || !original || cache.bytes != 256 * 64 * 4) return -__LINE__;
+    }
+    if (!matches(start, first, 256, 64, 22, ink, paper) || !scene.row(96, L"Waiting for the model", start)) return -__LINE__;
+    if (!step(1)) return -__LINE__;
+    pump();
+    auto done = select();
+    if (original || !done) return -__LINE__;
+    if (!matches(done, finalText, 256, 64, 22, ink, paper)) return -__LINE__;
+    if (cache.bytes != 256 * 64 * 4 || !scene.row(176, L"Translation ready", done)) return -__LINE__;
+    sign.put(0x10cb + 4 * index, "A new ASCII sign");
+    if (select() || scene.creations || !step(0)) return -__LINE__;
+    // Replay the exact 512-square object, type size and ARGB values of the R5 scene.
+    epoch = material_epoch();
+    sign.put(0x10cb + 4 * index, bytes);
+    sign.put(0x3e5 + offset, BYTE(140));
+    sign.put(0x427 + offset, BYTE(44));
+    sign.put(0x429 + offset, 0xfff9ebcdu);
+    sign.put(0x42d + offset, 0xff16233cu);
+    start = select();
+    if (!original || !matches(start, first, 512, 512, 44, 0xfff9ebcd, 0xff16233c)) return -__LINE__;
+    pump();
+    // Two scheduler ticks without a material sample are not two draws.
+    // The second tick must skip this out-of-view sign, even with an answer.
+    if (!step(1)) return -__LINE__;
+    pump();
+    if (select() != start || !original || cache.bytes != 512 * 512 * 4) return -__LINE__;
+    pump();
+    done = select();
+    if (original || !done) return -__LINE__;
+    if (!matches(done, finalText, 512, 512, 44, 0xfff9ebcd, 0xff16233c)) return -__LINE__;
+    if (cache.bytes != 512 * 512 * 4 || !step(0)) return -__LINE__;
+    // An unavailable upload device must never discard readable source ink.
+    epoch = material_epoch();
+    start = select();
+    if (!original || !start) return -__LINE__;
+    pump();
+    if (select() != start || !original || !step(1)) return -__LINE__;
+    cache.pump(epoch, &scene, reinterpret_cast<material_text::Create>(create), material_translate, nullptr);
+    if (select() != start || !original || cache.bytes != 512 * 512 * 4) return -__LINE__;
+    if (!matches(start, first, 512, 512, 44, 0xfff9ebcd, 0xff16233c) || !step(2)) return -__LINE__;
+    epoch = material_epoch();
+    return !epoch && !select() && !cache.bytes ? 1 : -__LINE__;
+}
+
 int previewMaterials(IDirect3DDevice9 *device) {
     using namespace material_fixture;
     Scene scene{device};

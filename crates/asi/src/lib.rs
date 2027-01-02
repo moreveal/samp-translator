@@ -1,5 +1,8 @@
 #![cfg(all(windows, target_arch = "x86"))]
 
+// The embedded renderer supplies an in-place DX9 backend to the existing native owners.
+extern crate samp_unicode_renderer;
+
 // Shared provider contract and browser adapter.
 #[path = "../../online.rs"]
 mod contract;

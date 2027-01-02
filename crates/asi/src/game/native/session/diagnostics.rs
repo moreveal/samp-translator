@@ -54,7 +54,7 @@ impl Diagnostics {
                               HudShow, HudOwnedMessage, HudPrint, HudTranslated, HudFit,
                               HudCenterShow, HudCenterOwned, HudCenterPrint,
                               HudCenterFit, HudCenterRejected,
-                              MaterialObserved, MaterialTranslated, MaterialBound,
+                              MaterialObserved, MaterialSourceBound, MaterialTranslated, MaterialBound,
                               MaterialDeviceLost, MaterialRejected,
                               WorldLabelDrawn, WorldBubbleDrawn,
                               RoomFontRefreshRequested, RoomFontRangesSubmitted,
@@ -68,7 +68,8 @@ impl Diagnostics {
                               RoomFlowMultipleRuns, RoomFlowWrapped, RoomFlowAmbiguous,
                               RoomFlowUnsupportedMesh, RoomFlowRejectedMesh, RoomFlowRejectedLayout,
                               RoomFlowOverflow, RoomEmitterReady, RoomCountedDraw,
-                              RoomDeliveryRequested, RoomDeliveryDrawn] {
+                              RoomDeliveryRequested, RoomDeliveryDrawn, UnicodeTextDraw, UnicodeGameText,
+                              UnicodeMenu, UnicodeClient, UnicodeUnavailable] {
                     if (display & !self.recorded_display) & (1 << stage as u32) != 0 {
                         let _ = writeln!(log, "display: {stage:?}");
                     }
