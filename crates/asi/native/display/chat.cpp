@@ -253,7 +253,12 @@ static int __cdecl finishChat(void *chat, int busy) {
     const bool redrawAfterReset = refreshPasses != 0 && dev->TestCooperativeLevel() == D3D_OK;
     if (redrawAfterReset)
         --refreshPasses;
-    if (lastChat != chat || lastVersion != f->version || redrawAfterReset) {
+    // A verified cache becomes visible once, including for old history
+    // rendered to a texture before the worker completed.
+    static bool fontsReady = false;
+    const bool ready = sur::sur_ready();
+    if (lastChat != chat || lastVersion != f->version || redrawAfterReset || fontsReady != ready) {
+        fontsReady = ready;
         lastVersion = f->version;
         lastChat = chat;
         hits.fill(Hit{});

@@ -10,7 +10,7 @@ Use Windows x64, PowerShell 7, Rust stable MSVC, Visual Studio with x86 and x64 
     cd samp-translator
     git submodule update --init --depth 1 third_party/imgui
 
-On the Unicode development branch, [initialize the renderer and prepare the local font pack](UNICODE.md#local-build) before running Cargo. Repeat the submodule updates after changing either pin. GitHub source archives omit submodule contents. Player installations need no Git checkout.
+On the Unicode development branch, [initialize the renderer and prepare the local GTA samples and shared fonts](UNICODE.md#local-build) before running Cargo. Repeat the submodule updates after changing either pin. GitHub source archives omit submodule contents. Player installations need no Git checkout.
 
 The [Dear ImGui](https://github.com/ocornut/imgui/tree/cb16be3a3fc1f9cd146ae24d52b615f8a05fa93d) submodule pins v1.90.9. Its core and DirectX 9 backend match the previously bundled sources. Keep the pin and MIT notice in THIRD-PARTY.txt in sync when upgrading. Run the DX9 fixture after changing the pin. The [rustext mapping](../crates/samp-text/src/glyphs/rustext/rows.rs) stays in the text crate because it adapts upstream C++ data to Rust. Only this table is marked as vendored.
 
@@ -39,7 +39,7 @@ The x86 build checks hashes, PE sections, data addresses and function signatures
     $env:SAMP_CLIENTS = (Resolve-Path target/clients).Path
     ./build-preview.ps1 -PreviewOnly
 
-`-PreviewOnly` keeps the ASI and verification files in `target/preview`. On this branch the personal font profile always uses preview mode. Keep both game-derived profiles local until the distribution review.
+`-PreviewOnly` keeps the ASI and verification files in `target/preview`. The offline fixture verifies the external Unicode archive before the first draw. Keep the private GTA samples out of the public font release.
 
 The first build downloads dependencies, verified CTranslate2 archives and Firefox test models. Tests load inert client images, simulate occupied callbacks and run a hidden Direct3D 9 fixture with --check. Set SAMP_GPU_TEST to an absolute path to a separate, existing test directory to run the hardware test. This can download about 3.55 GB and requires a compatible NVIDIA GPU. Without the variable the hardware test returns early.
 

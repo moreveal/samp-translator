@@ -109,7 +109,9 @@ bool checkClientText(IDirect3DDevice9 *d, PreviewFonts &f) {
 
 bool previewUnicode(IDirect3DDevice9 *d) {
     PreviewFonts f;
-    bool ok = checkGtaText(d) && f.ready(d, -24);
+    // The real client already owns D3DX before its first text submission.
+    // Give the offline device that same lifetime, including the GTA pass.
+    bool ok = f.ready(d, -24) && checkGtaText(d);
     if (ok) {
         auto methods = *static_cast<void ***>(f.batch);
         auto begin = reinterpret_cast<HRESULT(WINAPI *)(void *, DWORD)>(methods[8]);

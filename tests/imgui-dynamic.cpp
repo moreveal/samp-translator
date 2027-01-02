@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "system_font.h"
+#include "atlas.h"
 #include "menu/ui.h"
 #include "compat.h"
 

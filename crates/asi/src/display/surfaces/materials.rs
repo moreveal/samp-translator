@@ -221,6 +221,7 @@ mod tests {
     #[test]
     #[ignore = "requires a Direct3D 9 device and D3DX9"]
     fn first_material_bind_matches_the_source_and_swaps_only_when_ready() {
+        crate::verified_fixture_fonts();
         use std::os::windows::ffi::OsStrExt;
         unsafe extern "C" {
             fn st_check_first_sign(path: *const u16, step: extern "C" fn(u32) -> bool) -> i32;

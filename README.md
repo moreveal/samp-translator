@@ -24,6 +24,8 @@ Read chat and dialogs in your language. Preview your reply in the server’s lan
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`. You need an ASI loader on Windows. The game and loader are separate.
 3. Open SA-MP and press **Ctrl + Alt + T**. Set **Server language** and **Your language**, then turn on translation at the top. The plugin detects the server encoding and remembers it for that server.
 
+**Unicode development builds** download the [SAMP Unicode font archive](https://github.com/moreveal/samp-unicode/releases/tag/fonts-v1) once in the background. The shared file uses 54.09 MiB in `%LOCALAPPDATA%\SAMPUnicode\fonts\`. Chat keeps working during the download. No extra ASI or font installation is needed.
+
 **Firefox Translations is the default offline translator.** The plugin downloads each language pack on first use. The Russian → English pack takes about 31 MiB on disk. Replies may need a second pack.
 
 You stay connected to the game server as usual. With **On CPU** selected, the plugin translates text on your PC without sending it to a translation service. You don’t need an API key, GPU acceleration, Python, MoonLoader or SAMPFUNCS.

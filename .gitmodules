@@ -4,4 +4,4 @@
 	shallow = true
 [submodule "third_party/samp-unicode-renderer"]
 	path = third_party/samp-unicode-renderer
-	url = ../samp-unicode-renderer
+	url = https://github.com/moreveal/samp-unicode.git

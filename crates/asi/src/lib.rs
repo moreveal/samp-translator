@@ -111,6 +111,37 @@ fn cache_root() -> Option<PathBuf> {
     std::fs::create_dir_all(&root).ok()?;
     Some(root)
 }
+// Only the confirmed, pinned game session starts this worker. It never waits
+// on a renderer lock or sends text, settings or server information.
+fn start_font_cache(root: &std::path::Path) {
+    let report = root.join("unicode-fonts.log");
+    let worker_report = report.clone();
+    let result = std::thread::Builder::new()
+        .name("unicode-fonts".into())
+        .spawn(move || {
+            let mut delay = 5;
+            loop {
+                match samp_unicode_renderer::prepare() {
+                    Ok(()) => {
+                        let _ = std::fs::write(&worker_report, "Verified Unicode fonts are ready.\n");
+                        return;
+                    }
+                    Err(error) => {
+                        let _ = std::fs::write(
+                            &worker_report,
+                            format!("Unicode fonts unavailable ({error}). Retrying in {delay} seconds. Native text remains active.\n"),
+                        );
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(delay));
+                delay = (delay * 3).min(300);
+            }
+        });
+    if result.is_err() {
+        let _ = std::fs::write(report, "Could not start the Unicode font worker. Restart the game to retry.\n");
+    }
+}
+
 fn run() -> Option<()> {
     unsafe {
         let exe = module_path(null_mut())?;
@@ -134,6 +165,7 @@ fn run() -> Option<()> {
             return None;
         }
         let root = cache_root()?;
+        start_font_cache(&root);
         service::init_player_models();
         let waiting = "SA-MP client detected. Waiting for chat or connection data.";
         let _ = std::fs::write(root.join("status.txt"), waiting);
@@ -242,6 +274,16 @@ extern "system" fn TranslatorPreview() -> i32 {
         }
         let Some(root) = cache_root() else { return 1 };
 
+        // Preview checks are offline and must exercise the pinned archive.
+        // The game never consults fixture paths or waits on this operation.
+        let loaded = match std::env::var_os("SAMP_TEST_FONT_PACK") {
+            Some(path) => samp_unicode_renderer::load_file(path),
+            None => samp_unicode_renderer::load_cached(),
+        };
+        if let Err(error) = loaded {
+            let _ = std::fs::write(root.join("unicode-fonts.log"), format!("Preview font verification failed ({error}).\n"));
+            return 4;
+        }
         let arg = std::env::args_os().nth(1);
         let check = match arg.as_deref().and_then(std::ffi::OsStr::to_str) {
             Some("--check") => Some(native::PreviewCheck::Full),
@@ -277,6 +319,20 @@ extern "system" fn TranslatorPreview() -> i32 {
     })
     .unwrap_or(1)
 }
+#[cfg(test)]
+fn verified_fixture_fonts() {
+    let path = std::env::var_os("SAMP_TEST_FONT_PACK").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../third_party/samp-unicode-renderer/target/assets/fonts.bin")
+    });
+    if path.exists() {
+        samp_unicode_renderer::load_file(path).expect("Verified fixture font archive");
+    } else {
+        samp_unicode_renderer::load_cached().expect("Verified offline font cache");
+    }
+    assert!(samp_unicode_renderer::ready());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

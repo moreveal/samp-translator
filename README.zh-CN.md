@@ -24,6 +24,8 @@
 2. 将 `SAMPTranslator.asi` 放到 `gta_sa.exe` 所在目录。Windows 上需要 ASI 加载器，压缩包不含游戏和加载器。
 3. 启动 SA-MP，按 **Ctrl + Alt + T**，在菜单顶部选择 **ZH**。设置**服务器语言**和**你的语言**，然后打开顶部的总开关。插件会自动检测并记住每个服务器的编码。
 
+**支持 Unicode 的开发版**会在后台自动下载一次 [SAMP Unicode 字体包](https://github.com/moreveal/samp-unicode/releases/tag/fonts-v1)。共享文件保存在 `%LOCALAPPDATA%\SAMPUnicode\fonts\`，占用 54.09 MiB。下载期间聊天功能照常运行，无需额外的 ASI 或手动安装字体。
+
 **离线翻译由 Firefox Translations 提供。** 首次使用时，插件会联网下载所需的语言包。俄语 → 英语的语言包约占 31 MiB，回复可能还需要反向语言包。中文离线翻译使用简体中文，两个非英语语言之间的翻译会以英语为中转。
 
 游戏仍然需要连接服务器。选择 **使用 CPU** 后，插件在你的电脑上翻译文本，无需将文本发送给翻译服务，也无需 API 密钥、独立显卡、Python、MoonLoader 或 SAMPFUNCS。

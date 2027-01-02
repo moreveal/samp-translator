@@ -159,6 +159,7 @@ struct Store {
     };
     std::array<Entry, 96> entries{};
     unsigned generation = 0, frame = 1, cursor = 0, bytes = 0;
+    bool fontsReady = false;
 
     void clear(Entry &entry) {
         if (entry.texture) {
@@ -180,6 +181,13 @@ struct Store {
         if (epoch != generation) {
             reset();
             generation = epoch;
+        }
+        // Reobserve a sign on its next real bind after the first download.
+        // Retain every working texture and all unrelated ownership checks.
+        if (!fontsReady && sur::sur_ready()) {
+            fontsReady = true;
+            for (auto &entry : entries)
+                if (entry.seen && !entry.texture) clear(entry);
         }
     }
 
@@ -206,7 +214,7 @@ struct Store {
         std::memcpy(&slot->sign, &key, offsetof(Sign, text) + key.length + 1);
         slot->seen = frame;
         if (original) *original = false;
-        if (!device || !(epoch & 1) ||
+        if (!fontsReady || !device || !(epoch & 1) ||
             std::all_of(key.text, key.text + key.length, [](Byte c) { return c < 128; }))
             return nullptr;
 
@@ -270,6 +278,7 @@ struct Store {
             Texture *next = nullptr;
             bool retry = false;
             if (std::any_of(text, text + count, [](Byte c) { return c >= 128; })) {
+                if (!fontsReady) continue;
                 next = unicodeSign(device, s, text, count, retry);
             } else if (const Byte size = fit(s, text, int(count))) {
                 retry = true;

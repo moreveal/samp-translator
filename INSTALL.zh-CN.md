@@ -8,6 +8,8 @@
 
 在 Windows 上翻译 SA-MP 的聊天、对话框、聊天气泡和 3D 标签。翻译过程中，屏幕上会保留原文。
 
+**支持 Unicode 的开发版**会在后台自动下载一次 [SAMP Unicode 字体包](https://github.com/moreveal/samp-unicode/releases/tag/fonts-v1)。共享文件保存在 `%LOCALAPPDATA%\SAMPUnicode\fonts\`，占用 54.09 MiB。下载期间聊天功能照常运行，无需额外的 ASI 或手动安装字体。
+
 ## 安装或更新
 
 1. **关闭 GTA。** 更新前移除旧版翻译器，确保启动时只加载一份。已有的 ASI 加载器可以继续使用。

@@ -598,6 +598,7 @@ impl Prepared {
 #[test]
 #[ignore = "requires a Direct3D 9 device and D3DX9"]
 fn unicode_font_adapters_share_colored_pixels_after_reset() {
+    crate::verified_fixture_fonts();
     unsafe extern "C" {
         fn st_check_unicode_surface(path: *const u16) -> bool;
     }
@@ -643,6 +644,7 @@ fn unicode_font_adapters_share_colored_pixels_after_reset() {
 
 #[cfg(test)]
 pub(crate) fn check_gpu_chat(docs: &[samp_text::Document], service: &mut Service) {
+    crate::verified_fixture_fonts();
     unsafe extern "C" {
         fn st_check_chat(messages: *const Message, count: u32, path: *const u16) -> bool;
     }

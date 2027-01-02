@@ -19,7 +19,7 @@ const Face *current() {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 
-enum class Coverage { Unknown, Present, Missing };
+using sur::atlas::Coverage;
 Coverage check(const Face *font, unsigned c) {
     __try {
         if (!font) return Coverage::Unknown;

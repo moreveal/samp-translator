@@ -79,7 +79,7 @@ fn main() {
     println!("cargo:rerun-if-changed=native");
     if env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "x86" {
         menu_han_ranges(&out);
-        println!("cargo:rerun-if-changed=../../third_party/samp-unicode-renderer/native/engine.h");
+        println!("cargo:rerun-if-changed=../../third_party/samp-unicode-renderer/native");
         let imgui = PathBuf::from("../../third_party/imgui");
         let backends = imgui.join("backends");
         assert!(

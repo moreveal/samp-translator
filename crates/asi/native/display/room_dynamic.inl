@@ -101,40 +101,26 @@ struct Slot {
     }
 
     Face *build(const Api &ops) {
-        // AddFont can relocate every config. Take values before the first
-        // registration. The host duplicates borrowed bytes and owns the
-        // destinations, loader state and all bakes of the new composite.
-        Config sources[16]{};
-        for (int i = 0; i < count; ++i) {
-            auto &cfg = sources[i];
-            cfg = *source->sources.data[i];
-            cfg.destination = nullptr;
-            cfg.loaderData = nullptr;
-            cfg.owned = false;
-            cfg.ranges = nullptr;
-        }
-        auto result = ops.add(atlas, sources);
+        Config extraConfig{};
+        extraConfig.merge = true;
+        extraConfig.data = extra->data;
+        extraConfig.size = int(extra->size);
+        extraConfig.pixels = source->pixels;
+        extraConfig.maximum = FLT_MAX;
+        extraConfig.multiply = extraConfig.density = 1.f;
+        auto result = sur::atlas::composite(count,
+            [&](size_t i) {
+                auto cfg = *source->sources.data[i];
+                cfg.destination = nullptr;
+                cfg.loaderData = nullptr;
+                cfg.owned = false;
+                cfg.ranges = nullptr;
+                return cfg;
+            }, extraConfig,
+            [&](const Config *cfg) { return ops.add(atlas, cfg); },
+            [&](Face *f) { ops.remove(atlas, f); },
+            [&](Face *f, size_t n) { return valid(atlas, f) && size_t(f->sources.count) == n; });
         if (!result) return nullptr;
-        for (int i = 1; i < count; ++i) {
-            if (ops.add(atlas, sources+i) != result) {
-                ops.remove(atlas, result);
-                return nullptr;
-            }
-        }
-        // Some implementations always merge into Fonts.back(). Never
-        // ask them to target a pre-existing, non-final font.
-        Config cfg{};
-        cfg.merge = true;
-        cfg.data = extra->data;
-        cfg.size = int(extra->size);
-        cfg.pixels = source->pixels;
-        cfg.maximum = FLT_MAX;
-        cfg.multiply = cfg.density = 1.f;
-        if (ops.add(atlas, &cfg) != result || !valid(atlas, result) ||
-            result->sources.count != count+1) {
-            ops.remove(atlas, result);
-            return nullptr;
-        }
         copyId = result->id;
         last = result->sources.data[count]->data;
         return result;
@@ -204,17 +190,12 @@ bool prepare(Slot &slot, const Api &ops, Face *face, char *text, int capacity) {
     }
     // A miss requests an additional source for the next PushFont. Never
     // change the active font between measuring and painting the text.
-    for (auto p = text; *p;) {
-        if (static_cast<unsigned char>(*p) < 128) { ++p; continue; }
-        unsigned c = 0;
-        int n = ImTextCharFromUtf8(&c, p, nullptr);
-        if (!n) return false;
-        if (c <= 0xffff && query(c) == Coverage::Missing) {
-            if (!slot.requested) room_font_event(9);
-            slot.requested = true;
-            return false;
-        }
-        p += n;
+    if (sur::atlas::needs_source(text,
+            [&](unsigned c) { return c <= 0xffff ? query(c) : Coverage::Unknown; },
+            [](unsigned *c, const char *p) { return ImTextCharFromUtf8(c, p, nullptr); })) {
+        if (!slot.requested) room_font_event(9);
+        slot.requested = true;
+        return false;
     }
     return true;
 }

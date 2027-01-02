@@ -13,17 +13,14 @@ Script script(const char *code) {
     return Script::Base;
 }
 
-using Ranges = std::vector<unsigned>;
+using sur::atlas::Ranges;
 using Getter = const unsigned *(__thiscall *)(void *);
 Getter original = nullptr;
 Layout host;
 using system_font::Blob;
 using system_font::File;
 static_assert(sizeof(Blob) == 8);
-struct Plan {
-    Ranges glyphs, missing;
-    const Blob *supplement = nullptr;
-};
+using Plan = sur::atlas::Plan<Blob>;
 Plan plans[unsigned(Script::Count)];
 std::atomic<const Plan *> pending{}, active{};
 using Pair = bool (__thiscall *)(void *, float, float, const Blob *, const Blob *, const Blob *, bool, bool);
@@ -86,46 +83,16 @@ Ranges ranges(Script kind) {
     }
 }
 
-// Subtract the host's sorted intervals from the union. Compare coverage,
-// not the number of intervals (adjacent and coalesced ranges are equivalent).
-Ranges difference(const Ranges &all, const unsigned *native) {
-    Ranges gaps;
-    for (auto p = all.data(); *p; p += 2) {
-        unsigned next = p[0], end = p[1];
-        while (*native && native[0] <= end) {
-            if (next < native[0]) gaps.insert(gaps.end(), {next, native[0] - 1});
-            next = native[1] + 1;
-            native += 2;
-        }
-        if (next <= end) gaps.insert(gaps.end(), {next, end});
-    }
-    if (!gaps.empty()) gaps.push_back(0);
-    return gaps;
-}
-
+// These are the existing host limits and face preferences. The independent
+// atlas helper receives only the verified intervals and requested additions.
 Plan prepare(Script kind, const Layout &layout) {
-    Ranges result(layout.ranges, layout.ranges + layout.count);
-    auto base = ranges(Script::Base);
-    result.insert(result.end(), base.begin(), base.end());
+    auto additions = ranges(Script::Base);
+    additions.pop_back();
     if (kind != Script::Base) {
         auto extra = ranges(kind);
-        result.pop_back();
-        result.insert(result.end(), extra.begin(), extra.end());
+        additions.insert(additions.end(), extra.begin(), extra.end() - 1);
     }
-    // Keep host ranges sorted and non-overlapping for every builder.
-    std::vector<std::pair<unsigned, unsigned>> intervals;
-    for (auto p = result.data(); *p; p += 2) intervals.emplace_back(p[0], p[1]);
-    std::sort(intervals.begin(), intervals.end());
-    result.clear();
-    for (auto [lo, hi] : intervals) {
-        if (result.empty() || lo > result.back() + 1)
-            result.insert(result.end(), {lo, hi});
-        else
-            result.back() = std::max(result.back(), hi);
-    }
-    result.push_back(0);
-    auto gaps = difference(result, layout.ranges);
-    return {std::move(result), std::move(gaps)};
+    return sur::atlas::prepare<Blob>(layout.ranges, layout.count, additions);
 }
 
 const unsigned *select(const Layout &layout, Code caller, const unsigned *native,
@@ -148,10 +115,7 @@ const unsigned *__fastcall onRanges(void *atlas, void *) {
 }
 
 const Blob *supplement(const Plan *plan, unsigned index, const Blob *custom) {
-    // A selected custom font, even one that failed to load, is never
-    // replaced. A null slot is a different registration (e.g. a heading).
-    if (!plan || plan->missing.empty() || !plan->supplement || index || !custom || custom->data) return custom;
-    return plan->supplement;
+    return sur::atlas::supplement<Blob>(plan, index != 0, custom);
 }
 
 bool __fastcall onPair(void *owner, void *, float size, float stroke, const Blob *main,
