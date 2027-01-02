@@ -5,10 +5,10 @@
 #include <new>
 #include <string_view>
 #include "engine.h"
-#include "bindings.inl"
 extern "C" bool st_gta_backend_available();
 extern "C" void st_unicode_drawn(unsigned);
 extern "C" void st_screen_probe(unsigned, unsigned, int);
+#include "bindings.inl"
 namespace {
 int bundledWide(void *font, void *sprite, const wchar_t *s, int n, RECT *rect, DWORD flags, DWORD colour,
                 bool uniformInk = false) {
@@ -164,15 +164,17 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
     if (bound) {
         FontSheet live{};
         const auto sheet = font.sheet ? font.sheet : &live;
-        if (!font.sheet && !activeSheet(d[52], font.device, live))
+        if (!font.sheet && !activeSheet(d[52], font.device, live, role, rows)) {
+            st_screen_probe(role, rows, 16);
             return 0;
+        }
         cells.reset(new(std::nothrow) sur::Cell[len]{});
         if (!cells) return 0;
         for (unsigned i = 0; i < len; ++i) {
             unsigned char code = font.keys->bytes[i];
             if (!code) continue;
             unsigned slot = fontSlot(code, role);
-            if (slot > 208) return 0;
+            if (slot > 208) { st_screen_probe(role, rows, 17); return 0; }
             cells[i] = {uint8_t(slot+1), sheet->widths[paint.fixed ? 209 : slot]};
         }
         bindings = {sheet->texture, cells.get()};
@@ -241,6 +243,7 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
     draw.measure = false;
     if (!submit())
         return 0;
+    if (bound) st_screen_probe(role, rows, 18);
     if (delegate) {
         print(x, draw.y + result.height, continuation);
         st_screen_probe(role, 1, 15);

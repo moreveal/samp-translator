@@ -67,7 +67,7 @@ template<typename T> bool readFontField(uintptr_t address, T &out) {
 
 // PC CFont::Sprite -> RwTexture -> RwRaster -> D3D9 raster extension.
 // Borrow the texture only during this synchronous call on the drawing thread.
-bool activeSheet(unsigned face, IDirect3DDevice9 *device, FontSheet &sheet) {
+bool activeSheet(unsigned face, IDirect3DDevice9 *device, FontSheet &sheet, unsigned role, unsigned rows) {
     uintptr_t tx, raster, ext, table, entry;
     if (face > 1 || !readFontField(0xc71ad0 + 4*face, tx) || !readFontField(tx, raster) ||
         !readFontField(0xb4e9e0, ext) || ext < 52 || ext > 4096 || (ext & 3) ||
@@ -77,11 +77,13 @@ bool activeSheet(unsigned face, IDirect3DDevice9 *device, FontSheet &sheet) {
         !readFontField(0xc718b0 + 210*face, sheet.widths))
         return false;
     IDirect3DDevice9 *owner = nullptr;
-    if (sheet.texture->GetType() != D3DRTYPE_TEXTURE ||
-        FAILED(sheet.texture->GetDevice(&owner)) || !owner)
-        return false;
-    const bool match = owner == device;
-    owner->Release();
-    return match;
+    if (sheet.texture->GetType() != D3DRTYPE_TEXTURE) return false;
+    // A client may wrap only the drawing device. The sheet supplies CPU
+    // samples via LockRect, never a texture bound to the drawing device.
+    if (SUCCEEDED(sheet.texture->GetDevice(&owner)) && owner) {
+        if (owner != device) st_screen_probe(role, rows, -8);
+        owner->Release();
+    }
+    return true;
 }
 } // namespace

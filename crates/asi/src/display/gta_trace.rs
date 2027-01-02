@@ -2,13 +2,13 @@
 //! Negative statuses match the renderer's DrawStatus ABI.
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-const NAMES: [&str; 29] = [
+const NAMES: [&str; 32] = [
     "allocation failed",
     "submission failed",
     "sprite unavailable",
     "upload failed",
     "raster failed",
-    "reserved",
+    "key sheet device differs",
     "reserved",
     "over capacity",
     "invalid geometry",
@@ -32,12 +32,15 @@ const NAMES: [&str; 29] = [
     "Unicode ready",
     "ASCII ready",
     "native continuation",
+    "key sheet unavailable",
+    "key slot outside atlas",
+    "key atlas drawn",
 ];
 static STAGES: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
 
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn st_screen_probe(role: u32, rows: u32, status: i32) {
-    if role > 3 || rows > 1 || !(-13..=15).contains(&status) {
+    if role > 3 || rows > 1 || !(-13..=18).contains(&status) {
         return;
     }
     let bit = 1u32 << (status + 13);
