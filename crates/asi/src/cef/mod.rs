@@ -87,7 +87,7 @@ pub(crate) fn start(root: &std::path::Path) {
 }
 pub(crate) fn configure(enabled: bool) {
     let epoch = crate::surfaces::cef_epoch();
-    let collect = crate::dictionary::listening();
+    let collect = crate::dictionary::listening() || crate::surfaces::observations::listening();
     if let Ok(mut hub) = HUB.lock() {
         if hub.enabled != enabled || hub.epoch != epoch || hub.collect != collect {
             hub.enabled = enabled;
@@ -163,8 +163,11 @@ fn next_command(
     if entry.stage == 0 && entry.last.elapsed() < Duration::from_secs(1) {
         return None;
     }
+    // Mode 1 collects commands only. Mode 2 observes visible language samples as well.
+    let collect_only = if enabled || !collect { 0 }
+        else if crate::surfaces::observations::listening() { 2 } else { 1 };
     let config =
-        json!({"enabled":enabled || collect,"collectOnly":collect && !enabled,
+        json!({"enabled":enabled || collect,"collectOnly":collect_only,
             "epoch":epoch,"external":external,"bridge":bridge}).to_string();
     // The external host has a per-command parser deadline. In-process CEF
     // executes standard JS directly and can install all stages in one poll.
@@ -257,6 +260,7 @@ fn receive_browser(browser: u32, payload: &str) -> bool {
         let Some(text) = node["text"].as_str().filter(|v| v.len() <= 8192) else {
             continue;
         };
+        crate::surfaces::observations::browser(epoch, text.as_bytes());
         if hub.collect {
             crate::dictionary::observe(32, text.as_bytes(), Some(Page::Utf8));
         }

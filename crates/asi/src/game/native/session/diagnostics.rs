@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Diagnostics {
+    language_inputs: u16,
     last_size: u32,
     recorded: u32,
     recorded_display: u64,
@@ -11,6 +12,24 @@ pub(super) struct Diagnostics {
 }
 
 impl Diagnostics {
+    pub(super) fn language(&mut self, root: &std::path::Path, sources: u16, result: Option<&str>, confirmed: bool, reset: bool) {
+        use std::io::Write;
+        if reset { self.language_inputs = 0; }
+        if sources & !self.language_inputs == 0 && result.is_none() { return; }
+        self.language_inputs |= sources;
+        if let Ok(mut log) = std::fs::OpenOptions::new().append(true).create(true).open(root.join("startup.log")) {
+            let _ = writeln!(log, "Server language {} ({}). Observed incoming surfaces: {:#x}",
+                result.unwrap_or("pending"), if confirmed { "confirmed" } else { "learning" }, self.language_inputs);
+        }
+    }
+
+    pub(super) fn language_save_failed(&self, root: &std::path::Path) {
+        use std::io::Write;
+        if let Ok(mut log) = std::fs::OpenOptions::new().append(true).create(true).open(root.join("startup.log")) {
+            let _ = writeln!(log, "Server language is session-only. Check profile write access.");
+        }
+    }
+
     pub(super) fn encoding(&mut self, root: &std::path::Path, page: Page, state: &'static str) {
         use std::io::Write;
         if self.decoding.replace((page, state)) == Some((page, state)) {

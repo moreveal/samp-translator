@@ -10,6 +10,7 @@ use std::sync::{
 
 static PLAYER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static MESSAGE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static KEEP_HISTORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HISTORY: History = History(Mutex::new(VecDeque::new()));
 
 struct History(Mutex<VecDeque<Row>>);
@@ -75,7 +76,8 @@ pub fn snapshot(source: &impl ChatSource, mode: usize, demo: bool) -> (Vec<Row>,
     (delivered, pending)
 }
 
-pub fn bind(player: *mut c_void, message: *mut c_void) {
+pub fn bind(player: *mut c_void, message: *mut c_void, keep_history: bool) {
+    KEEP_HISTORY.store(keep_history, Ordering::Release);
     PLAYER.store(player, Ordering::Release);
     MESSAGE.store(message, Ordering::Release);
 }
@@ -103,7 +105,10 @@ unsafe fn capture(prefix: *const u8, text: *const u8, color: u32, prefix_color: 
         None
     }
     if let (Some(body), Some(prefix)) = unsafe { (field(text, 512), field(prefix, 128)) } {
-        HISTORY.append(body, prefix, color, prefix_color);
+        crate::surfaces::observations::server_chat(body);
+        if KEEP_HISTORY.load(Ordering::Acquire) {
+            HISTORY.append(body, prefix, color, prefix_color);
+        }
     }
 }
 
@@ -162,6 +167,7 @@ pub fn verify_delivery() {
     bind(
         receive_player as *mut c_void,
         receive_message as *mut c_void,
+        true,
     );
     let native = History(Mutex::new(VecDeque::new()));
     let mut text = *b"Example\0";
@@ -197,5 +203,5 @@ pub fn verify_delivery() {
     reset();
     native.clear();
     assert_eq!(snapshot(&native, 1, false), (Vec::new(), false));
-    bind(std::ptr::null_mut(), std::ptr::null_mut());
+    bind(std::ptr::null_mut(), std::ptr::null_mut(), false);
 }

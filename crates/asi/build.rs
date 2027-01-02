@@ -77,6 +77,12 @@ fn menu_han_ranges(out: &std::path::Path) {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=assets/lid.176.ftz");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(fs::read("assets/lid.176.ftz").unwrap())),
+        "8f3472cfe8738a7b6099e8e999c3cbfae0dcd15696aac7d7738a8039db603e83",
+        "Restore the bundled fastText language identification model"
+    );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     routes(&out);
     println!("cargo:rerun-if-changed=native");

@@ -459,7 +459,7 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     const bool locale = check >= 47 && check <= 49;
     const bool menuInput = check == 7 || check == 11 || check == 13 || check == 16 || check == 36 || check == 47;
     const bool switches = check == 53 || check == 54;
-    const int passes = check == 54 ? 22 : check == 40 ? 40 : check == 41 ? 24 : check == 46 ? 21 :
+    const int passes = check == 79 ? 17 : check == 54 ? 22 : check == 40 ? 40 : check == 41 ? 24 : check == 46 ? 21 :
                        (tip || check == 53) ? 9 : menuInput ? 14 : check ? 3 : 1;
     RECT dragOrigin{};
     for (int pass = 0; pass < passes; ++pass) {
@@ -552,6 +552,9 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
             OffsetRect(&expected, 10 * step, 7 * step);
             if (!EqualRect(&expected, &bounds)) return -__LINE__;
         }
+        if (check == 79 && ((pass == 13 && (!result || !capture(d, image))) ||
+                            (pass == 16 && !result)))
+            return -__LINE__;
         if (switches) {
             // Observe the real settings mailbox without consuming the session's action.
             unsigned expected = check == 53 || pass < 4 ? 0 : pass < 9 ? 4931 : pass < 14 ? 4935 : 4943;
@@ -586,6 +589,8 @@ extern "C" int st_demo(HWND window, int check, const wchar_t *image) {
     }
     if ((menuInput || locale || check == 14 || check == 15 || check == 46 || check == 40) && !result)
         return check ? -__LINE__ : 0;
+    if (check == 79)
+        return 1;
     if (check == 17)
         return result && SUCCEEDED(d->Present(nullptr, nullptr, nullptr, nullptr)) ? 1 : -__LINE__;
     if (check)

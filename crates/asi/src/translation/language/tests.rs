@@ -71,10 +71,10 @@ fn detector_cost_and_abstention() {
         let doc = Document::new(source.as_bytes(), samp_text::Page::Utf8, &[]).unwrap();
         for _ in 0..100 {
             let now = Instant::now();
-            std::hint::black_box(detect(&doc));
+            std::hint::black_box(identify::Predictions::default().message(&doc).or_else(|| detect(&doc)));
             times.push(now.elapsed().as_nanos());
         }
-        let guess = detect(&doc);
+        let guess = identify::Predictions::default().message(&doc).or_else(|| detect(&doc));
         // Count each direction once. A false own-language decision skips
         // translation, whereas an abstention still uses the server route.
         for target in ["ru", "uk", "ko", "en"] {

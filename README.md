@@ -22,7 +22,9 @@ Read chat and dialogs in your language. Preview your reply in the server’s lan
 
 1. Close GTA San Andreas. [Download SAMPTranslator.zip](https://github.com/moreveal/samp-translator/releases/download/v2.5.2/SAMPTranslator.zip) and remove any older copy of the plugin.
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`. You need an ASI loader on Windows. The game and loader are separate.
-3. Open SA-MP and press **Ctrl + Alt + T**. Set **Server language** and **Your language**, then turn on translation at the top. The plugin detects the server encoding and remembers it for that server.
+3. Open SA-MP and press **Ctrl + Alt + T**. Choose **Your language** and turn on translation at the top. **Server language** defaults to **Automatic** on new servers. The plugin detects and remembers the server encoding separately.
+
+Automatic mode uses the bundled fastText classifier on your PC. It listens for original server chat, player messages, dialogs and other server text even while translation is off. Local SA-MP chat notices have no vote. Short replies such as “ok” do not count. **English (auto)** can appear after one clear sentence. Translation can start immediately. The plugin keeps checking and saves the language for this address and port only after several distinct texts agree. Choose **English** to pin it manually or **Automatic** to start over. While waiting, you can select a language to translate immediately.
 
 The plugin downloads the [SAMP Unicode font archive](https://github.com/moreveal/samp-unicode/releases/tag/fonts-v1) once in the background. The shared file uses 54.09 MiB in `%LOCALAPPDATA%\SAMPUnicode\fonts\`. Chat keeps working during the download. No extra ASI or font installation is needed.
 

@@ -482,6 +482,7 @@ fn observe_with<T>(
 ) -> Option<T> {
     let page = matches!(field, Field::MenuLabel(_)).then_some(Page::Utf8);
     crate::dictionary::observe(16, bytes, page);
+    crate::surfaces::observations::screen(surface, page.is_some(), bytes);
     let mut draws = DRAWS.try_lock().ok()?;
     if !draws.enabled || draws.epoch != display_epoch() {
         return None;

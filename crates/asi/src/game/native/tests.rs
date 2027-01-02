@@ -80,8 +80,8 @@ fn independent_features() {
             assert!(used.iter().zip(available).all(|(&u, a)| !u || a));
             assert_ne!(used[1], used[10]);
             assert!(!used[0]);
-            assert_eq!(used[11], !available[1] && available[11]);
-            assert_eq!(used[12], !available[1] && available[12]);
+            assert_eq!(used[11], available[11]);
+            assert_eq!(used[12], available[12]);
             assert_eq!(used[10], available[10]);
             assert_eq!(features & 256 != 0, available[8]);
             assert_eq!(features & 512 != 0, available[8]);
@@ -563,7 +563,7 @@ fn client_layout() {
                 for i in [11, 12] {
                     assert_eq!(
                         log.contains(&format!("{}: queued", NAMES[i])),
-                        busy.contains(&1) && !busy.contains(&i)
+                        !busy.contains(&i)
                     );
                 }
                 if !busy.contains(&5) {

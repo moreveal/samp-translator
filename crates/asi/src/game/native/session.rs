@@ -1,8 +1,10 @@
 use super::*;
 use samp_text::detection::Detector;
 
-fn server_language(mode: usize) -> &'static str {
-    MODES[mode].0.split_once('-').map_or("", |(src, _)| src)
+fn server_language(mode: usize, flags: u32) -> &'static str {
+    MODES[mode].0.split_once('-').map_or("", |(src, dst)| {
+        if flags & preferences::SAME != 0 { dst } else { src }
+    })
 }
 
 use chat_frame::publish_chat;
@@ -119,7 +121,7 @@ pub(crate) fn session(
         preferences::detected(prefs.as_deref(), connection.address)
     };
     let mut detector = Detector::new(saved_page);
-    let mut page = detector.active(server_language(mode)) as usize;
+    let mut page = detector.active(server_language(mode, flags)) as usize;
     if check {
         mode = PREVIEW_MODE;
         flags = preview::PAUSED_CHAT;
@@ -170,6 +172,10 @@ pub(crate) fn session(
     let mut deliveries = chat_frame::Deliveries::default();
     let mut inherited = 0;
     let mut echoes = crate::surfaces::ChatRows::default();
+    let mut evidence = language::Evidence::default();
+    let mut verified = false;
+    let mut provisional = false;
+    let mut originals = std::collections::VecDeque::new();
     let mut router = language::Router::default();
     let mut gta = crate::gta::Worker::default();
     let mut scheduler = crate::scheduler::Scheduler::default();
@@ -219,6 +225,10 @@ pub(crate) fn session(
             CHAT_EVENTS.fetch_and(!(1 << 25), Ordering::Relaxed);
             saved_page = preferences::detected(prefs.as_deref(), current.address);
             detector = Detector::new(saved_page);
+            evidence = Default::default();
+            originals.clear();
+            verified = false;
+            provisional = false;
             translators.reset_connection();
             crate::surfaces::configure(0, page as u32);
             start = true;
@@ -239,6 +249,7 @@ pub(crate) fn session(
             return None;
         }
         let mut toggled = 0;
+        let new_session = start;
         if action > 0 {
             let (old_mode, old_flags) = (mode, flags);
 
@@ -260,20 +271,38 @@ pub(crate) fn session(
                     return Some(());
                 }
             } else if let Some(dir) = prefs.as_deref() {
-                preferences::store(dir, connection.address, mode, flags);
+                // Changing an unrelated setting must never pin a first impression.
+                let saved = preferences::stored_flags(flags, provisional);
+                preferences::store(dir, connection.address, mode, saved);
             }
             toggled = flags ^ old_flags;
+            if toggled & preferences::SOURCE != 0 {
+                evidence = Default::default();
+                originals.clear();
+                verified = false;
+                provisional = false;
+                start = true;
+            }
             start |= mode != old_mode
                 || toggled & TRANSLATION_PAUSED != 0
                 || toggled == 0;
         }
         let (rows, external) = replacement::snapshot(&source, mode, demo);
-        let language = server_language(mode);
+        let language = server_language(mode, flags);
+        let learning = !demo && !verified && resolver.connected()
+            && flags & (preferences::LEARNING | preferences::AUTO) != 0;
+        let draws = if learning && !new_session && toggled & preferences::SOURCE == 0 {
+            crate::surfaces::observations::take()
+        } else { Default::default() };
         // Both CChat and the replacement SDK producers expose original bytes.
         // Keep the previous tail across reconnect to exclude retained old rows.
         let previous_chat = &previous[inherited..];
-        if !demo && rows != previous {
-            for row in appended_rows(&previous, &rows, &mut inherited) {
+        if !demo && (rows != previous || !draws.is_empty()) {
+            let fresh_rows = appended_rows(&previous, &rows, &mut inherited);
+            for body in draws.iter().filter_map(|s| s.server_bytes()) {
+                detector.observe(body, language);
+            }
+            for row in fresh_rows {
                 detector.observe(&row.body, language);
             }
             let trusted = detector.trusted();
@@ -285,6 +314,57 @@ pub(crate) fn session(
             }
         }
         let current_chat = &rows[inherited..];
+        if learning {
+            let codec = detector.active(language);
+            let mut observed = 0;
+            let mut changed = false;
+            let mut from = originals.len();
+            for draw in draws {
+                if originals.len() == 128 {
+                    originals.pop_front();
+                    from = from.saturating_sub(1);
+                }
+                originals.push_back(draw);
+            }
+            if codec as usize != page {
+                evidence = Default::default();
+                from = 0;
+            }
+            for sample in originals.iter().skip(from) {
+                observed |= sample.route();
+                changed |= sample.observe(codec, &mut evidence);
+            }
+            let winner = if changed { evidence.winner() } else { None };
+            let initial = changed && flags & preferences::LEARNING != 0;
+            let decision = winner.or_else(|| if initial { evidence.initial() } else { None });
+            diagnostics.language(&root, observed, decision, winner.is_some(), new_session);
+            if let Some(code) = decision
+                && let Some(direction) = preferences::resolve(mode, flags, code)
+            {
+                let changed_direction = (mode, flags) != direction;
+                verified = winner.is_some();
+                if verified {
+                    originals.clear();
+                    evidence = Default::default();
+                    if (provisional || changed_direction)
+                        && let (Some(dir), Some(addr)) = (prefs.as_deref(), connection.address)
+                        && preferences::remember_source(dir, addr, code).is_err()
+                    {
+                        diagnostics.language_save_failed(&root);
+                    }
+                }
+                provisional = !verified;
+                if changed_direction {
+                    (mode, flags) = direction;
+                    translators.reset_direction();
+                    start = true;
+                } else {
+                    // Confirmation of the cached direction needs no worker or draft reset.
+                    toggled |= preferences::LEARNING;
+                }
+            }
+        }
+        let language = server_language(mode, flags);
         let codec = detector.active(language);
         if !demo {
             let state = if detector.trusted().is_some() {
@@ -315,9 +395,13 @@ pub(crate) fn session(
             let name = CString::new(target).unwrap();
             unsafe { room_font_language(name.as_ptr()) };
         }
+        let mut surface_flags = if active { effective } else { 0 };
+        if learning && !verified {
+            surface_flags |= preferences::LEARNING;
+        }
         if start || decoder_changed {
             crate::surfaces::configure_session(
-                if active { effective } else { 0 },
+                surface_flags,
                 page as u32,
                 detector.trusted(),
             );
@@ -329,7 +413,7 @@ pub(crate) fn session(
         } else {
             crate::surfaces::set_material_input(detector.trusted());
             if toggled != 0 {
-                crate::surfaces::update_flags(if active { effective } else { 0 });
+                crate::surfaces::update_flags(surface_flags);
             }
             crate::surfaces::invalidate_routes(routes);
             if routes.0 & 16 != 0 {
@@ -445,10 +529,7 @@ pub(crate) fn session(
                         };
                         let mut worker = if !visible {
                                 None
-                            } else if effective & CHAT_TRANSLATION != 0
-                                && !demo
-                                && !r.prefix.is_empty()
-                            {
+                            } else if effective & CHAT_TRANSLATION != 0 && !demo {
                                 router.select(&root, mode, echo.unwrap_or(&doc), service.as_deref_mut())
                             } else if effective & CHAT_TRANSLATION != 0 {
                                 service.as_deref_mut()

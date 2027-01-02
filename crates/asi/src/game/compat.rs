@@ -47,7 +47,10 @@ impl Features {
 
     pub fn select(self, mode: usize, saved: u32) -> Selection {
         let flags = saved & (self.0 | LOCALE | PAUSED | INVERTED);
-        let active = mode != 0 && flags & PAUSED == 0;
+        let source = saved & crate::preferences::SOURCE;
+        let active = mode != 0
+            && flags & PAUSED == 0
+            && source & (crate::preferences::LEARNING | crate::preferences::SAME) == 0;
         Selection {
             active,
             flags,
@@ -56,7 +59,15 @@ impl Features {
             } else {
                 0
             },
-            frame: flags | (self.0 << 16),
+            // Keep native input untouched until a translation direction exists.
+            frame: flags
+                | source
+                | (self.0 << 16)
+                | if !active && flags & PAUSED == 0 && source != 0 {
+                    PAUSED | (1 << 31)
+                } else {
+                    0
+                },
         }
     }
 }
@@ -89,6 +100,20 @@ pub fn calls(at: usize, target: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_source_never_starts_a_placeholder_worker() {
+        use crate::preferences::{AUTO, LEARNING, SAME};
+        let features = Features::session(1 | 768, false);
+        for state in [LEARNING, SAME, SAME | AUTO] {
+            let waiting = features.select(1, 1 | 768 | state);
+            assert!(!waiting.active);
+            assert_ne!(waiting.frame & PAUSED, 0);
+            assert_eq!(waiting.enabled, 0);
+        }
+        assert!(features.select(1, 1 | AUTO).active);
+        assert!(!features.select(1, 1 | AUTO | PAUSED).active);
+    }
 
     #[test]
     fn pause_and_local_choices_are_independent_of_discovery() {

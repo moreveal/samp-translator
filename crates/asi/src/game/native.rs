@@ -126,7 +126,7 @@ const NAMES: [&str; 13] = [
     "history.message",
 ];
 static AVAILABLE: AtomicU32 = AtomicU32::new(815);
-const SETTINGS_MASK: u32 = 8191;
+const SETTINGS_MASK: u32 = 8191 | preferences::SOURCE;
 use crate::surfaces::OBJECT_TEXT;
 pub(crate) fn screen_text_available() {
     AVAILABLE.fetch_or(SCREEN_TEXT_OFF, Ordering::Release);
@@ -310,9 +310,8 @@ fn plan(mut ok: [bool; 13], dxut_available: bool) -> Result<([bool; 13], u32), &
     if !ok[1] && !ok[10] {
         return Err("no frame callback");
     }
-    // Keep chat entry and draw intact for late-loading row observers.
-    ok[11] &= !ok[1];
-    ok[12] &= !ok[1];
+    // The two SDK publishers retain source information lost in the chat ring.
+    // Keep them independent of the renderer and of each other.
     ok[0] = false;
     ok[1] &= !ok[10];
     ok[10] = !ok[1];
@@ -498,6 +497,7 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
         let mut owned = originals.map(|v| !v.is_null());
         let result = (|| -> Result<u32, String> {
             let panel = dxut(module, profile);
+            let native_chat = owned[1];
             let (enabled, mut flags) = plan(owned, panel.is_some())?;
             // A busy callback still has a callable native entry. A missing
             // interface does not. Do not send through unresolved addresses.
@@ -528,7 +528,7 @@ unsafe fn connect(module: HMODULE, log: &mut String, profile: &Profile) -> Resul
                 enabled[3],
             );
             st_bind(module, originals[0], originals[1], originals[2]);
-            replacement::bind(originals[11], originals[12]);
+            replacement::bind(originals[11], originals[12], !native_chat);
             st_input(originals[7], originals[8], originals[9], originals[10]);
             for i in 0..13 {
                 if enabled[i] {

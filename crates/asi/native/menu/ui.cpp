@@ -15,6 +15,8 @@ namespace {
 
 Snapshot latest;
 int scrollTest = -1;
+int autoStep = -1;
+ImVec2 sourcePoint{}, autoPoint{}, manualPoint{};
 int localeTest = -1;
 ImVec2 localePoint{};
 bool localeOpened = false;
@@ -68,7 +70,9 @@ unsigned options = 47;
 constexpr unsigned screenTextOff = 1024;
 constexpr unsigned cefTextOff = 2048;
 constexpr unsigned objectText = 4096;
-constexpr unsigned optionMask = 815 | screenTextOff | cefTextOff | objectText;
+constexpr unsigned learning = 8192, automatic = 16384, sameLanguage = 32768;
+constexpr unsigned sourceMask = learning | automatic | sameLanguage;
+constexpr unsigned optionMask = sourceMask | 815 | screenTextOff | cefTextOff | objectText;
 
 auto accent = ImVec4(.80f, .70f, 1.f, 1);
 auto muted = ImVec4(.76f, .72f, .83f, 1);
@@ -286,7 +290,8 @@ std::string visualLine(const char *text, int len) {
     return result;
 }
 
-bool pick(const char *id, int &index, const char **items, int count, float width) {
+bool pick(const char *id, int &index, const char **items, int count, float width,
+          const char *autoLabel = nullptr, const char *preview = nullptr) {
     using namespace ImGui;
     auto p = GetCursorScreenPos();
     SetNextItemWidth(width);
@@ -299,7 +304,7 @@ bool pick(const char *id, int &index, const char **items, int count, float width
     const bool flags = items == locales;
     if (flags && (localeTest >= 0 || chineseMenuTest >= 0))
         localePoint = {p.x + 14, p.y + GetFrameHeight() * .5f};
-    bool open = BeginCombo(id, flags ? "" : items[index], ImGuiComboFlags_NoArrowButton);
+    bool open = BeginCombo(id, flags || preview ? "" : items[index], ImGuiComboFlags_NoArrowButton);
     if (flags) {
         localeOpened = open;
         if (open)
@@ -322,15 +327,17 @@ bool pick(const char *id, int &index, const char **items, int count, float width
             scrolled = false;
         }
         int fullRows = 0;
-        for (int i = 0; i < count; ++i) {
+        for (int i = autoLabel ? -1 : 0; i < count; ++i) {
             auto pos = GetCursorScreenPos();
             if (scrollTest >= 0 && count > 7 && pos.y >= GetWindowPos().y &&
                 pos.y + GetTextLineHeight() <= GetWindowPos().y + GetWindowHeight())
                 ++fullRows;
+            if (autoLabel && autoStep >= 0 && (i == -1 || i == 0))
+                (i < 0 ? autoPoint : manualPoint) = {pos.x + 30, pos.y + 7};
             bool selected = i == index;
             if (selected)
                 PushStyleColor(ImGuiCol_Text, accent);
-            if (Selectable(items[i], selected)) {
+            if (Selectable(i < 0 ? autoLabel : items[i], selected)) {
                 index = i;
                 changed = true;
             }
@@ -360,6 +367,17 @@ bool pick(const char *id, int &index, const char **items, int count, float width
     }
     float x = p.x + width - 15, y = p.y + GetFrameHeight() * .5f;
     auto d = GetWindowDrawList();
+    if (preview) {
+        const float left = p.x + GetStyle().FramePadding.x;
+        const float textY = p.y + GetStyle().FramePadding.y;
+        if (preview == autoLabel) {
+            d->AddText({left, textY}, GetColorU32(accent), preview);
+        } else {
+            d->AddText({left, textY}, GetColorU32(ImGuiCol_Text), preview);
+            const char *tag = tr("(авто)", "(auto)", "(авто)", "（自动）");
+            d->AddText({left + CalcTextSize(preview).x + 5, textY}, GetColorU32(accent), tag);
+        }
+    }
     if (flags) {
         localeFlag(d, p.x + 9, y, index);
         d->AddText({p.x + 33, y - GetTextLineHeight() * .5f}, GetColorU32(ImGuiCol_Text), items[index]);
@@ -854,14 +872,33 @@ void settings(const Frame &f) {
     TextColored(muted, "%s", tr("Ваш язык", "Your language", "Ваша мова", "你的语言"));
     if (!testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
-    int nextSource = src;
-    if (pick("##src", nextSource, languages[textLocale], languageCount, half)) {
-        selectLanguage(src, dst, nextSource);
-        enabled = true;
+    if (autoStep >= 0)
+        sourcePoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
+    const unsigned sourceState = options & sourceMask;
+    const char *autoLabel = tr("Автоматически", "Automatic", "Автоматично", "自动识别");
+    const int shown = sourceState & sameLanguage ? dst : src;
+    int nextSource = sourceState & (automatic | learning) ? -1 : shown;
+    const char *preview = sourceState == learning ? autoLabel
+                        : sourceState & automatic ? languages[textLocale][shown] : nullptr;
+    if (pick("##src", nextSource, languages[textLocale], languageCount, half, autoLabel, preview)) {
+        options &= ~sourceMask;
+        if (nextSource < 0) {
+            options |= learning;
+            enabled = true;
+        } else {
+            if (nextSource == dst && sourceState)
+                options |= sameLanguage;
+            else
+                selectLanguage(src, dst, nextSource);
+            enabled = true;
+        }
     }
     SameLine();
     auto a = GetCursorScreenPos();
+    const bool canSwap = !(options & (learning | sameLanguage));
+    BeginDisabled(!canSwap);
     if (InvisibleButton("##swap", {32, h})) {
+        options &= ~sourceMask;
         std::swap(src, dst);
         enabled = true;
     }
@@ -869,18 +906,27 @@ void settings(const Frame &f) {
     d->AddCircleFilled({a.x + 16, a.y + h * .5f}, h * .5f, IM_COL32(147, 92, 241, int(35 + 70 * glow)));
     if (hoverTip(1))
         showTip(1, tr("Поменять языки местами", "Swap languages", "Поміняти мови місцями", "交换语言"));
-    auto col = IsItemHovered() ? IM_COL32_WHITE : lilac;
+    auto col = !canSwap ? GetColorU32(muted) : IsItemHovered() ? IM_COL32_WHITE : lilac;
     for (float k : {1.f, -1.f}) {
         float r = a.x + 16 + (7 + glow * 2) * k, t = a.y + h * .5f - 4 * k;
         d->AddLine({r - 14 * k, t}, {r, t}, col, 1.7f);
         d->AddLine({r - 4 * k, t - 4 * k}, {r, t}, col, 1.7f);
     }
+    EndDisabled();
     SameLine();
     if (testDestination && scrollTest >= 0 && scrollTest < 4)
         scrollPoint = {GetCursorScreenPos().x + 30, GetCursorScreenPos().y + 12};
     int nextDestination = dst;
     if (pick("##dst", nextDestination, languages[textLocale], languageCount, half)) {
-        selectLanguage(dst, src, nextDestination);
+        if ((sourceState & sameLanguage) && nextDestination != dst) {
+            src = dst;
+            dst = nextDestination;
+            options &= ~sameLanguage;
+        } else {
+            if (sourceState == automatic && nextDestination == src)
+                options |= sameLanguage;
+            selectLanguage(dst, src, nextDestination);
+        }
         enabled = true;
     }
     SetCursorPosY(GetCursorPosY() + (tight ? 3 : 4));
@@ -919,7 +965,8 @@ void settings(const Frame &f) {
         for (float k : {-1.f, 1.f})
             d->AddLine({ax + 5 * k, ay + sign}, {ax, ay + 6 * sign}, tint, 1.8f);
         d->AddText({at.x + 22, at.y + 2}, tint, title);
-        auto from = codes[outgoing ? dst : src], to = codes[outgoing ? src : dst];
+        auto server = (options & learning) ? "…" : codes[(options & sameLanguage) ? dst : src];
+        auto from = outgoing ? codes[dst] : server, to = outgoing ? server : codes[dst];
         float end = at.x + w - CalcTextSize(to).x;
         float right = end - 28 - CalcTextSize(from).x;
         d->AddText({right, at.y + 2}, GetColorU32(muted), from);
@@ -1673,10 +1720,23 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
 
         options = f.flags & optionMask;
         locale = (f.flags >> 6) & 3;
-        enabled = choice != 0 && !(f.flags & 16);
+        enabled = choice != 0 && (!(f.flags & 16) || (f.flags & (1u << 31)));
         src = routes[choice].src;
         dst = routes[choice].dst;
     }
+    // A decision may arrive while the player is looking at the picker.
+    static unsigned previousSource = 0;
+    const unsigned published = f.flags & sourceMask;
+    static int previousMode = 0;
+    if (menu && (published & automatic) && (options & (automatic | learning)) &&
+        (previousSource != published || previousMode != f.mode)) {
+        options = (options & ~sourceMask) | published;
+        choice = f.mode;
+        src = routes[choice].src;
+        dst = routes[choice].dst;
+    }
+    previousSource = published;
+    previousMode = f.mode;
     if (!menu)
         locale = (f.flags >> 6) & 3;
     const bool checkBook = demo && ((check >= 60 && check <= 71) || check == 73);
@@ -1869,6 +1929,16 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         io.MouseDown[0] = step == 1 || step == 5 || step == 10;
     } else {
         chineseMenuTest = -1;
+    }
+    if (check == 79) {
+        ++autoStep;
+        io.MousePos = autoStep < 5 || (autoStep >= 9 && autoStep < 13) ? sourcePoint
+                    : autoStep < 9 ? autoPoint : manualPoint;
+        io.MouseDown[0] = autoStep == 2 || autoStep == 6 || autoStep == 10 || autoStep == 14;
+        if (autoStep == 8 && (options & sourceMask) == learning)
+            options = (options & ~sourceMask) | automatic;
+    } else {
+        autoStep = -1;
     }
     if (check == 7 || check == 13) {
         if (testDestination != (check == 13)) {
@@ -2110,13 +2180,26 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
         options &= ~(4u | 8u);
         settings(sample);
         options = saved;
-    } else if (check == 6 || check == 11) {
+    } else if (check == 6 || check == 11 || check == 80 || check == 81) {
         panel = false;
         Frame sample = f;
         sample.status = check == 6 ? 68 : 0;
         enabled = true;
         menu = true;
+        const auto saved = options;
+        const int savedSrc = src, savedLocale = textLocale, savedMenu = locale;
+        if (check == 11 || check == 81) options |= automatic;
+        if (check == 80) options |= learning;
+        if (check == 81) {
+            src = 12;
+            locale = textLocale = 0;
+        }
         settings(sample);
+        src = savedSrc;
+        locale = savedMenu;
+        textLocale = savedLocale;
+        choice = route();
+        options = saved;
     } else if (menu && diskCache::page.open)
         diskCache::draw(demo);
     else if (menu && book::state.open)
@@ -2225,6 +2308,8 @@ bool renderUi(IDirect3DDevice9 *d, const Frame &f, const Hit *hit, bool toggle, 
             : !menuHanAvailable && textLocale == englishLocale && strstr(localeHelp(), "Windows");
         return locale == chineseLocale && compact && io.Fonts->TexID && readable;
     }
+    if (check == 79)
+        return src == 0 && (options & sourceMask) == (autoStep < 8 || autoStep >= 15 ? 0u : automatic);
     if (check == 11)
         return menuMeasured.y < 460 && GetIO().Fonts->Fonts[0]->FindGlyphNoFallback(0x10c) &&
                GetIO().Fonts->Fonts[0]->FindGlyphNoFallback(0x160);

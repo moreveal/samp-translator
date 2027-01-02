@@ -1,5 +1,7 @@
 //! Visible text has priority over incremental R3-1 label snapshots.
 //! No player objects, renderer pointers or dialog input buffers are retained.
+#[path = "surfaces/observations.rs"]
+pub(crate) mod observations;
 #[path = "surfaces/outgoing.rs"]
 mod outgoing;
 #[path = "surfaces/dialog.rs"]
@@ -135,6 +137,9 @@ enum Ready {
 #[derive(Default)]
 struct Queue {
     window: dialog::Window,
+    samples: observations::Samples,
+    dialog_body: bool,
+    password_dialog: bool,
     reset_dialog: bool,
     flags: u32,
     receipts: echo::Receipts,
@@ -442,6 +447,7 @@ pub fn configure(flags: u32, page: u32) {
 
 pub(crate) fn configure_session(flags: u32, page: u32, trusted: Option<Page>) {
     if let Ok(mut q) = QUEUE.lock() {
+        observations::configure(flags);
         materials::configure(flags, trusted.filter(|p| *p as u32 == page));
         EPOCH.fetch_add(1, Ordering::AcqRel);
         DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel);
@@ -477,6 +483,8 @@ unsafe extern "C" fn surface_text(
     };
     let bytes = unsafe { std::slice::from_raw_parts(raw, len as usize) };
     // DXUT measures the final UTF-8 string before replacing a native call.
+    let static_prompt = kind == 0x402;
+    let kind = if static_prompt { 0x102 } else { kind };
     let control = kind;
     let panel = matches!(kind, 0x102 | 0x202 | 0x302);
     let kind = match kind {
@@ -487,6 +495,12 @@ unsafe extern "C" fn surface_text(
     };
     let translated = match QUEUE.try_lock() {
         Ok(mut q) if q.page == page => {
+            // preparePrompt passes the immutable server caption separately
+            // from the editor, including when the edit control is masked.
+            if static_prompt || (kind == Surface::Dialog && !q.password_dialog
+                && (!q.dialog_body || matches!(control, 0x202 | 0x302))) {
+                q.collect_draw(kind, bytes);
+            }
             if panel && q.flags & 2 != 0 { q.note_control(bytes, control); }
             q.presentation(kind, bytes, base)
         }
@@ -604,6 +618,8 @@ pub fn update_flags(flags: u32) {
         if (q.flags ^ flags) & OBJECT_TEXT != 0 {
             materials::invalidate(flags);
         }
+        observations::configure(flags);
+        if disabled & crate::preferences::LEARNING != 0 { q.samples = Default::default(); }
         q.flags = flags;
         if flags == 0 {
             q.receipts = Default::default();
@@ -755,7 +771,7 @@ pub fn tick(
     dialog::render_window(page, svc, &mut tasks);
     for (task, field) in tasks {
         let surface = task.kind;
-        if matches!(surface, Surface::Chat | Surface::Bubble | Surface::Utf8Bubble) {
+        if matches!(surface, Surface::Chat | Surface::Bubble | Surface::Utf8Bubble | Surface::Dialog) {
             let parsed;
             let doc = if let Some(view) = task.view.as_deref() {
                 view
@@ -769,6 +785,12 @@ pub fn tick(
             use crate::language::Route;
             let output = match router.route_for(root, mode, doc, svc) {
                 Route::Translate(worker) => {
+                    if surface == Surface::Dialog {
+                        worker.field = field;
+                        run_surface(page, worker, task);
+                        worker.field = None;
+                        continue;
+                    }
                     worker.fresh = surface != Surface::Chat;
                     let result = render(doc, worker, surface.route(), false);
                     worker.fresh = false;

@@ -205,7 +205,7 @@ s.schedule=()=>{if(!s.scheduled){s.scheduled=true;setTimeout(s.emit,16);}};
 s.enqueue=node=>{
  if(s.stopped||(node.nodeType!==3&&!s.hint(node)))return;
  const text=s.read(node);let id=s.ids.get(node),e=s.entries.get(id);
- if(s.config.collectOnly&&!text.includes("/"))return;
+ if(s.config.collectOnly===1&&!text.includes("/"))return;
  if(e&&text===e.shown)return;
  if(e&&text===e.source){
   if(e.shown!==null)s.present(e);

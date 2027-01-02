@@ -215,6 +215,9 @@ impl Queue {
         if let Some(&page) = Page::ALL.get(self.page as usize) {
             crate::dictionary::observe(kind.route(), bytes, Some(kind.encoding(page)));
         }
+        if kind != Surface::Dialog {
+            self.collect_draw(kind, bytes);
+        }
         if self.flags & kind.settings_bit() == 0 {
             return None;
         }

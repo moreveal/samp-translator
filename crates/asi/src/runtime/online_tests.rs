@@ -1106,6 +1106,17 @@ fn per_path_api_and_local_fallback() {
     cfg.paths[0] = 10;
     PATH_CONTEXT.with(|c| *c.borrow_mut() = Some((std::rc::Rc::new(cfg.clone()), root.clone(), 1)));
     let mut local = Service::installed(root.clone(), "en-ru").unwrap();
+    // A selected remote provider must receive the per-message language too.
+    {
+        let doc = Document::new("¿Dónde está la estación de tren más cercana?".as_bytes(), Page::Utf8, &[]).unwrap();
+        let mut router = crate::language::Router::default();
+        let mut owner = alternate(&root, "en-ru", true).unwrap();
+        owner.hub_owner = true;
+        let worker = router.select(&root, 1, &doc, Some(&mut owner)).unwrap();
+        prepare_path(worker, 1);
+        assert_eq!(worker.paths[&1].languages, ("es", "ru"));
+        assert_eq!(owner.languages, ("en", "ru"));
+    }
     let mut original = chat_row("Hello");
     original.prefix.clear();
     let doc = Document::new(&original.body, Page::Utf8, &[]).unwrap();

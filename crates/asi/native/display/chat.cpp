@@ -792,7 +792,7 @@ static void preparePrompt(void *owner, Prompt &p) {
     if (!frame || !len || len > 4096)
         return;
     int measured = 0;
-    unsigned n = surface_text(frame->page, 0x102, body, unsigned(len), p.text, sizeof p.text, 0xffa9c4e4);
+    unsigned n = surface_text(frame->page, 0x402, body, unsigned(len), p.text, sizeof p.text, 0xffa9c4e4);
     auto wrapper = field<void *>(p.manager, 4);
     auto font = wrapper ? field<void *>(wrapper, 4) : nullptr;
     if (n && font && field<void *>(p.manager, 12) &&
@@ -817,8 +817,8 @@ static void observeList(void *owner, unsigned page) {
     __try {
         int style = field<int>(owner, 44);
         if (style == 0 || style == 1 || style == 3) {
-            // Only the static server prompt of a normal input dialog.
-            auto body = style == 1 ? field<const char *>(owner, 52) : nullptr;
+            // Only static server text. Never inspect password dialogs or editor buffers.
+            auto body = style != 3 ? field<const char *>(owner, 52) : nullptr;
             size_t length = body ? strnlen_s(body, 4097) : 0;
             dialog_list(page, field<int>(owner, 48), style, body, length <= 4096 ? unsigned(length) : 0);
             return;

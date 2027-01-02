@@ -20,11 +20,11 @@ For server-created signs, open **Ctrl + Alt + T** and enable **Object text**. Th
 1. Close GTA. Make sure only one copy of the translator loads at startup.
 2. Place `SAMPTranslator.asi` next to `gta_sa.exe`.
 3. Launch SA-MP and press **Ctrl + Alt + T**. Turn on the main switch at the top of the menu. You can also use `/translate` when the command is available.
-4. Choose the server language and your language. The plugin detects the server encoding locally from incoming chat. It saves a stable result for each address and port. After reconnecting, it checks only that encoding unless several messages look garbled. ASCII alone cannot identify the encoding.
+4. Choose your language. On new servers, leave **Server language** on **Automatic** to start with the first clear server message, player chat line, dialog prompt or other server text. Detection runs locally even when translation is paused. The first choice is temporary until more text confirms it. The plugin detects the server encoding locally from incoming chat. It saves a stable result for each address and port. After reconnecting, it checks only that encoding unless several messages look garbled. ASCII alone cannot identify the encoding.
 
 To use an API without a model download, select **Connections → Add service** before enabling translation. Save the service and model in the connection hub, then select that connection for incoming or outgoing text. Use the gear beside a translation switch to override its default or change local fallback for that item. New profiles start with fallback enabled. Selected services receive text you request for translation and may charge for translations and connection tests. The refresh icon checks the network without sending player text. Choose **On this PC** for local translation.
 
-The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and model weights.
+The first download requires internet access. Installed models run locally without API keys, Python, MoonLoader, SAMPFUNCS or a server you need to start. The mod does not update itself. The archive excludes the game, ASI loader and translation model weights. The fastText language identification model is included.
 
 ## Offline translation
 

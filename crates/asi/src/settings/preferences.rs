@@ -46,6 +46,23 @@ pub(crate) fn endpoint(dir: &Path, a: SocketAddr) -> PathBuf {
         ))
         .join("settings")
 }
+// These bits travel with the settings frame, never with global player flags.
+pub const LEARNING: u32 = 8192;
+pub const AUTO: u32 = 16384;
+pub const SAME: u32 = 32768;
+pub const SOURCE: u32 = LEARNING | AUTO | SAME;
+
+pub fn resolve(mode: usize, flags: u32, code: &str) -> Option<(usize, u32)> {
+    let dst = MODES[mode].0.split_once('-')?.1;
+    let flags = flags & !SOURCE;
+    if code == dst {
+        // There is no identity translation worker. Keep the target unchanged.
+        Some((mode, flags | AUTO | SAME))
+    } else {
+        Some((route(code, dst)?, flags | AUTO))
+    }
+}
+
 fn route(src: &str, dst: &str) -> Option<usize> {
     MODES
         .iter()
@@ -53,7 +70,14 @@ fn route(src: &str, dst: &str) -> Option<usize> {
 }
 pub fn detected(dir: Option<&Path>, addr: Option<SocketAddr>) -> Option<Page> {
     let path = endpoint(dir?, addr?).with_file_name("encoding");
-    Page::from_id(fs::read_to_string(path).ok()?.trim().strip_prefix("stable ")?.parse().ok()?)
+    Page::from_id(
+        fs::read_to_string(path)
+            .ok()?
+            .trim()
+            .strip_prefix("stable ")?
+            .parse()
+            .ok()?,
+    )
 }
 
 pub fn remember(dir: &Path, addr: SocketAddr, page: Option<Page>) -> std::io::Result<()> {
@@ -68,15 +92,35 @@ pub fn remember(dir: &Path, addr: SocketAddr, page: Option<Page>) -> std::io::Re
     }
 }
 
+pub fn remember_source(dir: &Path, addr: SocketAddr, code: &str) -> std::io::Result<()> {
+    save(&endpoint(dir, addr), &format!("auto {code} verified"))
+}
+
+pub fn stored_flags(flags: u32, provisional: bool) -> u32 {
+    if provisional && flags & AUTO != 0 {
+        (flags & !SOURCE) | LEARNING
+    } else {
+        flags
+    }
+}
+
 pub fn store(dir: &Path, addr: Option<SocketAddr>, mode: usize, flags: u32) {
     if let Some((src, dst)) = MODES[mode].0.split_once('-') {
         // A failed player write must not combine the new server language
         // with the previous target and outgoing flags on restart.
-        if save(&dir.join("player"), &format!("{dst} {flags}")).is_err() {
+        if save(&dir.join("player"), &format!("{dst} {}", flags & !SOURCE)).is_err() {
             return;
         }
         if let Some(a) = addr {
-            let _ = save(&endpoint(dir, a), src);
+            let value = match flags & SOURCE {
+                LEARNING if flags & 16 != 0 => "auto paused".to_owned(),
+                LEARNING => "auto pending".to_owned(),
+                AUTO => format!("auto {src} verified"),
+                SAME => dst.to_owned(),
+                state if state == AUTO | SAME => format!("auto {dst} verified"),
+                _ => src.to_owned(),
+            };
+            let _ = save(&endpoint(dir, a), &value);
         }
     }
 }
@@ -87,6 +131,11 @@ pub fn load(dir: Option<&Path>, addr: Option<SocketAddr>, legacy: (usize, u32)) 
         .get(legacy.0)
         .and_then(|m| m.0.split_once('-'))
         .map(|(_, dst)| dst);
+    let legacy_flags = if fallback.is_none() {
+        (legacy.1 & !768) | 16
+    } else {
+        legacy.1
+    };
     let player = dir.and_then(|path| fs::read_to_string(path.join("player")).ok());
     let saved = player
         .as_deref()
@@ -102,9 +151,8 @@ pub fn load(dir: Option<&Path>, addr: Option<SocketAddr>, legacy: (usize, u32)) 
     let (dst, flags) = match saved {
         Some(settings) => settings,
         None => {
-            let Some(dst) = fallback else {
-                return (0, legacy.1 | 16);
-            };
+            // Match the native menu's initial player language.
+            let dst = fallback.unwrap_or("ru");
             // A missing player file alongside existing profiles is data loss,
             // not a first launch. Re-importing the installation's flags would
             // silently restore outgoing translation on the next connection.
@@ -112,31 +160,56 @@ pub fn load(dir: Option<&Path>, addr: Option<SocketAddr>, legacy: (usize, u32)) 
                 && matches!(path.join("player").try_exists(), Ok(false))
                 && matches!(path.join("servers").try_exists(), Ok(false))
             {
-                let _ = save(&path.join("player"), &format!("{dst} {}", legacy.1));
-                (dst, legacy.1)
+                let _ = save(&path.join("player"), &format!("{dst} {}", legacy_flags));
+                (dst, legacy_flags)
             } else {
-                (dst, legacy.1 & !(256 | 512))
+                (dst, legacy_flags & !(256 | 512))
             }
         }
     };
-    let server = dir
-        .zip(addr)
-        .and_then(|(path, a)| fs::read_to_string(endpoint(path, a)).ok())
-        .unwrap_or_default();
+    let file = dir.zip(addr).map(|(path, a)| endpoint(path, a));
+    let server = file.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let new_server = server.is_empty() && file.is_some_and(|p| matches!(p.try_exists(), Ok(false)));
     // A legacy page index (including malformed or obsolete values) carries no evidence.
-    let src = server.split_whitespace().next().unwrap_or_default();
+    let mut fields = server.split_whitespace();
+    let first = fields.next().unwrap_or_default();
+    let automatic = first == "auto" || first.is_empty();
+    let src = if automatic {
+        fields.next().unwrap_or_default()
+    } else {
+        first
+    };
     let configured = route(src, dst);
     let mode = configured
         .or_else(|| route(if dst == "en" { "ru" } else { "en" }, dst))
         .unwrap_or(0);
-    (
-        mode,
-        if saved.is_none() || configured.is_none() {
-            flags | 16
-        } else {
+    let flags = if saved.is_none() { flags | 16 } else { flags };
+    if automatic {
+        // Older guesses could be based entirely on client startup messages.
+        if fields.next() == Some("verified") && let Some(result) = resolve(mode, flags, src) {
+            return result;
+        }
+        // Waiting for evidence is a temporary gate in Features::select.
+        // Do not turn it into a persistent pause on a new connection.
+        let flags = if saved.is_some() && server.trim() == "auto" {
+            // Previous builds saved the temporary wait as a pause. Explicit
+            // pauses now have a separate marker while detection is pending.
+            flags & !16
+        } else if new_server || first == "auto" {
             flags
-        },
-    )
+        } else {
+            flags | 16
+        };
+        return (mode, flags | LEARNING);
+    }
+    if src == dst {
+        return (mode, flags | SAME);
+    }
+    if configured.is_none() {
+        (mode, flags | 16 | LEARNING)
+    } else {
+        (mode, flags)
+    }
 }
 
 #[cfg(test)]
@@ -194,6 +267,47 @@ mod tests {
     }
 
     #[test]
+    fn automatic_source_is_local_and_can_be_pinned() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("auto-{}", std::process::id()));
+        let server = Some("127.0.0.1:7777".parse().unwrap());
+        let other = Some("127.0.0.1:7778".parse().unwrap());
+        let initial = (route("en", "ru").unwrap(), 47);
+        assert_eq!(load(Some(&dir), server, initial).1 & SOURCE, LEARNING);
+        save(&endpoint(&dir, server.unwrap()), "auto en").unwrap();
+        assert_eq!(load(Some(&dir), server, initial).1 & SOURCE, LEARNING);
+        store(&dir, server, initial.0, 47 | LEARNING | 16);
+        assert_ne!(load(Some(&dir), server, initial).1 & 16, 0);
+        save(&endpoint(&dir, server.unwrap()), "auto").unwrap();
+        let (mode, flags) = load(Some(&dir), server, initial);
+        assert_eq!(flags & (16 | SOURCE), LEARNING);
+        let (mode, flags) = resolve(mode, flags, "fr").unwrap();
+        assert!(crate::compat::Features::session(1, false).select(mode, flags).active);
+        store(&dir, server, mode, stored_flags(flags, true));
+        assert_eq!(load(Some(&dir), server, initial).1 & SOURCE, LEARNING);
+        assert_eq!(stored_flags(flags & !SOURCE, true), flags & !SOURCE);
+        for code in ["es", "ru", "pt"] {
+            let (mode, flags) = resolve(initial.0, 47, code).unwrap();
+            let player = fs::read(dir.join("player")).unwrap();
+            remember_source(&dir, server.unwrap(), code).unwrap();
+            assert_eq!(fs::read(dir.join("player")).unwrap(), player);
+            assert_eq!(load(Some(&dir), server, initial).1, flags);
+            store(&dir, server, mode, flags);
+            assert_eq!(load(Some(&dir), server, initial).1, flags);
+            assert_eq!(load(Some(&dir), other, initial).1 & SOURCE, LEARNING);
+        }
+        store(&dir, server, initial.0, 47 | SAME);
+        assert_eq!(load(Some(&dir), server, initial).1, 47 | SAME);
+        let mode = route("pt", "ru").unwrap();
+        store(&dir, server, mode, 47);
+        assert_eq!(load(Some(&dir), server, initial), (mode, 47));
+        store(&dir, server, mode, 47 | LEARNING);
+        assert_eq!(load(Some(&dir), server, initial).1 & SOURCE, LEARNING);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn separate_profiles() {
         let dir = std::env::temp_dir().join(format!(
             "st-pref-{}-{}",
@@ -219,7 +333,7 @@ mod tests {
         assert_eq!(load(Some(&dir), a, start).1, start.1 | 1024 | 2048);
         store(&dir, a, start.0, start.1);
         assert_eq!(load(Some(&dir), a, start), start);
-        assert_eq!(load(Some(&dir), b, start).1 & 16, 16);
+        assert_eq!(load(Some(&dir), b, start).1 & (16 | LEARNING), LEARNING);
         store(&dir, b, route("ru", "en").unwrap(), 33);
         assert_eq!(load(Some(&dir), a, start), (route("ko", "en").unwrap(), 33));
         assert_eq!(load(Some(&dir), b, start), (route("ru", "en").unwrap(), 33));
@@ -254,7 +368,11 @@ mod tests {
         assert_eq!(detected(Some(&dir), a), Some(Page::Cp950));
         remember(&dir, address, None).unwrap();
         assert_eq!(detected(Some(&dir), a), None);
-        save(&endpoint(&dir, address).with_file_name("encoding"), "stable 3").unwrap();
+        save(
+            &endpoint(&dir, address).with_file_name("encoding"),
+            "stable 3",
+        )
+        .unwrap();
         assert_eq!(detected(Some(&dir), a), None);
         for damaged in ["bad 0", ""] {
             save(&endpoint(&dir, address), damaged).unwrap();

@@ -1,5 +1,8 @@
-//! Only explicit script evidence can override the selected source.
-//! A foreign message may use one additional installed CPU route, never initiate a download.
+//! High-confidence incoming language routing and server identification.
+//! A foreign message can use one extra route with the selected provider or installed CPU models.
+#[path = "language/identify.rs"]
+mod identify;
+pub use identify::Evidence;
 use crate::{service::Service, view::MODES};
 use samp_text::{Document, Kind};
 use std::{
@@ -57,6 +60,7 @@ pub enum Route<'a> {
 
 #[derive(Default)]
 pub struct Router {
+    predictions: identify::Predictions,
     route: Option<&'static str>,
     service: Option<Service>,
     attempts: Vec<(&'static str, Instant)>,
@@ -112,7 +116,7 @@ impl Router {
         let Some((src, dst)) = MODES[mode].0.split_once('-') else {
             return Route::Original;
         };
-        let Some(lang) = detect(doc) else {
+        let Some(lang) = self.predictions.message(doc).or_else(|| detect(doc)) else {
             return Route::Translate(normal);
         };
         // Russian and Ukrainian markers such as ы and і also occur in
@@ -123,7 +127,7 @@ impl Router {
         if lang == dst {
             return Route::Original;
         }
-        if normal.remote.is_some() || lang == src {
+        if (normal.remote.is_some() && !normal.hub_owner) || lang == src {
             return Route::Translate(normal);
         }
         let Some(pair) = MODES
@@ -150,7 +154,7 @@ impl Router {
             }
             self.attempts.push((pair, now));
             self.route = Some(pair);
-            self.service = Service::installed(root.into(), pair);
+            self.service = crate::online::alternate(root, pair, normal.remote.is_some());
             if self.service.is_none() {
                 return Route::RetryAt(now + RETRY_DELAY);
             }

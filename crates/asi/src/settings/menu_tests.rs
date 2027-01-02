@@ -477,7 +477,11 @@ fn observer_rechecks_layout_after_reentry_and_profile_failures() {
             }
             _ => preferences::load(Some(&root), a, profile),
         };
-        if matches!(pass, 1 | 3 | 4) {
+        if pass == 1 {
+            // A new server waits for language evidence without changing the master switch.
+            assert_eq!(current.1 & (preferences::SOURCE | 16), preferences::LEARNING);
+            assert!(!crate::compat::Features::session(1, false).select(current.0, current.1).active);
+        } else if matches!(pass, 3 | 4) {
             assert_ne!(current.1 & 16, 0);
         } else {
             assert_eq!(current, profile);

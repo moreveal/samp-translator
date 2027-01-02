@@ -973,6 +973,16 @@ pub(crate) fn chat_context(targets: &[String]) -> Vec<Reference> {
         result
     })
 }
+pub(crate) fn alternate(root: &Path, pair: &'static str, network: bool) -> Option<Service> {
+    if !network {
+        return Service::installed(root.into(), pair);
+    }
+    let cfg = PATH_CONTEXT.with_borrow(|context| context.as_ref().map(|c| c.0.clone()))?;
+    let mut service = Service::network(root.into(), pair, cfg.route(0, pair, false))?;
+    service.local_unavailable = true;
+    Some(service)
+}
+
 pub fn prepare_path(service: &mut Service, source: u16) {
     let index = match source {
         1 => 0,
@@ -1010,7 +1020,9 @@ pub fn prepare_path(service: &mut Service, source: u16) {
         let pair = if outgoing(index) {
             crate::view::MODES[mode].1
         } else {
-            crate::view::MODES[mode].0
+            // A foreign utterance has its own source, including for online providers.
+            crate::view::MODES.iter().find(|pair| pair.0.split_once('-') == Some(service.languages))
+                .map_or(crate::view::MODES[mode].0, |pair| pair.0)
         };
         let mut route = cfg.route(id, pair, false);
         route.cpu = false;

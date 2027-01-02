@@ -100,6 +100,8 @@ impl Connection {
 }
 
 impl Resolver {
+    pub(crate) fn connected(&self) -> bool { self.server.is_some() }
+
     pub(crate) fn connection(&mut self, server: Option<Server>) -> Connection {
         let address = self.poll(server, Instant::now(), lookup);
         Connection {
@@ -225,7 +227,12 @@ mod tests {
         tx.send(Some("192.0.2.1".parse().unwrap())).unwrap();
         let c = r.poll(named(7778), now, unexpected).unwrap();
         assert_eq!(c.port(), 7778);
-        assert_ne!(preferences::load(Some(&root), Some(c), (0, 47)).1 & 16, 0);
+        let (mode, fresh) = preferences::load(Some(&root), Some(c), (0, 47));
+        assert_eq!(fresh & preferences::SOURCE, preferences::LEARNING);
+        let features = crate::compat::Features::session(1, false);
+        assert!(!features.select(mode, fresh).active);
+        let (mode, detected) = preferences::resolve(mode, fresh, "fr").unwrap();
+        assert!(features.select(mode, detected).active);
         assert_eq!(preferences::detected(Some(&root), Some(c)), None);
         std::fs::remove_dir_all(root).unwrap();
     }
