@@ -209,7 +209,7 @@ pub(crate) fn render_page(root: PathBuf, mut service: Service, tag: &str) {
         }
         let source = CString::new(raw.as_slice()).unwrap();
         let translated = CString::new(value).unwrap();
-        super::key_labels::exercise_tables(|index, caps| {
+        super::key_labels::exercise_tables(|index, caps, sheet| {
             unsafe extern "C" {
                 fn st_check_bindings(
                     path: *const u16,
@@ -217,6 +217,7 @@ pub(crate) fn render_page(root: PathBuf, mut service: Service, tag: &str) {
                     translated: *const i8,
                     caps: *const *const i8,
                     visible: *mut u8,
+                    sheet: *const u8,
                 ) -> bool;
             }
             let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -232,11 +233,19 @@ pub(crate) fn render_page(root: PathBuf, mut service: Service, tag: &str) {
                     translated.as_ptr(),
                     ptrs.as_ptr(),
                     out.as_mut_ptr(),
+                    sheet.as_ptr(),
                 )
             });
-            let visible = CStr::from_bytes_until_nul(&out).unwrap().to_str().unwrap();
-            assert!(!visible.contains('~'));
-            println!("Navigation {index} {visible}");
+            let visible = CStr::from_bytes_until_nul(&out).unwrap().to_bytes();
+            assert!(!visible.contains(&b'~'));
+            for label in &labels {
+                assert!(
+                    visible
+                        .windows(label.as_bytes().len())
+                        .any(|s| s == label.as_bytes())
+                );
+            }
+            println!("Navigation {index} preserved all five native labels");
         });
     }
     if tag == "online" {

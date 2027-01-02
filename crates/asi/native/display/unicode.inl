@@ -5,6 +5,7 @@
 #include <new>
 #include <string_view>
 #include "engine.h"
+#include "bindings.inl"
 extern "C" bool st_gta_backend_available();
 extern "C" void st_unicode_drawn(unsigned);
 extern "C" void st_screen_probe(unsigned, unsigned, int);
@@ -37,6 +38,8 @@ struct FontCall {
     IDirect3DDevice9 *device;
     float width, height;
     void(__cdecl *flush)();
+    const KeyRun *keys = nullptr;
+    const FontSheet *sheet = nullptr;
 };
 // Only a byte-identical continuation with no inherited paint can be sent
 // straight to the original CFont. The already resolved scratch is the
@@ -110,7 +113,8 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
         // on both sides before constraining the changed row.
         paint.wrap -= inset;
     }
-    const auto native = source == 0 && mode == 2 && print && !d[27] && align == 1 && rows
+    const bool bound = font.keys && font.keys->used;
+    const auto native = !bound && source == 0 && mode == 2 && print && !d[27] && align == 1 && rows
                             ? nativeContinuation(current, value) : std::string_view{};
     // Take a copy before calling out to a renderer, which may flush client state.
     char continuation[256];
@@ -138,7 +142,7 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
         }
         return false;
     };
-    bool delegate = source == 0 && mode == 2 && print && !d[27] && align == 1 && rows &&
+    bool delegate = !bound && source == 0 && mode == 2 && print && !d[27] && align == 1 && rows &&
                     controllerRow(value);
     if (delegate) {
         if (native.empty())
@@ -155,14 +159,32 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
     }
     sur::Draw draw{font.device, nullptr, x, y, nullptr, font.flush, true};
     sur::Result result{};
+    sur::Bindings bindings{};
+    std::unique_ptr<sur::Cell[]> cells;
+    if (bound) {
+        FontSheet live{};
+        const auto sheet = font.sheet ? font.sheet : &live;
+        if (!font.sheet && !activeSheet(d[52], font.device, live))
+            return 0;
+        cells.reset(new(std::nothrow) sur::Cell[len]{});
+        if (!cells) return 0;
+        for (unsigned i = 0; i < len; ++i) {
+            unsigned char code = font.keys->bytes[i];
+            if (!code) continue;
+            unsigned slot = fontSlot(code, role);
+            if (slot > 208) return 0;
+            cells[i] = {uint8_t(slot+1), sheet->widths[paint.fixed ? 209 : slot]};
+        }
+        bindings = {sheet->texture, cells.get()};
+    }
     auto submit = [&]() {
-        auto status = sur::sur_draw_checked(text, len, &paint, &draw, &result);
+        auto status = sur::sur_draw_cells(text, len, &paint, &draw, &result, cells ? &bindings : nullptr);
         // Prefer a single surface for all ordinary rows. Only an unsupported
         // control in a byte-identical continuation needs the native font.
         if (status == sur::DrawStatus::Unsupported && draw.measure && !delegate && !native.empty()) {
             delegate = true;
             len -= unsigned(native.size()) + 3;
-            status = sur::sur_draw_checked(text, len, &paint, &draw, &result);
+            status = sur::sur_draw_cells(text, len, &paint, &draw, &result, cells ? &bindings : nullptr);
         }
         if (status != sur::DrawStatus::Ok && !source)
             st_screen_probe(role, rows, int(status));
@@ -229,7 +251,7 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
 
 static int renderGta(const char *text, unsigned len, float x, float y, unsigned mode, unsigned source,
                      float budget, FontPrint print = nullptr, unsigned role = 0, unsigned rows = 0,
-                     std::string_view current = {}) {
+                     std::string_view current = {}, const KeyRun *keys = nullptr) {
     const bool ready = sur::sur_ready();
     if (!ready || !st_gta_backend_available()) {
         if (!source)
@@ -239,7 +261,7 @@ static int renderGta(const char *text, unsigned len, float x, float y, unsigned 
     const FontCall font{
         reinterpret_cast<const unsigned char *>(0xc71a60), reinterpret_cast<const unsigned *>(0xbab22c),
         *reinterpret_cast<IDirect3DDevice9 **>(0xc97c28),  float(*reinterpret_cast<int *>(0xc17044)),
-        float(*reinterpret_cast<int *>(0xc17048)),         reinterpret_cast<void(__cdecl *)()>(0x719840)};
+        float(*reinterpret_cast<int *>(0xc17048)),         reinterpret_cast<void(__cdecl *)()>(0x719840), keys};
     const int lines = paintGta(font, text, len, x, y, mode, source, budget, print, current);
     if (lines && mode != 0)
         st_unicode_drawn(source);

@@ -62,7 +62,7 @@ bool paintPage(IDirect3DDevice9 *device, const char *const *source, const char *
                 memcpy(key, "LSHIFT", 7);
         };
         if (!prepareDraw("~g~Agua ~u~ ~k~~PED_SPRINT~~n~$815", "~g~Agua ~u~ LSHIFT~n~$815",
-                         u8"~g~Вода ~u~ ~k~~PED_SPRINT~~n~$815", expand, resolved, nullptr, 0.f, true) ||
+                         u8"~g~Вода ~u~ ~k~~PED_SPRINT~~n~$815", expand, resolved, nullptr, 0.f) ||
             strcmp(resolved, u8"~g~Вода ~u~ LSHIFT~n~$815") ||
             paintGta(font, resolved, unsigned(strlen(resolved)), 600, 350, 2, 0, 0.f) != 2)
             return false;
@@ -96,8 +96,23 @@ bool paintPage(IDirect3DDevice9 *device, const char *const *source, const char *
     return label(16, 636.f, 665.f, 3, 1.15f, 1.83f, 410.f, 1, 1);
 }
 }
+extern "C" bool st_check_binding_cells() {
+    KeyRun keys;
+    char out[64]{};
+    Expand expand = [](char *key) { memcpy(key, "\x87 2", 4); };
+    if (!resolve("~g~~k~~A~ ~k~~B~", out, expand, &keys) || !keys.used ||
+        strcmp(out,"~g~X 2 X 2") || keys.bytes[3] != 0x87 || keys.bytes[7] != 0x87 ||
+        keys.bytes[4] != ' ' || keys.bytes[5] != '2' || keys.bytes[6] != 0 ||
+        keys.append("Z", 1, out, 4096) || keys.append("\t", 1, out, 0))
+        return false;
+    KeyRun control;
+    return control.append("~u~", 3, out, 0) && !control.used &&
+        !control.append("~", 1, out, 0) && fontSlot(0x87, 1) == 103 &&
+        fontSlot(0x87, 2) == 188 && fontSlot('_', 3) == 0 && fontSlot('!',3) == 208;
+}
+
 bool previewBindings(IDirect3DDevice9 *device, const char *raw, const char *translated,
-                     const char *const *caps, char *visible) {
+                     const char *const *caps, char *visible, const unsigned char *sheet) {
     static thread_local const char *const *bindings;
     bindings = caps;
     Expand expand = [](char *key) {
@@ -112,14 +127,32 @@ bool previewBindings(IDirect3DDevice9 *device, const char *raw, const char *tran
         key[0] = 0;
     };
     char current[4097], candidate[4097];
+    KeyRun keys;
     const bool ready = resolve(raw, current, expand) &&
-        !prepareDraw(raw, "stale", translated, expand, candidate, nullptr, 0.f, true) &&
-        prepareDraw(raw, current, translated, expand, candidate, nullptr, 0.f, true);
+        !prepareDraw(raw, "stale", translated, expand, candidate, nullptr, 0.f, &keys) &&
+        prepareDraw(raw, current, translated, expand, candidate, nullptr, 0.f, &keys);
     bindings = nullptr;
     if (!ready)
         return false;
     const auto len = unsigned(strlen(candidate));
-    memcpy(visible, candidate, len + 1);
+    if (!keys.used) return false;
+    for (unsigned i = 0; i < len; ++i)
+        visible[i] = keys.bytes[i] ? char(keys.bytes[i]) : candidate[i];
+    visible[len] = 0;
+    FontSheet local{};
+    memcpy(local.widths, sheet, 210);
+    const auto w = field<unsigned short>(sheet,210), h = field<unsigned short>(sheet,212);
+    const auto format = field<D3DFORMAT>(sheet,214);
+    if (FAILED(device->CreateTexture(w,h,1,0,format,D3DPOOL_MANAGED,&local.texture,nullptr)))
+        return false;
+    D3DLOCKED_RECT lock;
+    if (FAILED(local.texture->LockRect(0,&lock,nullptr,0))) {
+        local.texture->Release();
+        return false;
+    }
+    for (unsigned row = 0; row < h/4; ++row)
+        memcpy(static_cast<unsigned char *>(lock.pBits)+row*lock.Pitch, sheet+218+row*w*4, w*4);
+    local.texture->UnlockRect(0);
     PreviewFonts fonts;
     probeFont = {};
     std::array<unsigned char, 64> details{};
@@ -130,11 +163,12 @@ bool previewBindings(IDirect3DDevice9 *device, const char *raw, const char *tran
     set(8, 2.1f);
     set(40, 545.f);
     details[29] = details[52] = 1;
-    const FontCall font{details.data(), palette, device, 1920, 1080, fontFlush};
+    const FontCall font{details.data(), palette, device, 1920, 1080, fontFlush, &keys, &local};
     const int lines = fonts.ready(device, -24) ?
         paintGta(font, candidate, len, 12.f, 10.f, 0, 0, 0.f) : 0;
     const bool ok = lines > 0 && lines <= 8 && !probeFont.flushes &&
         paintGta(font, candidate, len, 12.f, 10.f, 2, 0, 0.f) == lines && probeFont.flushes == 1;
+    local.texture->Release();
     fonts.reset();
     sur::sur_reset(device);
     return ok;

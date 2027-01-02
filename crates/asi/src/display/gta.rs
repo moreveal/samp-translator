@@ -19,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 #[path = "key_labels.rs"]
 mod key_labels;
 
