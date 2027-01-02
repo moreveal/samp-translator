@@ -10,7 +10,7 @@ Use Windows x64, PowerShell 7, Rust stable MSVC, Visual Studio with x86 and x64 
     cd samp-translator
     git submodule update --init --depth 1 third_party/imgui
 
-On the Unicode development branch, [initialize the renderer and prepare the local GTA samples and shared fonts](UNICODE.md#local-build) before running Cargo. Repeat the submodule updates after changing either pin. GitHub source archives omit submodule contents. Player installations need no Git checkout.
+[Initialize the renderer and prepare the local GTA samples and shared fonts](UNICODE.md#local-build) before running Cargo. Repeat the submodule updates after changing either pin. GitHub source archives omit submodule contents. Player installations need no Git checkout.
 
 The [Dear ImGui](https://github.com/ocornut/imgui/tree/cb16be3a3fc1f9cd146ae24d52b615f8a05fa93d) submodule pins v1.90.9. Its core and DirectX 9 backend match the previously bundled sources. Keep the pin and MIT notice in THIRD-PARTY.txt in sync when upgrading. Run the DX9 fixture after changing the pin. The [rustext mapping](../crates/samp-text/src/glyphs/rustext/rows.rs) stays in the text crate because it adapts upstream C++ data to Rust. Only this table is marked as vendored.
 

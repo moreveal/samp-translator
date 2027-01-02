@@ -1,4 +1,4 @@
-name: Publish GitHub Pages
+name: Release and publish GitHub Pages
 
 on:
   push:
@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/pages.yml'
       - 'site/**'
+      - 'scripts/release.mjs'
+      - 'crates/asi/Cargo.toml'
       - 'crates/worker/models.txt'
       - 'docs/connection.png'
       - 'docs/models.png'
@@ -20,8 +22,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  publish:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      startsWith(github.event.head_commit.message, 'chore(release): v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the two staged assets and publish this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs publish
+
   build:
-    if: github.ref == 'refs/heads/main'
+    needs: publish
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -40,12 +62,7 @@ jobs:
       - name: Read the latest published ZIP metadata
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '
-            .tag_name as $tag | .assets[]
-            | select(.name == "SAMPTranslator.zip" and .state == "uploaded")
-            | {version: $tag[1:], dateModified: .updated_at[0:10], downloadUrl: .browser_download_url}
-          ' > site/release.json
+        run: node scripts/release.mjs pages
       - name: Build static site
         run: node site/build.mjs
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

@@ -70,13 +70,13 @@
         <div class="mural" aria-hidden="true">
           <img width="1024" height="1024" alt="" src="assets/mark.webp" fetchpriority="high" draggable="false">
         </div>
-        <h1 id="name" aria-label="SAMP Translator 2.5">
-          <span class="line">SAMP <em>2.5</em></span>
+        <h1 id="name" aria-label="SAMP Translator {{releaseVersion}}">
+          <span class="line">SAMP <em>{{releaseVersion}}</em></span>
           <span class="line">Translator</span>
         </h1>
         <p><strong>{{claim}}</strong> {{lead}}</p>
         <div class="buttons">
-          <a class="button primary" href="https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip">{{icon:download}}{{download}}</a>
+          <a class="button primary" href="{{releaseZip}}">{{icon:download}}{{download}}</a>
           <a class="button secondary" href="#demo">{{icon:play}}{{tryIt}}</a>
         </div>
         <div class="metadata">{{icon:windows}} Windows <i></i>{{file}}<i></i>{{size}}</div>
@@ -212,7 +212,7 @@
       <div class="wrap columns">
         <div>
           <h2 id="install-title">{{setupTitle}}</h2>
-          <a class="button primary" href="https://github.com/moreveal/samp-translator/releases/latest/download/SAMPTranslator.zip">{{icon:download}}{{download}}</a>
+          <a class="button primary" href="{{releaseZip}}">{{icon:download}}{{download}}</a>
           <a class="guide" data-guide="install" href="{{meta:installUrl}}">{{guide}}{{icon:external}}</a>
         </div>
         <div>
@@ -244,7 +244,7 @@
 
   <footer>
     <div class="wrap">
-      <a class="brand" href="#top"><img src="assets/logo.svg" alt="" width="32" height="28"><span><b>SAMP</b> Translator 2.5</span></a>
+      <a class="brand" href="#top"><img src="assets/logo.svg" alt="" width="32" height="28"><span><b>SAMP</b> Translator {{releaseVersion}}</span></a>
       <a href="https://github.com/moreveal/samp-translator">{{icon:github}}{{source}}</a>
       <a href="https://github.com/moreveal/samp-translator/issues">{{issues}}</a>
       <a href="engine/NOTICE.txt">{{credits}}</a>

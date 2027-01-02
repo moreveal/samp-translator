@@ -1,6 +1,6 @@
 # Unicode integration in SAMP Translator 2.5
 
-The Unicode development branch links [SAMP Unicode](https://github.com/moreveal/samp-unicode) into one 32-bit `SAMPTranslator.asi`. A confirmed game session starts its own font worker without waiting for a model, a settings change or a chat message. The usual shortcuts, model choices and per-surface switches still control translation. Rendering does not change any network bytes.
+Translator links [SAMP Unicode](https://github.com/moreveal/samp-unicode) into one 32-bit `SAMPTranslator.asi`. A confirmed game session starts its own font worker without waiting for a model, a settings change or a chat message. The usual shortcuts, model choices and per-surface switches still control translation. Rendering does not change any network bytes.
 
 ## Components and startup
 

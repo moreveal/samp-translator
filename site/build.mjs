@@ -27,7 +27,18 @@ if (!/^\d+\.\d+\.\d+$/.test(release.version)
 
 await mkdir(out, { recursive: true });
 const icons = (await read('icons.svg')).replaceAll('<symbol id="', '<symbol id="icon-');
-const template = await read('index.html');
+if (!Number.isSafeInteger(release.zipBytes) || release.zipBytes <= 0) throw new Error('Missing ZIP size');
+const display = release.version.split('.').slice(0, 2).join('.');
+const template = (await read('index.html'))
+  .replaceAll('{{releaseVersion}}', display)
+  .replaceAll('{{releaseZip}}', release.downloadUrl);
+for (const [lang, text] of Object.entries(locales)) {
+  const size = (release.zipBytes / 1e6).toLocaleString(lang, { maximumFractionDigits: 1 });
+  text.size = text.size.replace('{size}', size);
+  for (const key of ['download', 'title']) text[key] = text[key].replace('{version}', display);
+  if (!text.download.includes(display) || !text.title.includes(display) || !text.size.includes(size))
+    throw new Error('Release label missing in ' + lang);
+}
 // Reject misaligned source crops before shipping a split comparison.
 async function imageSize(path) {
   const data = await readFile(join(here, path));
