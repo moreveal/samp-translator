@@ -35,7 +35,7 @@ bool paintPage(IDirect3DDevice9 *device, const char *const *source, const char *
     };
     // A negative shadow is directional. An outline is symmetric. Both
     // must fit the normal device budget, including the signed byte limit.
-    for (const int distance : {-2, -1, 1, 2}) {
+    for (int distance = -128; distance <= 127; ++distance) {
         const auto effect = static_cast<unsigned char>(distance);
         if (fontDistance(effect) != float(distance))
             return false;
@@ -52,6 +52,32 @@ bool paintPage(IDirect3DDevice9 *device, const char *const *source, const char *
         }
     }
     details[54] = 0;
+    details[59] = details[60] = 255;
+    // Real drawing of wide passes and expanded controls in this private
+    // target. Clear the scratch area before capturing the product grid.
+    if (!fractional) {
+        char resolved[4097];
+        auto expand = [](char *key) {
+            if (!strcmp(key, "~k~~PED_SPRINT~"))
+                memcpy(key, "LSHIFT", 7);
+        };
+        if (!prepareDraw("~g~Agua ~u~ ~k~~PED_SPRINT~~n~$815", "~g~Agua ~u~ LSHIFT~n~$815",
+                         u8"~g~Вода ~u~ ~k~~PED_SPRINT~~n~$815", expand, resolved) ||
+            strcmp(resolved, u8"~g~Вода ~u~ LSHIFT~n~$815") ||
+            paintGta(font, resolved, unsigned(strlen(resolved)), 600, 350, 2, 0, 0.f) != 2)
+            return false;
+        for (const int distance : {-128, -65, 65, 127}) {
+            for (const bool shadow : {false, true}) {
+                details[54] = shadow ? static_cast<unsigned char>(distance) : 0;
+                details[59] = details[60] = shadow ? 0 : static_cast<unsigned char>(distance);
+                if (paintGta(font, "A", 1, 600, 350, 2, 0, 0.f) != 1)
+                    return false;
+            }
+        }
+        details[54] = 0;
+        if (FAILED(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff161519, 1, 0)))
+            return false;
+    }
     if (!label(0, 636.f, 1.f, 0, 2.4f, 3.95f, 750.f, 1, 1))
         return false;
     for (unsigned i = 0; i < 15; ++i) {

@@ -118,7 +118,33 @@ static int paintGta(const FontCall &font, const char *text, unsigned len, float 
         std::memcpy(continuation, native.data(), native.size());
         continuation[native.size()] = 0;
     }
-    bool delegate = false;
+    // A standalone controller row may use the player's own button art.
+    // Preserve its original ownership contract even when the portable
+    // renderer can draw a substitute. Directional sprites have PC artwork
+    // and may occur anywhere in translated text.
+    const auto controllerRow = [](std::string_view field) {
+        while (!field.empty()) {
+            const auto open = field.find('~');
+            if (open == field.npos || field.size() - open < 3)
+                break;
+            field.remove_prefix(open);
+            if (field[2] != '~')
+                break;
+            const char tag = field[1];
+            field.remove_prefix(3);
+            if ((tag == 'n' || tag == 'N') && field.size() >= 3 && field[0] == '~' &&
+                field[2] == '~' && std::string_view("xXoOqQtTaAmMjJvVcC").find(field[1]) != field.npos)
+                return true;
+        }
+        return false;
+    };
+    bool delegate = source == 0 && mode == 2 && print && !d[27] && align == 1 && rows &&
+                    controllerRow(value);
+    if (delegate) {
+        if (native.empty())
+            return 0;
+        len -= unsigned(native.size()) + 3;
+    }
     if (std::memchr(text, '~', len)) {
         if (!font.palette)
             return 0;

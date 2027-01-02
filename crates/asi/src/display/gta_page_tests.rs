@@ -162,6 +162,30 @@ pub(crate) fn render_page(root: PathBuf, mut service: Service, tag: &str) {
         let cells = visible.map(|s| CString::new(s).unwrap());
         check_page(folder.join(format!("gpu-{name}-{tag}.bmp")), fields, &cells);
     }
+    if tag == "cpu" {
+        // Keep a key binding, arrow, color and price in the same live field.
+        // The resolver expands the key only at the subsequent native draw.
+        let raw = b"~g~Agua ~u~ ~k~~PED_SPRINT~~n~$815";
+        let start = Instant::now();
+        let value = loop {
+            frame += 1;
+            assert!(service.poll() && start.elapsed() < Duration::from_secs(30));
+            router.poll();
+            let mut out = [0; 4097];
+            let code = unsafe {
+                st_gta_text(2049, frame, 1, raw.as_ptr(), raw.len() as u32, out.as_mut_ptr())
+            };
+            if code != 0 {
+                assert_eq!(code, 2);
+                break CStr::from_bytes_until_nul(&out).unwrap().to_str().unwrap().to_owned();
+            }
+            worker.tick(Page::Cp1252, mode, &root, &mut router, &mut service);
+            std::thread::sleep(Duration::from_millis(4));
+        };
+        println!("CPU control fixture {value}");
+        assert!(value.starts_with("~g~") && value.ends_with("~u~ ~k~~PED_SPRINT~~n~$815"));
+        assert!(value.chars().any(|c| ('А'..='я').contains(&c)));
+    }
     if tag == "online" {
         // Reuse a personal TextDraw while its previous value is in the
         // live model queue. Check every intervening frame, including the
